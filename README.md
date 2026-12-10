@@ -34,7 +34,7 @@ The full user guide is built in: open **Help** at the top of the dashboard, or r
 Run this on **each** Pi, with the same answers and the same PIN on both:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/main/install.sh -o install.sh
+curl -fsSL https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh -o install.sh
 sudo DPW_PIN='choose-a-pin' bash install.sh
 ```
 
