@@ -104,6 +104,8 @@ DNS Pair Watch is free. If it saves you time and you would like to support furth
 
 [buymeacoffee.com/jzeppos](https://buymeacoffee.com/jzeppos)
 
+<a href="https://buymeacoffee.com/jzeppos"><img src="docs/buymeacoffee-qr.png" alt="QR code for buymeacoffee.com/jzeppos" width="160"></a>
+
 Please consider supporting [Pi-hole](https://pi-hole.net/donate/) as well. Without it there would be nothing to watch.
 
 ## Licence
