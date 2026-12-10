@@ -1,0 +1,11 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+[Unit]
+Description=Watch for maintenance requests from DNS Pair Watch
+
+[Path]
+PathExists=/var/lib/dnspairwatch/spool/action.request
+Unit=dnspairwatch-action.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,14 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+[Unit]
+Description=DNS Pair Watch for Pi-hole
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/bin/dnspairwatch-web
+User=nobody
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

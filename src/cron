@@ -1,0 +1,7 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+*/2 * * * * root /usr/local/bin/dnspairwatch-collect
+*/5 * * * * root /usr/bin/python3 /usr/local/bin/dnspairwatch-info
+@reboot root sleep 60 && /usr/bin/python3 /usr/local/bin/dnspairwatch-info
+30 3 * * * root /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1

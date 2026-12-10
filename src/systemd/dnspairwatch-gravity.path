@@ -1,0 +1,11 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+[Unit]
+Description=Watch for gravity update requests from DNS Pair Watch
+
+[Path]
+PathExists=/var/lib/dnspairwatch/spool/gravity.request
+Unit=dnspairwatch-gravity.service
+
+[Install]
+WantedBy=multi-user.target
