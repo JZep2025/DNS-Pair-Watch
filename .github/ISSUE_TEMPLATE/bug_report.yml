@@ -1,0 +1,60 @@
+name: Bug report
+description: Something on the dashboard or in the installer does not work as it should
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: Thank you for reporting this. Please leave your own addresses, PIN and device names out of what you post.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected and what you saw instead. Screenshots help.
+    validations:
+      required: true
+  - type: input
+    id: dpw
+    attributes:
+      label: DNS Pair Watch version
+      description: Shown at the bottom of the dashboard.
+      placeholder: "15"
+    validations:
+      required: true
+  - type: input
+    id: pihole
+    attributes:
+      label: Pi-hole versions
+      description: The output of pihole -v on the Pi concerned.
+    validations:
+      required: true
+  - type: dropdown
+    id: hardware
+    attributes:
+      label: Hardware
+      multiple: true
+      options:
+        - Raspberry Pi 5
+        - Raspberry Pi 4
+        - Raspberry Pi 3 or older
+        - Something else
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Raspberry Pi OS (Debian 13 trixie)
+  - type: dropdown
+    id: https
+    attributes:
+      label: Connection
+      options:
+        - HTTP
+        - HTTPS with the certificate the Pi made
+        - HTTPS with my own certificate
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: If the dashboard does not start, the output of sudo journalctl -u dnspairwatch-web -n 50
+      render: text

@@ -96,6 +96,10 @@ python3 build.py
 | `src/systemd` | The web service and the services that carry out the tasks |
 | `src/www` | The dashboard, the help page and the icons |
 
+## Contributing
+
+Bug reports, ideas and pull requests are welcome. Please read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+
 ## Support the project
 
 DNS Pair Watch is free. If it saves you time and you would like to support further work on it, you can do so here:

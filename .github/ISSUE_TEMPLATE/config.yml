@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Questions about Pi-hole itself
+    url: https://discourse.pi-hole.net/
+    about: For Pi-hole questions that are not about DNS Pair Watch, the Pi-hole community forum is the right place.
