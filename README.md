@@ -100,8 +100,9 @@ python3 build.py
 
 DNS Pair Watch is free. If it saves you time and you would like to support further work on it, you can do so here:
 
-<!-- Put your own links here once they are set up, and the matching lines in .github/FUNDING.yml -->
-* GitHub Sponsors: *coming soon*
+[![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-jzeppos-FFDD00?logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/jzeppos)
+
+[buymeacoffee.com/jzeppos](https://buymeacoffee.com/jzeppos)
 
 Please consider supporting [Pi-hole](https://pi-hole.net/donate/) as well. Without it there would be nothing to watch.
 

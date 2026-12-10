@@ -2624,7 +2624,7 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
 <h2 id="licence">16. Licence and support</h2>
 <p>DNS Pair Watch is © 2026 John Zeppos and released under the MIT licence. You may use, copy, change and share it, also commercially, as long as the copyright notice and the licence stay with it. It comes without any warranty. It was written with AI assistance under the design and direction of John Zeppos.</p>
 <p>Pi-hole is a registered trademark of Pi-hole LLC. This project is not affiliated with or endorsed by Pi-hole LLC. If DNS Pair Watch is useful to you, consider supporting Pi-hole itself too.</p>
-<p>Questions, ideas and bug reports are welcome on the project page on GitHub, where you will also find ways to support the project.</p>
+<p>Questions, ideas and bug reports are welcome on the <a href="https://github.com/JZep2025/DNS-Pair-Watch" target="_blank" rel="noopener">project page on GitHub</a>. If DNS Pair Watch is useful to you, you can support its further work at <a href="https://buymeacoffee.com/jzeppos" target="_blank" rel="noopener">buymeacoffee.com/jzeppos</a>.</p>
 
 <div class="foot" id="foot">DNS Pair Watch for Pi-hole · © 2026 John Zeppos · MIT licence</div>
 </main>

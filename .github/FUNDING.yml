@@ -1,5 +1,2 @@
-# Shows a "Sponsor" button on the GitHub page of DNS Pair Watch.
-# Remove the # in front of the services you have set up, and put in your own user name.
-# github: [JZep2025]            # GitHub Sponsors, once your Sponsors profile is approved
-# buy_me_a_coffee: your-name    # https://buymeacoffee.com/your-name
-# ko_fi: your-name              # https://ko-fi.com/your-name
+# Shows the "Sponsor" button on the GitHub page of DNS Pair Watch.
+buy_me_a_coffee: jzeppos
