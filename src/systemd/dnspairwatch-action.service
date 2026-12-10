@@ -1,0 +1,9 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+[Unit]
+Description=Maintenance task requested from DNS Pair Watch
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/dnspairwatch-action
+TimeoutStartSec=3900

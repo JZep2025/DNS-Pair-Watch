@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<!-- DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+     Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Help, DNS Pair Watch</title>
+<link rel="icon" href="favicon.ico?v=15" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
+<style>
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; color-scheme: light; }
+  :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; color-scheme: dark; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 860px; margin: 0 auto; padding: 28px 20px 60px; }
+  h1 { font-size: 24px; margin: 0 0 4px; font-weight: 600; }
+  h1 .for { font-weight: 400; color: var(--muted); font-size: 17px; margin-left: 6px; }
+  h2 { font-size: 18px; margin: 34px 0 8px; padding-top: 18px; border-top: 1px solid var(--line); }
+  h3 { font-size: 15px; margin: 20px 0 4px; }
+  p, li { max-width: 72ch; }
+  a { color: var(--link); }
+  code, pre { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); border-radius: 5px; }
+  code { padding: 1px 5px; }
+  pre { padding: 10px 12px; overflow-x: auto; }
+  .sub { color: var(--muted); }
+  nav { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 18px; margin: 18px 0; }
+  nav ol { margin: 0; padding-left: 20px; columns: 2; column-gap: 30px; }
+  @media (max-width: 640px) { nav ol { columns: 1; } }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 8px 0; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  td ul { margin: 0; padding-left: 18px; }
+  .box { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 10px 16px; margin: 12px 0; }
+  .foot { color: var(--muted); font-size: 13px; margin-top: 40px; border-top: 1px solid var(--line); padding-top: 14px; }
+</style>
+</head>
+<body>
+<main>
+<h1>DNS Pair Watch<span class="for">for Pi-hole</span></h1>
+<div class="sub" id="ver">Help and user guide</div>
+
+<nav>
+<ol>
+  <li><a href="#what">What it is</a></li>
+  <li><a href="#goals">What it helps you do</a></li>
+  <li><a href="#how">How it works</a></li>
+  <li><a href="#need">What you need</a></li>
+  <li><a href="#install">Installing</a></li>
+  <li><a href="#settings">Settings</a></li>
+  <li><a href="#pin">The PIN</a></li>
+  <li><a href="#read">Reading the dashboard</a></li>
+  <li><a href="#buttons">Buttons and their safeguards</a></li>
+  <li><a href="#https">HTTPS</a></li>
+  <li><a href="#app">Opening it as an app</a></li>
+  <li><a href="#remote">Seeing it away from home</a></li>
+  <li><a href="#data">Your data</a></li>
+  <li><a href="#trouble">Troubleshooting</a></li>
+  <li><a href="#update">Updating and removing</a></li>
+  <li><a href="#licence">Licence and support</a></li>
+</ol>
+</nav>
+
+<h2 id="what">1. What it is</h2>
+<p>DNS Pair Watch is a small dashboard for people who run two Pi-hole DNS servers side by side, usually one as the main server and one as the backup. It runs on both Raspberry Pis and shows them next to each other as mirrored cards, so you see at a glance whether both answer, whether they are set up the same way, how hot they run and whether they need updates.</p>
+<p>It is an independent project. It is not made, endorsed or supported by Pi-hole LLC, and it works alongside Pi-hole without changing how Pi-hole itself works.</p>
+
+<h2 id="goals">2. What it helps you do</h2>
+<ul>
+  <li>Know straight away when DNS stops answering on either Pi, and see every outage, restart and failover of the last 13 months.</li>
+  <li>Check that both Pis really block the same things, by comparing their blocklists, rules, groups and DNS servers.</li>
+  <li>See which Pi currently serves your network when you use a shared failover address.</li>
+  <li>Catch hardware trouble early: temperature, throttling, fan speed, input voltage, SD card wear and SSD health.</li>
+  <li>See whether the public DNS services your Pis rely on answer from your line, both encrypted and on ordinary port 53, so you can tell a blocked line from a failed service.</li>
+  <li>Update gravity, upgrade Pi-hole, install system updates and take configuration backups from the browser, one Pi at a time, without leaving your network without DNS.</li>
+</ul>
+
+<h2 id="how">3. How it works</h2>
+<p>Every Pi runs its own copy, and every copy only measures itself. The page you open in the browser asks both Pis for their readings and puts them side by side. That is why you can open the dashboard from either Pi, or from the shared address, and still see both.</p>
+<table>
+  <tr><th>Part</th><th>What it does</th></tr>
+  <tr><td>Sampler</td><td>Runs every 2 minutes and records temperature, a test lookup, throttling, waiting updates, fan, power and whether the Pi holds the shared address.</td></tr>
+  <tr><td>Details</td><td>Runs every 5 minutes and records the hardware, versions, DNS servers, blocklist size, today's statistics, storage health and tests of three public DNS services (Quad9, Google and Cloudflare).</td></tr>
+  <tr><td>Web server</td><td>Serves the page and the history on port 8099 by default. It runs as the unprivileged user <code>nobody</code>.</td></tr>
+  <tr><td>Task runners</td><td>Small system services that carry out the tasks you start from the page, after the web server has checked the PIN.</td></tr>
+  <tr><td>Nightly backup</td><td>Exports the Pi-hole configuration with Teleporter at 03:30 and keeps the newest 14.</td></tr>
+</table>
+<p>The web server never runs anything as administrator itself. It leaves a request file in a folder, and a system service started for that one purpose picks it up. This keeps the part that faces the network as small and as powerless as possible.</p>
+
+<h2 id="need">4. What you need</h2>
+<ul>
+  <li>Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) running Pi-hole version 6 on Raspberry Pi OS or Debian. It also works with one Pi, the second card then stays empty.</li>
+  <li>Fixed addresses on your network for both Pis.</li>
+  <li>Optional extras that the dashboard shows when it finds them: a shared failover address with keepalived, nebula-sync to copy settings from one Pi to the other, dnscrypt-proxy for encrypted DNS, an NVMe SSD and a fan. Rows for things you do not have simply show a dash.</li>
+</ul>
+<p>Some readings only exist on some hardware. A Pi 5 can measure its input voltage and power draw, a Pi 4 cannot. SD cards have no temperature sensor.</p>
+
+<h2 id="install">5. Installing</h2>
+<p>Copy <code>install.sh</code> to each Pi and run it there. It asks for the addresses of both Pis and the shared address, and you should give the same answers on both.</p>
+<pre>sudo DPW_PIN='choose-a-pin' bash install.sh</pre>
+<p>You can also answer everything up front, which suits a script or a second run:</p>
+<pre>sudo DPW_PIN='choose-a-pin' \
+     DPW_PI1_NAME='pi-hole' DPW_PI1_ROLE='Master' DPW_PI1_IP='192.168.1.10' \
+     DPW_PI2_NAME='pi-backup' DPW_PI2_ROLE='Backup' DPW_PI2_IP='192.168.1.11' \
+     DPW_SHARED_IP='192.168.1.12' bash install.sh</pre>
+<table>
+  <tr><th>Option</th><th>Meaning</th></tr>
+  <tr><td><code>DPW_PIN</code></td><td>The PIN for the buttons and the settings, at least 6 characters. Use the same PIN on both Pis.</td></tr>
+  <tr><td><code>DPW_PI1_*</code>, <code>DPW_PI2_*</code></td><td>Name, role and address of the first and the second Pi.</td></tr>
+  <tr><td><code>DPW_SHARED_IP</code></td><td>The failover address, or leave it out if you do not use one.</td></tr>
+  <tr><td><code>DPW_PORT</code></td><td>The port, 8099 unless you choose another.</td></tr>
+  <tr><td><code>DPW_HTTPS=1</code></td><td>Starts with HTTPS switched on.</td></tr>
+  <tr><td><code>DPW_CERT</code>, <code>DPW_KEY</code></td><td>Paths to your own certificate and key, used instead of one the Pi makes itself.</td></tr>
+  <tr><td><code>DPW_LOG2RAM=1</code></td><td>Keeps the system logs in memory to spare an SD card. Needs a restart afterwards.</td></tr>
+</table>
+<p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your PIN and all history.</p>
+
+<h2 id="settings">6. Settings</h2>
+<p>Open <b>Settings</b> at the top left of the dashboard. Saving needs the PIN. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
+<table>
+  <tr><th>Setting</th><th>What it is for</th></tr>
+  <tr><td>Name</td><td>How the Pi is called on its card and in the charts, for example its host name.</td></tr>
+  <tr><td>Role</td><td>A short label such as Master or Backup, used in the legends, buttons and event list.</td></tr>
+  <tr><td>Address</td><td>The fixed IPv4 address of the Pi on your network. The page uses it to reach the Pi, and the maintenance tasks use it to check that the other Pi answers DNS before they start.</td></tr>
+  <tr><td>Shared address</td><td>The keepalived address that your router hands out as DNS server and that moves to the other Pi on failover. Leave it empty if you do not use one.</td></tr>
+  <tr><td>Warning temperature</td><td>From this temperature readings show in red and bold. 70 °C suits most Pis.</td></tr>
+  <tr><td>Alarm temperature</td><td>A second line on the temperature chart. A Pi starts to slow itself down at 80 °C.</td></tr>
+  <tr><td>Port</td><td>The port the dashboard listens on, between 1024 and 65535.</td></tr>
+  <tr><td>Use HTTPS</td><td>Encrypts the connection between your browser and the Pis. See <a href="#https">HTTPS</a>.</td></tr>
+</table>
+<p>Changing the port or HTTPS restarts the dashboard on the Pis you saved to, and the page moves to the new address by itself after about 10 seconds. The other settings take effect at once.</p>
+
+<h2 id="pin">7. The PIN</h2>
+<p>Reading the dashboard needs no PIN. Anything that changes a Pi does: updating gravity, upgrades, system updates, backups and their downloads, settings and certificates. The page asks once and remembers the PIN in this browser until it is rejected.</p>
+<p>Change it with <b>Change PIN</b>. Keep the same PIN on both Pis so one PIN works everywhere. The Pis store only a salted hash of it, and a wrong PIN costs a one second delay to slow down guessing. If you forget it, run the installer again with a new <code>DPW_PIN</code>.</p>
+
+<h2 id="read">8. Reading the dashboard</h2>
+<h3>The top panel</h3>
+<p>It says which Pi holds the shared address and therefore serves your network, whether the two Pis have the same blocklists, rules, groups and DNS servers, and when nebula-sync last copied the settings across. A warning appears when both Pis claim the shared address, when neither does, or when their settings have drifted apart.</p>
+<h3>The two cards</h3>
+<p>Both cards always show the same rows in the same order, even when one Pi has nothing to report for a row, so you can read across. The dot next to the name is green when DNS answers, red when it does not and grey when the Pi cannot be reached or has sent nothing for over 5 minutes.</p>
+<table>
+  <tr><th>Section</th><th>What you see</th></tr>
+  <tr><td>Status</td><td><ul><li>Whether DNS answers, and the last lookup time</li><li>How long the Pi has been running</li><li>When it last sent a reading</li></ul></td></tr>
+  <tr><td>Updates</td><td><ul><li>Pi-hole versions and whether an upgrade is waiting</li><li>System packages waiting and whether a restart is needed</li><li>The last task and the maintenance buttons</li></ul></td></tr>
+  <tr><td>Temperatures</td><td><ul><li>Processor and SSD temperature</li><li>Whether the Pi is slowing itself down now</li></ul></td></tr>
+  <tr><td>Power and cooling</td><td><ul><li>Fan and its speed</li><li>Input voltage and power draw on a Pi 5</li><li>Energy over the last 24 hours and today</li></ul></td></tr>
+  <tr><td>Network</td><td><ul><li>Ethernet link speed</li><li>Power source, for example PoE</li></ul></td></tr>
+  <tr><td>DNS servers</td><td><ul><li>Where Pi-hole sends its questions</li><li>State and speed of dnscrypt-proxy when installed</li></ul></td></tr>
+  <tr><td>Blocklists</td><td><ul><li>Number of blocked domains</li><li>Last gravity update and its button</li></ul></td></tr>
+  <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
+  <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
+  <tr><td>Backups</td><td><ul><li>Last configuration backup</li><li>Download and back up now</li></ul></td></tr>
+  <tr><td>Hardware</td><td><ul><li>Model, processor, memory, storage and operating system</li><li>Pi-hole parts and the dashboard version</li></ul></td></tr>
+</table>
+<h3>The charts</h3>
+<p>Choose a period at the top right, from 6 hours to a year, or pick your own dates. Periods longer than 8 days show hourly averages, and the highest value in each legend is still the true peak. Move the pointer over a chart to read the exact values.</p>
+<ul>
+  <li><b>Temperature</b> shows both Pis with the warning and alarm lines.</li>
+  <li><b>DNS answering</b> shows a green, red or grey strip per Pi. Grey means no data, usually because the Pi was off or restarting.</li>
+  <li><b>Lookup time</b> shows how long each Pi takes to resolve a name it has never seen. Cached names answer far faster.</li>
+  <li><b>Public DNS services</b> shows Quad9, Google and Cloudflare tested from your line, once encrypted and once on ordinary port 53. Red marks along the bottom are tests without an answer. When encrypted tests answer and port 53 tests fail, something on your line is blocking ordinary DNS.</li>
+</ul>
+<h3>Events and the tab icon</h3>
+<p>The table at the bottom lists outages, gaps, restarts and failovers in the chosen period. The browser tab shows two dots, one per Pi, in the same colours as the cards, and the tab title shows how many Pis need attention. Safari keeps the plain icon.</p>
+
+<h2 id="buttons">9. Buttons and their safeguards</h2>
+<table>
+  <tr><th>Button</th><th>What happens</th><th>Safeguards</th></tr>
+  <tr><td>Refresh</td><td>Takes a fresh reading of that Pi.</td><td><ul><li>No PIN needed</li><li>At most once every 15 seconds</li></ul></td></tr>
+  <tr><td>Update gravity now</td><td>Downloads the blocklists again. DNS keeps working meanwhile.</td><td><ul><li>PIN</li><li>Not within 5 minutes of the last update</li><li>Not while another task runs on either Pi</li></ul></td></tr>
+  <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
+  <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
+  <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
+  <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
+</table>
+<p>Upgrade one Pi, wait until its card says done, and only then upgrade the other. The page blocks a second task while one is running, so you cannot take both down by accident.</p>
+
+<h2 id="https">10. HTTPS</h2>
+<p>Without HTTPS the dashboard and your PIN travel unencrypted across your home network. That is acceptable on a private network you trust, and HTTPS is better as soon as other people or guest devices share it.</p>
+<h3>Switching it on</h3>
+<p>Tick <b>Use HTTPS</b> in Settings and save to both Pis. Each Pi makes its own certificate, valid for 825 days and for all its own addresses and the shared address. Make new certificates in Settings before they run out. Because no public authority vouches for such a certificate, your browser warns the first time you open each Pi. Open each Pi's address once, choose to continue (in Safari <b>Show Details</b> and <b>visit this website</b>, in Chrome or Edge <b>Advanced</b> and <b>Proceed</b>), and the dashboard can then reach both. If a card says it cannot reach a Pi over HTTPS, use the link on that card to accept its certificate.</p>
+<p>After you change a Pi's address, use <b>Make new certificates</b> in Settings so the certificates cover the new addresses.</p>
+<h3>Removing the browser warning with your own certificate</h3>
+<p>A certificate your computer trusts removes the warning and the "Not Secure" label for good. The free tool mkcert makes a small certificate authority that only your own devices trust. On a Mac with Homebrew:</p>
+<pre>brew install mkcert
+mkcert -install
+mkcert -cert-file ~/dpw-cert.pem -key-file ~/dpw-key.pem 192.168.1.10 192.168.1.11 192.168.1.12</pre>
+<p>Use the addresses of your two Pis and the shared address. Copy both files to each Pi with <code>scp</code>, then install them there and restart the dashboard:</p>
+<pre>sudo install -o nobody -g nogroup -m 644 ~/dpw-cert.pem /var/lib/dnspairwatch/tls/cert.pem
+sudo install -o nobody -g nogroup -m 600 ~/dpw-key.pem /var/lib/dnspairwatch/tls/key.pem
+sudo systemctl restart dnspairwatch-web
+rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
+<p>Quit the browser completely, or restart the computer if it still remembers an earlier warning, and open the <code>https://</code> address again. Phones and other computers need the mkcert authority too: send them the file <code>rootCA.pem</code> from the folder <code>mkcert -CAROOT</code> shows, and on an iPhone switch on full trust for it under Settings, General, About, Certificate Trust Settings.</p>
+<p>Keep the file <code>rootCA-key.pem</code> on your computer only. Anyone who has it can make certificates your devices trust for any website. Do not press <b>Make new certificates</b> in Settings afterwards, because that replaces your certificate with one the Pi makes itself. The installer options <code>DPW_CERT</code> and <code>DPW_KEY</code> install your files in the same way.</p>
+<h3>If HTTPS stops working</h3>
+<p>A Pi that cannot load its certificate falls back to plain HTTP, so you can always reach it. To switch HTTPS off by hand, edit <code>/var/lib/dnspairwatch/conf/config.json</code>, set <code>"https": false</code> and restart the service.</p>
+
+<h2 id="app">11. Opening it as an app</h2>
+<p>Browsers do not let a web page install itself, so this takes one step from you. Afterwards the dashboard opens in its own window with its own icon, without tabs or an address bar.</p>
+<table>
+  <tr><th>Where</th><th>How</th></tr>
+  <tr><td>Mac, Safari</td><td>Open the dashboard, then <b>File</b> and <b>Add to Dock</b>. It needs macOS Sonoma or later. The app then sits in the Dock and in the Applications folder of your home folder.</td></tr>
+  <tr><td>Chrome</td><td>Menu, <b>Cast, save and share</b>, <b>Create shortcut</b>, and tick <b>Open as window</b>. Chrome adds it to the desktop or the Applications folder.</td></tr>
+  <tr><td>Edge</td><td>Menu, <b>Apps</b>, <b>Install this site as an app</b>.</td></tr>
+  <tr><td>iPhone and iPad</td><td>Safari, <b>Share</b>, <b>Add to Home Screen</b>.</td></tr>
+  <tr><td>Android</td><td>Chrome menu, <b>Add to Home screen</b>.</td></tr>
+</table>
+<p>Use the shared address in the app if you have one, so the app opens whichever Pi is serving. Browsers may refuse to install a page over HTTPS while its certificate is not trusted, in which case use HTTP for the app or your own trusted certificate.</p>
+
+<h2 id="remote">12. Seeing it away from home</h2>
+<p>Never open port 8099 on your router to the internet. The dashboard is built for a private network and would then be exposed to anyone.</p>
+<p>Use a private network link instead. Tailscale works well: install it on one Pi, advertise your home network as a subnet route, approve the route in the Tailscale admin page, and install Tailscale on your laptop or phone. The dashboard then opens on the same home addresses from anywhere. A WireGuard VPN on your router does the same.</p>
+
+<h2 id="data">13. Your data</h2>
+<ul>
+  <li>Everything stays on the two Pis, in <code>/var/lib/dnspairwatch</code>. Nothing is sent to the author or any other service.</li>
+  <li>Readings are kept for about 13 months, which takes less than 20 MB per Pi.</li>
+  <li>Today's statistics, the most blocked domains and the busiest devices are read from Pi-hole's own database without changing it, and only today's totals are kept.</li>
+  <li>The only traffic the dashboard creates outside your network is a test lookup of a random name every 2 minutes and the tests of Quad9, Google and Cloudflare every 5 minutes.</li>
+  <li>Configuration backups contain your Pi-hole settings and are readable only by the dashboard and the administrator.</li>
+</ul>
+
+<h2 id="trouble">14. Troubleshooting</h2>
+<h3>A card says it cannot reach a Pi</h3>
+<p>Check that the Pi is on and that its address in Settings is right. Over HTTPS, open the link on the card and accept the certificate. On the Pi, <code>systemctl status dnspairwatch-web</code> shows whether the dashboard runs.</p>
+<h3>A card says not set up</h3>
+<p>That Pi has no address yet. Add it in Settings and save to both Pis.</p>
+<h3>The two Pis show different settings or a different version</h3>
+<p>Run the same installer on both Pis, then save the settings to both from one page.</p>
+<h3>Readings are old or missing</h3>
+<p>The sampler runs from cron. <code>sudo /usr/local/bin/dnspairwatch-collect</code> takes a reading by hand and shows any error.</p>
+<h3>Chrome does not open the dashboard</h3>
+<p>Type the address in full, starting with <code>https://</code>. With HTTPS switched on the Pis no longer answer plain HTTP, and Chrome tries plain HTTP for a bare address such as 192.168.1.10.</p>
+<h3>Safari still says Not Secure with a trusted certificate</h3>
+<p>Safari keeps the decision you made at the earlier warning until it restarts. Restart the computer and open the <code>https://</code> address again.</p>
+<h3>The tab icon does not appear in Safari</h3>
+<p>Safari keeps icons in its own cache. Quit Safari, delete the folder <code>~/Library/Safari/Favicon Cache</code> and open Safari again.</p>
+
+<h2 id="update">15. Updating and removing</h2>
+<p>To update, run the new <code>install.sh</code> on each Pi, one after the other. Your settings, PIN, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
+<p>To remove it, run <code>sudo bash install.sh --uninstall</code>. It stops and removes the services and the programs. Your history and backups stay in <code>/var/lib/dnspairwatch</code> until you delete that folder yourself.</p>
+<p>Version 15 replaces the earlier dashboard called Pi-hole watch. The installer moves its history, PIN and backups across automatically.</p>
+
+<h2 id="licence">16. Licence and support</h2>
+<p>DNS Pair Watch is © 2026 John Zeppos and released under the MIT licence. You may use, copy, change and share it, also commercially, as long as the copyright notice and the licence stay with it. It comes without any warranty. It was written with AI assistance under the design and direction of John Zeppos.</p>
+<p>Pi-hole is a registered trademark of Pi-hole LLC. This project is not affiliated with or endorsed by Pi-hole LLC. If DNS Pair Watch is useful to you, consider supporting Pi-hole itself too.</p>
+<p>Questions, ideas and bug reports are welcome on the project page on GitHub, where you will also find ways to support the project.</p>
+
+<div class="foot" id="foot">DNS Pair Watch for Pi-hole · © 2026 John Zeppos · MIT licence</div>
+</main>
+<script>
+(function () {
+  let t = "system";
+  try { t = localStorage.getItem("dpw-theme") || "system"; } catch (e) {}
+  if (t !== "system") document.documentElement.setAttribute("data-theme", t);
+  fetch("version.json", { cache: "no-store" }).then(r => r.json()).then(v => {
+    document.getElementById("ver").textContent = `Help and user guide for version ${v.version}`;
+  }).catch(() => {});
+})();
+</script>
+</body>
+</html>

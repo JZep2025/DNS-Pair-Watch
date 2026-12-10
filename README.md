@@ -1,2 +1,112 @@
-# DNS-Pair-Watch
-A tool to help you fully monitor and manage your dual pi-hole raspberries you may be using from a single web interface
+# DNS Pair Watch for Pi-hole
+
+*A tool to help you fully monitor and manage your dual pi-hole raspberries you may be using from a single web interface.*
+
+A dashboard for people who run **two Pi-hole DNS servers** side by side, a main one and a backup. It runs on both Raspberry Pis and shows them as mirrored cards, so you see at a glance whether both answer, whether they block the same things, how hot they run and whether they need updates.
+
+![DNS Pair Watch in light mode](docs/screenshot-light.png)
+
+> DNS Pair Watch is an independent project. It is not affiliated with, endorsed by or supported by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
+
+## What it shows
+
+* Whether DNS answers on each Pi, with every outage, restart and failover of the last 13 months
+* Which Pi currently serves your network when you use a keepalived failover address
+* Whether both Pis have the same blocklists, rules, groups and DNS servers, and when nebula-sync last ran
+* Temperature, throttling, fan speed, and on a Pi 5 the input voltage, power draw and daily energy
+* SD card wear and errors, SSD wear, errors and temperature
+* Pi-hole versions and waiting system updates, today's queries, the most blocked domains and the busiest devices
+* Tests of Quad9, Google and Cloudflare from your line, encrypted and on ordinary port 53, so a line that blocks DNS stands out from a service that is down
+* Nightly Teleporter backups of the Pi-hole configuration, ready to download
+
+From the page you can update gravity, upgrade Pi-hole, install system updates and take backups. Every one of these needs a PIN, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.
+
+The full user guide is built in: open **Help** at the top of the dashboard, or read [src/www/help.html](src/www/help.html).
+
+## What you need
+
+* Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) with Pi-hole 6 on Raspberry Pi OS or Debian. One Pi works too, the second card then stays empty.
+* A fixed address for each Pi on your network.
+* Optional, and shown when present: keepalived, nebula-sync, dnscrypt-proxy, an NVMe SSD and a fan.
+
+## Installing
+
+Run this on **each** Pi, with the same answers and the same PIN on both:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/main/install.sh -o install.sh
+sudo DPW_PIN='choose-a-pin' bash install.sh
+```
+
+The installer asks for the names and addresses of both Pis and for the shared failover address, if you have one. When it finishes it prints the address of the dashboard, normally `http://<address of the Pi>:8099`.
+
+Everything can also be given up front, which suits scripts:
+
+```bash
+sudo DPW_PIN='choose-a-pin' \
+     DPW_PI1_NAME='pi-hole'   DPW_PI1_ROLE='Master' DPW_PI1_IP='192.168.1.10' \
+     DPW_PI2_NAME='pi-backup' DPW_PI2_ROLE='Backup' DPW_PI2_IP='192.168.1.11' \
+     DPW_SHARED_IP='192.168.1.12' bash install.sh
+```
+
+| Option | Meaning |
+|---|---|
+| `DPW_PIN` | PIN for the buttons and the settings, at least 6 characters |
+| `DPW_PI1_NAME`, `DPW_PI1_ROLE`, `DPW_PI1_IP` | Name, short role and address of the first Pi |
+| `DPW_PI2_NAME`, `DPW_PI2_ROLE`, `DPW_PI2_IP` | The same for the second Pi |
+| `DPW_SHARED_IP` | The keepalived failover address, or `-` for none |
+| `DPW_PORT` | Port of the dashboard, 8099 by default |
+| `DPW_HTTPS=1` | Serve the dashboard over HTTPS |
+| `DPW_CERT`, `DPW_KEY` | Your own certificate and key for HTTPS |
+| `DPW_LOG2RAM=1` | Keep the system logs in memory to spare an SD card |
+
+Running the installer again updates the dashboard and keeps your settings, PIN, history and backups. To remove it, run `sudo bash install.sh --uninstall`. Your history stays in `/var/lib/dnspairwatch` until you delete it.
+
+## Settings
+
+Everything that differs from one home to the next is a setting, changed from the **Settings** panel on the dashboard and saved to both Pis at once: names and addresses of the Pis, the shared address, the temperature limits, the port and HTTPS.
+
+![The Settings panel](docs/settings.png)
+
+## Security
+
+DNS Pair Watch is built for a private home network.
+
+* **Never forward its port on your router.** To see it away from home, use a private network link such as Tailscale with a subnet route, or a WireGuard VPN.
+* Reading the dashboard needs no PIN. Every change does. Only a salted hash of the PIN is stored.
+* The web server runs as the unprivileged user `nobody`. Tasks that need administrator rights are run by separate system services, which only accept a fixed list of tasks.
+* Without HTTPS the PIN crosses your home network unencrypted. Switch HTTPS on in Settings if other people or guest devices share your network. Each Pi then makes its own certificate, and your browser asks you once per Pi to accept it. To remove the warning for good, install a certificate your devices trust, for example one made with mkcert. The help page shows how.
+* Nothing is sent to the author or any other service. The only traffic it creates outside your network is a test lookup every 2 minutes and the tests of three public DNS services every 5 minutes.
+
+## Opening it as an app
+
+Browsers do not let a page install itself, so this takes one step. In Safari on a Mac choose **File › Add to Dock**. In Chrome choose **Cast, save and share › Create shortcut** and tick **Open as window**. On an iPhone choose **Share › Add to Home Screen**. The dashboard then opens in its own window with its own icon. The help page lists the steps for every browser.
+
+## Building from source
+
+`install.sh` is generated. Change the files in `src/`, then run:
+
+```bash
+python3 build.py
+```
+
+| Folder | Contents |
+|---|---|
+| `src/bin` | The sampler, the details collector, the web server and the task runners |
+| `src/systemd` | The web service and the services that carry out the tasks |
+| `src/www` | The dashboard, the help page and the icons |
+
+## Support the project
+
+DNS Pair Watch is free. If it saves you time and you would like to support further work on it, you can do so here:
+
+<!-- Put your own links here once they are set up, and the matching lines in .github/FUNDING.yml -->
+* GitHub Sponsors: *coming soon*
+
+Please consider supporting [Pi-hole](https://pi-hole.net/donate/) as well. Without it there would be nothing to watch.
+
+## Licence
+
+Copyright © 2026 John Zeppos. Released under the [MIT licence](LICENSE). You may use, copy, change and share it, also commercially, as long as the copyright notice and the licence stay with it. It comes without any warranty.
+
+DNS Pair Watch was written with AI assistance under the design and direction of John Zeppos.

@@ -1,0 +1,1041 @@
+<!DOCTYPE html>
+<!-- DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+     Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DNS Pair Watch</title>
+<link rel="icon" href="favicon.ico?v=15" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=15">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
+<link rel="manifest" href="manifest.json?v=15">
+<meta name="theme-color" content="#1d2330">
+<meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec;
+    --ok: #1f9d55; --bad: #d64545; --warn: #d98a14; --gap: #b8bdc8;
+    --s0: #2f6fdf; --s1: #c2410c; --p0: #7c3aed; --p1: #0f9d8a; --p2: #d97706;
+  }
+  :root { color-scheme: light; }
+  :root[data-theme="dark"] {
+    --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340;
+    --ok: #3fbf7f; --bad: #f06a6a; --warn: #f0a83a; --gap: #4a5262;
+    --s0: #6d9cf2; --s1: #f08a4b; --p0: #a78bfa; --p1: #34d3bd; --p2: #f5b041; color-scheme: dark;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340;
+      --ok: #3fbf7f; --bad: #f06a6a; --warn: #f0a83a; --gap: #4a5262;
+      --s0: #6d9cf2; --s1: #f08a4b; --p0: #a78bfa; --p1: #34d3bd; --p2: #f5b041; color-scheme: dark;
+    }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 40px; }
+  header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  .clock { font-size: 15px; font-variant-numeric: tabular-nums; margin: 2px 0 1px; }
+  .sub { color: var(--muted); font-size: 13px; }
+  .controls { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
+  .ranges { display: flex; flex-wrap: wrap; gap: 4px; justify-content: flex-end; }
+  .ranges button, .custom button { border: 1px solid var(--line); background: var(--card); color: var(--text);
+                   padding: 5px 11px; border-radius: 6px; cursor: pointer; font: inherit; }
+  .ranges button.on { background: var(--text); color: var(--card); border-color: var(--text); }
+  .custom { display: flex; gap: 6px; align-items: center; color: var(--muted); font-size: 13px; flex-wrap: wrap; justify-content: flex-end; }
+  .custom input { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px;
+                  padding: 4px 6px; font: inherit; }
+  .theme { display: inline-flex; border: 1px solid var(--line); border-radius: 6px; overflow: hidden; margin-top: 10px; }
+  .theme button { border: 0; background: var(--card); color: var(--muted); padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+  .theme button + button { border-left: 1px solid var(--line); }
+  .theme button.on { background: var(--text); color: var(--card); }
+  .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; margin-bottom: 14px; }
+  @media (max-width: 760px) { .cards { grid-template-columns: minmax(0, 1fr); row-gap: 14px; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px;
+          display: grid; grid-template-rows: subgrid; align-content: start; }
+  .card h2 { font-size: 15px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 3px 0; }
+  .row > span:first-child { color: var(--muted); white-space: nowrap; }
+  .row > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
+  .cat { font-weight: 700; font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 8px; margin-bottom: 2px; }
+  .cat.first { border-top: 0; padding-top: 0; margin-top: 0; }
+  .ip { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: auto; font-variant-numeric: tabular-nums; }
+  .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
+  .muted { color: var(--muted); }
+  .ok { color: var(--ok); } .bad { color: var(--bad); } .warn { color: var(--warn); }
+  .hot { color: var(--bad); font-weight: 700; }
+  .panel { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 14px; }
+  .panel h3 { font-size: 14px; margin: 0 0 10px; font-weight: 600; }
+  .legend { display: flex; gap: 16px; color: var(--muted); font-size: 12px; margin-bottom: 6px; flex-wrap: wrap; }
+  .legend i { display: inline-block; width: 14px; height: 3px; border-radius: 2px; vertical-align: middle; margin-right: 6px; }
+  svg { display: block; width: 100%; height: auto; overflow: visible; }
+  svg text { fill: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+  .strip-label { font-size: 12px; color: var(--muted); margin: 8px 0 4px; }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  td.num { font-variant-numeric: tabular-nums; }
+  .empty { color: var(--muted); padding: 8px 0; }
+  .note { color: var(--muted); font-size: 12px; margin-top: 6px; }
+  .gbtn { border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 4px 10px;
+          border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; }
+  .rbtn { font-size: 12px; padding: 2px 9px; font-weight: 400; }
+  .gbtn:disabled { opacity: .5; cursor: default; }
+  .linkbtn { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline;
+             cursor: pointer; margin-left: 10px; padding: 0; }
+  .hlinks { margin-top: 8px; font-size: 12px; }
+  .hlinks .linkbtn, .hlinks a { margin-left: 0; margin-right: 12px; color: var(--muted); font-size: 12px; }
+  h1 .for { font-weight: 400; color: var(--muted); font-size: 15px; margin-left: 6px; }
+  .setform { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 24px; }
+  @media (max-width: 760px) { .setform { grid-template-columns: minmax(0, 1fr); } }
+  .setform fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 12px; margin: 0; min-width: 0; }
+  .setform legend { font-weight: 700; font-size: 13px; padding: 0 4px; }
+  .setform label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+  .setform label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+  .setform input[type=text], .setform input[type=number] { border: 1px solid var(--line); background: var(--card); color: var(--text);
+                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 100%; max-width: 260px; }
+  .setform .wide { grid-column: 1 / -1; }
+  .setform .hint { font-size: 12px; color: var(--muted); margin-top: 4px; }
+  .pinform { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+  .pinform label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; color: var(--muted); }
+  .pinform label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding-bottom: 6px; }
+  .pinform input[type=password] { border: 1px solid var(--line); background: var(--card); color: var(--text);
+                                  border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
+  .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 24px; }
+  @media (max-width: 760px) { .pair { grid-template-columns: minmax(0, 1fr); } }
+  .pair .lbl { color: var(--muted); font-size: 12px; }
+  .pair .val { font-size: 14px; }
+  .badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 10px; background: var(--ok); color: var(--card); white-space: nowrap; }
+  .btnrow { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 4px; }
+  .bsel { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 12px; max-width: 210px; }
+  .foot { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 4px; }
+  .tip { position: fixed; pointer-events: none; background: var(--text); color: var(--card); padding: 6px 9px;
+         border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; z-index: 5; }
+</style>
+</head>
+<body>
+<main>
+  <header>
+    <div>
+      <h1>DNS Pair Watch<span class="for">for Pi-hole</span></h1>
+      <div class="clock" id="clock"></div>
+      <div class="sub" id="updated">Loading…</div>
+      <div class="theme" id="theme" role="group" aria-label="Colour theme">
+        <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
+      </div>
+      <div class="hlinks"><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="pinopen" type="button">Change PIN</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
+    </div>
+    <div class="controls">
+      <div class="ranges" id="ranges">
+        <button data-h="6">6h</button><button data-h="12">12h</button><button data-h="24" class="on">24h</button><button data-h="72">3d</button><button data-h="168">7d</button><button data-h="336">14d</button><button data-h="730">1m</button><button data-h="2190">3m</button><button data-h="4380">6m</button><button data-h="8760">1y</button>
+      </div>
+      <form class="custom" id="custom">
+        <span>or pick dates</span>
+        <input type="date" id="dfrom" required> <span>to</span> <input type="date" id="dto" required>
+        <button type="submit">Show</button>
+      </form>
+    </div>
+  </header>
+
+  <section class="panel" id="setpanel" hidden>
+    <h3>Settings</h3>
+    <form id="setform" class="setform" autocomplete="off">
+      <fieldset><legend>First Pi</legend>
+        <label>Name <input type="text" id="s_n0" maxlength="40" required></label>
+        <label>Role, shown in short labels <input type="text" id="s_r0" maxlength="20" placeholder="Master"></label>
+        <label>Address on your network <input type="text" id="s_i0" inputmode="decimal" placeholder="192.168.1.10" pattern="[0-9.]*"></label>
+      </fieldset>
+      <fieldset><legend>Second Pi</legend>
+        <label>Name <input type="text" id="s_n1" maxlength="40" required></label>
+        <label>Role, shown in short labels <input type="text" id="s_r1" maxlength="20" placeholder="Backup"></label>
+        <label>Address on your network <input type="text" id="s_i1" inputmode="decimal" placeholder="192.168.1.11" pattern="[0-9.]*"></label>
+      </fieldset>
+      <fieldset><legend>Failover</legend>
+        <label>Shared address (keepalived), leave empty if you do not use one <input type="text" id="s_vip" inputmode="decimal" placeholder="192.168.1.12" pattern="[0-9.]*"></label>
+        <div class="hint">The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.</div>
+      </fieldset>
+      <fieldset><legend>Temperatures (°C)</legend>
+        <label>Warning, shown red and bold from <input type="number" id="s_hot" min="40" max="95" required></label>
+        <label>Alarm line on the chart <input type="number" id="s_alert" min="41" max="100" required></label>
+      </fieldset>
+      <fieldset class="wide"><legend>Connection</legend>
+        <label>Port <input type="number" id="s_port" min="1024" max="65535" required></label>
+        <label class="chk"><input type="checkbox" id="s_https"> Use HTTPS (encrypted)</label>
+        <div class="hint" id="s_tls"></div>
+        <div class="hint">Each Pi makes its own certificate. Your browser will warn the first time you open each Pi over HTTPS, and you accept it once per Pi. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address. The Help page explains how to use your own certificate instead.</div>
+      </fieldset>
+      <div class="wide pinform">
+        <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
+        <label class="chk"><input type="checkbox" id="s_to0" checked> <span id="s_tol0">First Pi</span></label>
+        <label class="chk"><input type="checkbox" id="s_to1" checked> <span id="s_tol1">Second Pi</span></label>
+        <button type="submit" class="gbtn">Save settings</button>
+        <button type="button" class="gbtn" id="certnew">Make new certificates</button>
+        <button type="button" class="gbtn" id="setclose">Close</button>
+      </div>
+    </form>
+    <div class="note" id="setmsg">Saving needs the PIN. Save to both Pis so they show the same dashboard.</div>
+  </section>
+
+  <section class="panel" id="pinpanel" hidden>
+    <h3>Change the PIN</h3>
+    <form id="pinform" class="pinform" autocomplete="off">
+      <label>Current PIN <input type="password" id="pincur" required minlength="1"></label>
+      <label>New PIN <input type="password" id="pinnew" required minlength="6" maxlength="64"></label>
+      <label>New PIN again <input type="password" id="pinnew2" required minlength="6" maxlength="64"></label>
+      <label class="chk"><input type="checkbox" id="pin0" checked> <span id="pinl0">First Pi</span></label>
+      <label class="chk"><input type="checkbox" id="pin1" checked> <span id="pinl1">Second Pi</span></label>
+      <button type="submit" class="gbtn">Change PIN</button>
+      <button type="button" class="gbtn" id="pinclose">Close</button>
+    </form>
+    <div class="note" id="pinmsg">At least 6 characters. Keep the same PIN on both Pis so one PIN works everywhere.</div>
+  </section>
+
+  <section class="panel pair" id="pair"></section>
+
+  <section class="cards" id="cards"></section>
+
+  <section class="panel">
+    <h3>Temperature</h3>
+    <div class="legend" id="tlegend"></div>
+    <div id="tchart"></div>
+    <div class="note" id="tnote"></div>
+  </section>
+
+  <section class="panel">
+    <h3>DNS answering</h3>
+    <div class="legend" id="slegend"></div>
+    <div id="strips"></div>
+  </section>
+
+  <section class="panel">
+    <h3 id="lt0">Lookup time for a new name (ms)</h3>
+    <div class="legend" id="llegend0"></div>
+    <div id="lchart0"></div>
+  </section>
+
+  <section class="panel">
+    <h3 id="lt1">Lookup time for a new name (ms)</h3>
+    <div class="legend" id="llegend1"></div>
+    <div id="lchart1"></div>
+  </section>
+
+  <section class="panel">
+    <h3>Public DNS services seen from your line, encrypted (what the Pis use)</h3>
+    <div class="legend" id="ulegend0"></div>
+    <div id="uchart0"></div>
+  </section>
+
+  <section class="panel">
+    <h3>Public DNS services seen from your line, ordinary DNS on port 53 (for comparison)</h3>
+    <div class="legend" id="ulegend1"></div>
+    <div id="uchart1"></div>
+    <div class="note">Red marks along the bottom are tests that got no answer. Encrypted answering while ordinary DNS fails means something on the line is blocking DNS, not that the service is down.</div>
+  </section>
+
+  <section class="panel">
+    <h3 id="evtitle">Outages and restarts in this period</h3>
+    <div id="events"></div>
+  </section>
+  <footer class="foot" id="foot"></footer>
+</main>
+<div class="tip" id="tip"></div>
+
+<script>
+// The two Pis, the shared address and the temperature limits come from /api/config (the Settings panel).
+const PIS = [];
+let CFG = null;
+let HOT = 70, ALERT = 80;         // °C: from HOT a temperature shows red and bold, ALERT is the alarm line on the chart
+let SHARED = "";                  // the address that moves between the Pis on failover, empty when there is none
+const RAW_GAP = 300;              // raw samples every 2 min, a longer silence is a gap
+const HOUR_GAP = 2 * 3600 + 60;   // hourly points
+let view = { hours: 24, from: null, to: null };   // from/to set when dates are picked
+let showAll = false;
+const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
+let st = [emptyState(), emptyState()];
+let ups = { rows: [], hourly: false, from: 0, to: 0 };
+const APP_VERSION = "15", APP_DATE = "2026-12-10";   // shown in the footer, and compared with what each Pi runs
+const COLORS = ["var(--s0)", "var(--s1)"];
+const DEF_ROLES = ["First", "Second"];
+function applyConfig(c) {
+  CFG = c;
+  HOT = c.hot; ALERT = c.alert; SHARED = c.shared_ip || "";
+  PIS.length = 0;
+  c.pis.forEach((p, i) => {
+    const port = p.port || c.port;
+    PIS.push({ name: p.name, short: p.role || DEF_ROLES[i], ip: p.ip, port, color: COLORS[i],
+               base: p.ip ? `${location.protocol}//${p.ip}:${port}` : null });
+  });
+  PIS.forEach((p, i) => {
+    document.getElementById("pinl" + i).textContent = p.short;
+    document.getElementById("s_tol" + i).textContent = p.short;
+    document.getElementById("lt" + i).textContent = `Lookup time for a new name, ${p.short.toLowerCase()} (ms)`;
+  });
+}
+async function loadConfig() {
+  // ask the Pi this page came from, then remember the answer in case it is away next time
+  try {
+    const r = await fetch("/api/config?t=" + Date.now(), { cache: "no-store" });
+    if (r.ok) { const c = await r.json(); try { localStorage.setItem("dpw-config", JSON.stringify(c)); } catch (e) {} return c; }
+  } catch (e) {}
+  try { const c = JSON.parse(localStorage.getItem("dpw-config")); if (c && c.pis) return c; } catch (e) {}
+  return { pis: [{ name: "Pi 1", role: "", ip: location.hostname }, { name: "Pi 2", role: "", ip: "" }], shared_ip: "",
+           port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
+}
+const PINKEY = "dpw-pin";
+const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "backup": "Configuration backup" };
+const isBusy = (x, now) => !!x && (x.state === "running" || x.state === "queued") && now - (x.started || 0) < 2700;
+const busyPi = (i, now) => isBusy(st[i].action, now) || isBusy(st[i].gravity, now);
+const PROVIDERS = [["Quad9", "var(--p0)"], ["Google", "var(--p1)"], ["Cloudflare", "var(--p2)"]];
+
+function csvRows(text) {
+  const lines = text.trim().split("\n");
+  const head = lines.shift().split(",");
+  return lines.filter(l => l).map(l => { const v = l.split(","), r = {}; head.forEach((h, i) => r[h] = v[i]); return r; });
+}
+const num = v => v === undefined || v === "" ? null : +v;
+
+function range() {
+  if (view.from) return [view.from, view.to];
+  const now = Date.now() / 1000;
+  return [now - view.hours * 3600, now];
+}
+
+async function loadPi(i) {
+  const p = PIS[i];
+  if (!p.base) { st[i] = { ...emptyState(), err: "not set" }; return; }
+  const [from, to] = range().map(Math.floor);
+  const hourly = to - from > 8 * 86400;
+  {
+    const get = async (path, json) => {
+      const r = await fetch(p.base + path + (path.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
+      if (!r.ok) throw new Error(r.status);
+      return json ? r.json() : r.text();
+    };
+    try {
+      const [latest, info, gravity, action, backups, version, series, events] = await Promise.all([
+        get("/api/latest", true),
+        get("/info.json", true).catch(() => null),
+        get("/gravity.json", true).catch(() => null),
+        get("/action.json", true).catch(() => null),
+        get("/api/backups", true).catch(() => []),
+        get("/version.json", true).catch(() => null),
+        get(`/api/${hourly ? "hourly" : "raw"}?from=${from}&to=${to}`, false),
+        get(`/api/events?from=${from}&to=${to}`, true)
+      ]);
+      const rows = csvRows(series).map(r => hourly
+        ? { ts: +r.ts, temp: num(r.temp_avg), tmax: num(r.temp_max), pct: +r.dns_ok_pct, ok: +r.dns_ok_pct === 100, ms: num(r.ms_avg), msmax: num(r.ms_max) }
+        : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
+      st[i] = { latest, info, gravity, action, backups, version, series: rows, hourly, events, err: null };
+    } catch (e) {
+      st[i] = { ...st[i], err: "unreachable" };
+    }
+  }
+}
+async function loadUpstreams() {
+  // both Pis share the same internet line, so the master's tests are shown, or the backup's if the master is away
+  const [from, to] = range().map(Math.floor);
+  for (const p of PIS) {
+    if (!p.base) continue;
+    try {
+      const r = await fetch(`${p.base}/api/upstreams?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store" });
+      if (!r.ok) continue;
+      const hourly = to - from > 8 * 86400;
+      ups = { hourly, from, to, source: p.short, rows: csvRows(await r.text()).map(x => ({
+        ts: +x.ts, p: x.provider, doh: num(x.doh_ms), d53: num(x.dns53_ms),
+        dohFail: hourly ? +x.doh_fail_pct : (x.doh_ms === "" ? 100 : 0), d53Fail: hourly ? +x.dns53_fail_pct : (x.dns53_ms === "" ? 100 : 0) })) };
+      return;
+    } catch (e) {}
+  }
+}
+async function load() {
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), loadUpstreams()]);
+  render();
+}
+
+// Refresh one Pi: ask it for a fresh reading, then reload only that Pi until the new data arrives
+const refreshing = [false, false];
+async function refreshPi(i) {
+  if (refreshing[i]) return;
+  refreshing[i] = true; render();
+  const before = { ts: st[i].latest?.ts || 0, gen: st[i].info?.generated || 0 };
+  if (!PIS[i].base) { refreshing[i] = false; return; }
+  try { await fetch(PIS[i].base + "/api/refresh", { method: "POST" }); } catch (e) {}
+  for (let k = 0; k < 20; k++) {
+    await new Promise(r => setTimeout(r, 2000));
+    await loadPi(i);
+    const s = st[i];
+    if (s.err || ((s.latest?.ts || 0) > before.ts && (s.info?.generated || 0) > before.gen)) break;
+  }
+  refreshing[i] = false; render();
+}
+
+const H24 = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
+const fmtTime = ts => new Date(ts * 1000).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", ...H24 });
+const fmtClock = ts => new Date(ts * 1000).toLocaleTimeString("en-GB", H24);
+const fmtDay = ts => new Date(ts * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+function fmtDur(s) {
+  s = Math.round(s);
+  if (s < 90) return s + " s";
+  const m = Math.round(s / 60);
+  if (m < 90) return m + " min";
+  const h = Math.floor(m / 60);
+  if (h < 48) return h + " h " + (m % 60) + " min";
+  return Math.floor(h / 24) + " d " + (h % 24) + " h";
+}
+function fmtUptime(s) {
+  const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
+  return (d ? d + " d " : "") + (d || h ? h + " h " : "") + m + " min";
+}
+function throttleText(hex) {
+  const v = parseInt(hex, 16) || 0, now = [];
+  if (v & 0x1) now.push("under-voltage");
+  if (v & 0x4) now.push("throttled");
+  if (v & 0x8) now.push("soft temp limit");
+  if (now.length) return { text: now.join(", "), cls: "bad" };
+  if (v & 0xF0000) return { text: "earlier since boot", cls: "warn" };
+  return { text: "none", cls: "ok" };
+}
+const lines = s => s ? String(s).split(", ").map(esc).join("<br>") : "–";
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+
+function cards(now) {
+  // Both cards get exactly the same rows in the same order, so they line up like a mirror.
+  const C = PIS.map((p, i) => {
+    const s = st[i], last = s.latest || {}, inf = s.info || {}, g = s.gravity || {};
+    const has = !!s.latest, age = has ? now - last.ts : Infinity, stale = !has || age > RAW_GAP || !!s.err;
+    return { p, i, s, last, inf, g, has, age, stale, pi5: /Pi 5/.test(inf.model || "") };
+  });
+  const tempCell = v => v == null ? "–" : `<span class="${v >= HOT ? "hot" : "ok"}">${v.toFixed(1)} °C</span>`;
+  const ROWS = [
+    { cat: "Status" },
+    ["DNS", c => c.s.err === "not set" ? `<span class="warn">not set up, add its address in Settings</span>`
+      : c.s.err && location.protocol === "https:" ? `<span class="bad">cannot reach</span><br><a href="${esc(c.p.base)}/" target="_blank" rel="noopener">open it once to accept its certificate</a>`
+      : c.s.err ? `<span class="bad">cannot reach</span>` : !c.has ? "no data yet" : c.stale ? `<span class="warn">no recent data</span>` : c.last.ok ? `<span class="ok">answering</span>` : `<span class="bad">NOT answering</span>`],
+    ["Last lookup time", c => c.has && c.last.ok && c.last.ms != null ? c.last.ms + " ms" : "–"],
+    ["Up for", c => c.has && c.last.up != null && !c.stale ? fmtUptime(c.last.up + c.age) : "–"],
+    ["Last sample", c => c.has ? `${fmtClock(c.last.ts)} (${fmtDur(c.age)} ago)` : "–"],
+    { cat: "Updates" },
+    ["Pi-hole", c => !c.has ? "–" : c.last.ph > 0 ? `<span class="hot">upgrade available</span>` : `<span class="ok">up to date</span>`],
+    ["Pi-hole versions", c => {
+      const v = c.inf.pihole_versions || [];
+      if (!v.length) return "–";
+      return v.map(x => x.latest && x.latest !== x.cur ? `${esc(x.name)} ${esc(x.cur)} <span class="hot">→ ${esc(x.latest)}</span>` : `${esc(x.name)} ${esc(x.cur)}`).join("<br>");
+    }],
+    ["System packages", c => {
+      if (!c.has) return "–";
+      const n = c.last.os > 0 ? `<span class="warn">${c.last.os} waiting</span>` : `<span class="ok">up to date</span>`;
+      return n + (c.inf.reboot_required ? `<br><span class="hot">restart needed</span>` : "");
+    }],
+    ["Last task", c => {
+      const a = c.s.action || {};
+      if (!a.action) return `<span class="muted">none yet</span>`;
+      const what = ACTION_NAMES[a.action] || a.action;
+      if (isBusy(a, now)) return `<span class="warn">${what}, running since ${fmtClock(a.started)}</span>`;
+      if (a.state === "done") return `<span class="ok">${what}, done ${fmtTime(a.finished)}</span>` + (a.after && a.before !== a.after ? `<br><span class="muted">${esc(a.after)}</span>` : "") + (a.note ? `<br><span class="warn">${esc(a.note)}</span>` : "");
+      return `<span class="bad">${what}, ${a.state === "refused" ? "not started" : "failed"} ${fmtTime(a.finished)}</span>${a.note ? "<br>" + esc(a.note) : ""}`;
+    }],
+    ["Maintenance", c => {
+      const mine = busyPi(c.i, now), other = busyPi(1 - c.i, now), off = !c.has || !!c.s.err, nopeer = !PIS[1 - c.i].ip;
+      const dis = off || mine || other || nopeer;
+      const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
+      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}</span>` +
+        (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
+    }],
+    { cat: "Temperatures" },
+    ["Processor", c => tempCell(c.has ? c.last.temp : null)],
+    ["SSD", c => c.last.nvme != null ? tempCell(c.last.nvme) : (c.inf.ssd && c.inf.ssd !== "none" ? "no sensor reading" : "no SSD")],
+    ["SD card", c => c.inf.sd && c.inf.sd !== "none" ? `<span class="muted">SD cards have no sensor</span>` : "no SD card"],
+    ["Throttling now", c => { if (!c.has) return "–"; const t = throttleText(c.last.thr); return `<span class="${t.cls}">${t.text}</span>`; }],
+    { cat: "Power and cooling" },
+    ["Fan", c => { const f = c.inf.fan || "–"; return c.last.fan != null ? `${esc(f)}<br>${c.last.fan.toLocaleString("en-GB")} rpm` : esc(f); }],
+    ["Input voltage", c => c.last.volts != null ? `<span class="${c.last.volts < 4.8 ? "bad" : "ok"}">${c.last.volts.toFixed(2)} V</span>` : `<span class="muted">${c.pi5 ? "no reading" : "a Pi 4 cannot measure it"}</span>`],
+    ["Power draw now", c => c.last.watts != null ? `${c.last.watts.toFixed(2)} W` : `<span class="muted">${c.pi5 ? "no reading" : "a Pi 4 cannot measure it"}</span>`],
+    ["Energy last 24 h", c => c.last.wh_24h != null ? `${c.last.wh_24h} Wh (average ${c.last.avg_w_24h} W)` : c.has && !c.pi5 ? `<span class="muted">a Pi 4 cannot measure it</span>` : "–"],
+    ["Energy today", c => c.last.wh_today != null ? `${c.last.wh_today} Wh` : c.has && !c.pi5 ? `<span class="muted">a Pi 4 cannot measure it</span>` : "–"],
+    { cat: "Network" },
+    ["Ethernet link", c => esc(c.inf.link || "–")],
+    ["Power source", c => esc(c.inf.power_source || "–")],
+    { cat: "DNS servers" },
+    ["Pi-hole forwards to", c => lines(c.inf.upstreams)],
+    ["Encrypted proxy", c => !c.inf.proxy_state ? "–" : `<span class="${c.inf.proxy_state === "active" ? "ok" : "bad"}">${esc(c.inf.proxy_state)}</span>`],
+    ["Proxy servers", c => {
+      if (!c.inf.proxy_servers) return "–";
+      const l = c.inf.proxy_servers.split(", ").map(x => /no answer/.test(x) ? `<span class="bad">${esc(x)}</span>` : esc(x)).join("<br>");
+      return l + (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "");
+    }],
+    { cat: "Blocklists" },
+    ["Domains blocked", c => c.inf.gravity_domains != null ? c.inf.gravity_domains.toLocaleString("en-GB") : "–"],
+    ["Last gravity update", c => c.inf.gravity_updated ? fmtTime(c.inf.gravity_updated) : "–"],
+    ["Gravity status", c => {
+      const g = c.g, running = g.state === "running" && now - (g.started || 0) < 1800;
+      const label = running ? `<span class="warn">updating since ${fmtClock(g.started)}</span>` : g.state === "queued" ? `<span class="warn">queued</span>` : g.state === "failed" ? `<span class="bad">last update failed</span>` : `<span class="ok">idle</span>`;
+      const block = busyPi(c.i, now) || busyPi(1 - c.i, now);
+      return `${label}<br><button class="gbtn" data-pi="${c.i}" ${running || block || c.s.err ? "disabled" : ""}>${running ? "Updating…" : "Update gravity now"}</button>`;
+    }],
+    { cat: "Today" },
+    ["Queries", c => { const t = c.inf.stats || {}; return t.total != null ? t.total.toLocaleString("en-GB") : t.error ? `<span class="muted">not readable</span>` : "–"; }],
+    ["Blocked", c => { const t = c.inf.stats || {}; return t.total ? `${t.blocked.toLocaleString("en-GB")} (${(100 * t.blocked / t.total).toFixed(1)}%)` : "–"; }],
+    ["Top blocked domains", c => { const t = (c.inf.stats || {}).top_blocked || []; return t.length ? t.map(([d, n]) => `${esc(d)} <span class="muted">${n.toLocaleString("en-GB")}</span>`).join("<br>") : "–"; }],
+    ["Busiest devices", c => { const t = (c.inf.stats || {}).top_clients || []; return t.length ? t.map(([name, ip, n]) => `${esc(name)}${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} <span class="muted">${n.toLocaleString("en-GB")}</span>`).join("<br>") : "–"; }],
+    { cat: "Storage health" },
+    ["SD card writes", c => {
+      const h = c.inf.sd_health;
+      if (!h) return "no SD card";
+      return `${h.today_gb} GB today` + (h.avg_day_gb != null ? `<br>${h.avg_day_gb} GB a day on average` : "") + `<br><span class="muted">${h.total_gb} GB since ${fmtDay(h.since)}</span>`;
+    }],
+    ["SD card condition", c => {
+      const h = c.inf.sd_health;
+      if (!h) return "no SD card";
+      const e = h.errors ? `<span class="hot">${h.errors} card errors since start</span>` : `<span class="ok">no card errors since start</span>`;
+      return e + `<br><span class="muted">logs ${h.log2ram ? "kept in memory (log2ram)" : "written to the card"}</span>`;
+    }],
+    ["SSD wear", c => {
+      const h = c.inf.ssd_health;
+      if (!h) return c.inf.ssd && c.inf.ssd !== "none" ? "no reading" : "no SSD";
+      if (h.missing_tool) return `<span class="muted">nvme-cli missing</span>`;
+      const used = h.used_pct != null ? `<span class="${h.used_pct >= 80 ? "hot" : "ok"}">${h.used_pct}% of rated life used</span>` : "–";
+      return used + (h.spare_pct != null ? `<br><span class="muted">${h.spare_pct}% spare blocks left</span>` : "");
+    }],
+    ["SSD errors", c => {
+      const h = c.inf.ssd_health;
+      if (!h || h.missing_tool) return h ? "–" : (c.inf.ssd && c.inf.ssd !== "none" ? "no reading" : "no SSD");
+      const bad = (h.media_errors || 0) > 0 || (h.critical_warning || 0) > 0;
+      return `<span class="${bad ? "hot" : "ok"}">${h.media_errors || 0} media errors${h.critical_warning ? ", warning flag set" : ""}</span><br><span class="muted">${h.unsafe_shutdowns ?? "–"} power cuts while running</span>`;
+    }],
+    ["SSD writes", c => {
+      const h = c.inf.ssd_health;
+      if (!h || h.missing_tool) return h ? "–" : (c.inf.ssd && c.inf.ssd !== "none" ? "no reading" : "no SSD");
+      return `${h.written_tb ?? "–"} TB written in total<br><span class="muted">${h.power_on_hours != null ? Math.round(h.power_on_hours / 24).toLocaleString("en-GB") + " days powered on" : ""}</span>`;
+    }],
+    { cat: "Backups" },
+    ["Last configuration backup", c => {
+      const b = c.s.backups || [];
+      if (!b.length) return `<span class="warn">none yet</span>`;
+      const age = now - b[0].time;
+      return `<span class="${age > 30 * 3600 ? "warn" : "ok"}">${fmtTime(b[0].time)}</span><br><span class="muted">${b[0].size >= 1e6 ? (b[0].size / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b[0].size / 1e3)) + " KB"}, ${b.length} kept</span>`;
+    }],
+    ["Download", c => {
+      const b = c.s.backups || [];
+      if (!b.length) return "–";
+      const opts = b.map(x => `<option value="${esc(x.name)}">${fmtTime(x.time)}</option>`).join("");
+      return `<select class="bsel" id="bsel${c.i}">${opts}</select><br><span class="btnrow"><button class="gbtn dbtn" data-pi="${c.i}">Download</button><button class="gbtn abtn" data-pi="${c.i}" data-act="backup" ${busyPi(c.i, now) ? "disabled" : ""}>Back up now</button></span>`;
+    }],
+    { cat: "Hardware" },
+    ["Model", c => esc(c.inf.model || "–")],
+    ["Processor", c => esc(c.inf.cpu || "–")],
+    ["Memory", c => esc(c.inf.memory || "–")],
+    ["SD card", c => esc(c.inf.sd || "–")],
+    ["SSD", c => esc(c.inf.ssd || "–")],
+    ["System disk used", c => esc(c.inf.disk_used || "–")],
+    ["OS", c => esc(c.inf.os || "–")],
+    ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", "))],
+    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`); }]
+  ];
+  const span = ROWS.length + 1;
+  document.getElementById("cards").innerHTML = C.map(c => {
+    const dot = c.stale ? "var(--gap)" : c.last.ok ? "var(--ok)" : "var(--bad)";
+    let first = true;
+    const body = ROWS.map(r => {
+      if (r.cat) { const h = `<div class="cat${first ? " first" : ""}">${r.cat}</div>`; first = false; return h; }
+      return `<div class="row"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
+    }).join("");
+    return `<div class="card" style="grid-row: span ${span}">
+      <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
+        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button></h2>${body}</div>`;
+  }).join("");
+}
+
+function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw || 1))); for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
+function timeTicks(from, to) {
+  const span = to - from, steps = [3600, 3 * 3600, 6 * 3600, 12 * 3600, 86400, 2 * 86400, 7 * 86400, 14 * 86400, 30 * 86400, 61 * 86400];
+  const stp = steps.find(s => span / s <= 8) || 61 * 86400;
+  const off = new Date().getTimezoneOffset() * 60;
+  const out = []; for (let t = Math.ceil((from - off) / stp) * stp + off; t <= to; t += stp) out.push(t);
+  return out;
+}
+function tickLabel(ts, span) {
+  const d = new Date(ts * 1000);
+  if (span > 120 * 86400) return d.toLocaleDateString("en-GB", { month: "short", year: "2-digit" });
+  if (span <= 36 * 3600) return fmtClock(ts);
+  const day = d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+  return d.getHours() === 0 && d.getMinutes() === 0 ? day : day + " " + fmtClock(ts);
+}
+const fmtNum = v => Number.isInteger(v) ? v : v.toFixed(1);
+
+function lineChart(id, legendId, key, maxKey, unit, refs, from, to, only) {
+  const W = 1000, H = 230, L = 44, R = 62, T = 10, B = 26;
+  const gap = st[0].hourly ? HOUR_GAP : RAW_GAP;
+  const series = PIS.map((p, i) => only !== undefined && only !== i ? [] : st[i].series.filter(r => r.ts >= from && r.ts <= to && r[key] != null));
+  const vals = series.flat().map(r => r[key]);
+  const el = document.getElementById(id), lg = document.getElementById(legendId);
+  if (!vals.length) { el.innerHTML = `<div class="empty">No data in this period.</div>`; lg.innerHTML = ""; return; }
+  let lo = Math.min(...vals, ...refs.map(r => r.v)), hi = Math.max(...vals, ...refs.map(r => r.v));
+  if (key === "ms") { lo = 0; hi = Math.max(hi, 10); }
+  const pad = (hi - lo) * 0.08 || 5; lo = lo - pad; hi = hi + pad;
+  if (key === "ms") lo = 0;
+  const step = niceStep((hi - lo) / 5);
+  hi = Math.ceil(hi / step) * step; lo = Math.floor(lo / step) * step;
+  const x = ts => L + (ts - from) / (to - from) * (W - L - R);
+  const y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  for (let v = lo; v <= hi + 1e-9; v += step) {
+    s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/>`;
+    s += `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${+v.toFixed(1)}</text>`;
+  }
+  timeTicks(from, to).forEach(ts => { s += `<text x="${x(ts)}" y="${H - 6}" text-anchor="middle">${tickLabel(ts, to - from)}</text>`; });
+  refs.forEach(r => { s += `<line x1="${L}" x2="${W - R}" y1="${y(r.v)}" y2="${y(r.v)}" stroke="${r.c}" stroke-dasharray="5 4" stroke-width="1.2"/>`; });
+  series.forEach((rows, i) => {
+    let d = "", prev = null;
+    rows.forEach(r => { d += (prev && r.ts - prev.ts <= gap ? "L" : "M") + x(r.ts).toFixed(1) + " " + y(r[key]).toFixed(1); prev = r; });
+    s += `<path d="${d}" fill="none" stroke="${PIS[i].color}" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+  });
+  refs.forEach(r => { s += `<text x="${W - R + 6}" y="${y(r.v) + 4}" style="fill:${r.c}">${r.label}</text>`; });
+  s += `<rect x="${L}" y="${T}" width="${W - L - R}" height="${H - T - B}" fill="transparent"/></svg>`;
+  el.innerHTML = s;
+  lg.innerHTML = PIS.map((p, i) => {
+    if (only !== undefined && only !== i) return "";
+    const r = series[i];
+    if (!r.length) return `<span><i style="background:${p.color}"></i>${p.short}, no data</span>`;
+    const last = r[r.length - 1][key];
+    const avg = r.reduce((a, z) => a + z[key], 0) / r.length;
+    const mx = Math.max(...r.map(z => z[maxKey] ?? z[key]));
+    const v = n => { const t = `${fmtNum(n)} ${unit}`; return key === "temp" && n >= HOT ? `<b class="hot">${t}</b>` : t; };
+    return `<span><i style="background:${p.color}"></i>${p.short} latest ${v(last)}, average ${v(+avg.toFixed(1))}, highest ${v(mx)}</span>`;
+  }).join("");
+  const svg = el.querySelector("svg");
+  svg.addEventListener("mousemove", ev => {
+    const b = svg.getBoundingClientRect();
+    const ts = from + ((ev.clientX - b.left) / b.width * W - L) / (W - L - R) * (to - from);
+    const parts = series.map((rows, i) => {
+      let best = null;
+      rows.forEach(r => { if (!best || Math.abs(r.ts - ts) < Math.abs(best.ts - ts)) best = r; });
+      return best && Math.abs(best.ts - ts) < gap ? `${PIS[i].short} ${fmtNum(best[key])} ${unit}` : null;
+    }).filter(Boolean);
+    showTip(ev, fmtTime(ts) + (parts.length ? " · " + parts.join(" · ") : ""));
+  });
+  svg.addEventListener("mouseleave", hideTip);
+}
+
+function strips(from, to) {
+  const W = 1000, H = 18, L = 44, R = 62;
+  const hourly = st[0].hourly, step = hourly ? 3600 : 120, gap = hourly ? HOUR_GAP : RAW_GAP;
+  const x = ts => L + (ts - from) / (to - from) * (W - L - R);
+  const col = pct => pct === 100 ? "var(--ok)" : pct === 0 ? "var(--bad)" : "var(--warn)";
+  document.getElementById("slegend").innerHTML = `<span><i style="background:var(--ok)"></i>answering</span>` +
+    (hourly ? `<span><i style="background:var(--warn)"></i>down for part of the hour</span>` : "") +
+    `<span><i style="background:var(--bad)"></i>not answering</span><span><i style="background:var(--gap)"></i>no data (Pi off, restarting or unreachable)</span>`;
+  document.getElementById("strips").innerHTML = PIS.map((p, i) => {
+    const rows = st[i].series;
+    const segs = [];
+    rows.forEach((r, k) => {
+      const next = rows[k + 1];
+      const end = next && next.ts - r.ts <= gap ? next.ts : Math.min(r.ts + step, to);
+      const c = col(r.pct), last = segs[segs.length - 1];
+      if (last && last.c === c && Math.abs(last.end - r.ts) < 1) last.end = end;
+      else segs.push({ c, start: r.ts, end });
+    });
+    let s = `<div class="strip-label">${esc(p.name)}</div><svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+    s += `<rect x="${L}" y="0" width="${W - L - R}" height="${H}" rx="3" fill="var(--gap)"/>`;
+    segs.forEach(g => {
+      const a = Math.max(x(g.start), L), b = Math.min(x(g.end), W - R);
+      if (b > a) s += `<rect x="${a}" y="0" width="${Math.max(b - a, 0.8)}" height="${H}" fill="${g.c}"/>`;
+    });
+    return s + `</svg>`;
+  }).join("") + `<svg viewBox="0 0 1000 18">${timeTicks(from, to).map(ts => `<text x="${x(ts)}" y="14" text-anchor="middle">${tickLabel(ts, to - from)}</text>`).join("")}</svg>`;
+}
+
+function events(now) {
+  const kinds = { dns: ["DNS not answering", "bad"], gap: ["No data (off, restarting or unreachable)", "warn"], restart: ["Restarted", "warn"],
+    vip_on: ["Took over the shared address " + SHARED, "ok"], vip_off: ["Handed over the shared address " + SHARED, "muted"] };
+  const ev = [];
+  PIS.forEach((p, i) => st[i].events.forEach(e => ev.push({ ...e, pi: p.short })));
+  ev.sort((a, b) => b.start - a.start);
+  const dns = ev.filter(e => e.kind === "dns").reduce((a, e) => a + ((e.end || now) - e.start), 0);
+  document.getElementById("evtitle").textContent = "Outages, restarts and failovers in this period" + (ev.length ? ` (${ev.length}, DNS down ${fmtDur(dns)} in total)` : "");
+  const shown = showAll ? ev : ev.slice(0, 25);
+  document.getElementById("events").innerHTML = ev.length
+    ? `<table><tr><th>Pi</th><th>What</th><th>From</th><th>Until</th><th>Duration</th></tr>${shown.map(e => {
+        const [label, cls] = kinds[e.kind] || [e.kind, ""], point = ["restart", "vip_on", "vip_off"].includes(e.kind);
+        return `<tr><td>${e.pi}</td><td class="${cls}">${label}</td><td class="num">${fmtTime(e.start)}</td><td class="num">${point ? "" : e.end ? fmtTime(e.end) : "ongoing"}</td><td class="num">${point ? "" : fmtDur((e.end || now) - e.start)}</td></tr>`;
+      }).join("")}</table>` + (ev.length > 25 ? `<div class="custom" style="justify-content:flex-start;margin-top:10px"><button type="button" id="moreev">${showAll ? "Show only the latest 25" : "Show all " + ev.length}</button></div>` : "")
+    : `<div class="empty ok">No outages or restarts in this period.</div>`;
+  const more = document.getElementById("moreev");
+  if (more) more.onclick = () => { showAll = !showAll; events(Date.now() / 1000); };
+}
+
+// The tab icon shows both Pis as two dots: green answering, red not answering, grey no data
+function favicon(now) {
+  const col = PIS.map((p, i) => {
+    const s = st[i], l = s.latest;
+    if (!l || s.err || now - l.ts > RAW_GAP) return "#8a93a5";
+    return l.ok ? "#3fbf7f" : "#f06a6a";
+  });
+  const key = col.join();
+  const safari = /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg|Firefox/.test(navigator.userAgent);
+  if (!safari && key !== favicon.last) {
+    favicon.last = key;
+    try {
+      const cv = document.createElement("canvas"); cv.width = cv.height = 64;
+      const g = cv.getContext("2d");
+      g.fillStyle = "#1d2330"; g.beginPath(); g.roundRect(0, 0, 64, 64, 14); g.fill();
+      g.strokeStyle = "#fff"; g.lineWidth = 4; g.lineJoin = "round";
+      g.stroke(new Path2D("M32 9 L50 16 V30 C50 42 42 51 32 55 C22 51 14 42 14 30 V16 Z"));
+      [[26, col[0]], [38, col[1]]].forEach(([cx, c]) => { g.fillStyle = c; g.beginPath(); g.arc(cx, 31, 5, 0, 2 * Math.PI); g.fill(); });
+      // replace the link element, some browsers only notice a new one
+      const old = document.getElementById("favicon"), link = old.cloneNode();
+      link.href = cv.toDataURL("image/png");
+      old.replaceWith(link);
+    } catch (e) {}
+  }
+  const bad = col.filter(c => c !== "#3fbf7f").length;
+  document.title = bad ? `(${bad}) DNS Pair Watch` : "DNS Pair Watch";
+}
+
+function pairPanel(now) {
+  const C = PIS.map((p, i) => ({ p, s: st[i], l: st[i].latest, inf: st[i].info || {} }));
+  const live = c => c.l && !c.s.err && now - c.l.ts <= RAW_GAP;
+  const holders = C.filter(c => live(c) && c.l.vip === 1).map(c => c.p.short);
+  let serving;
+  if (!SHARED) serving = `<span class="muted">no shared address set, see Settings</span>`;
+  else if (holders.length === 1) serving = `<span class="ok">${holders[0]}</span> <span class="muted">holds ${SHARED}</span>`;
+  else if (holders.length > 1) serving = `<span class="hot">both Pis claim ${SHARED}</span>`;
+  else serving = `<span class="hot">no Pi holds ${SHARED}</span>`;
+  const [a, b] = C.map(c => c.inf.fp);
+  let sync;
+  if (!a || !b) sync = `<span class="muted">waiting for both Pis</span>`;
+  else {
+    const names = { lists: "blocklists", rules: "allow and deny rules", groups: "groups", upstreams: "DNS servers" };
+    const diff = Object.keys(names).filter(k => a[k] !== b[k]);
+    const since = Math.max(C[0].inf.fp_since || 0, C[1].inf.fp_since || 0);
+    sync = diff.length ? `<span class="hot">drifted since ${fmtTime(since)}</span><br><span class="muted">${diff.map(k => names[k]).join(", ")} differ</span>`
+      : `<span class="ok">in sync</span>` + (C[0].inf.gravity_domains !== C[1].inf.gravity_domains ? `<br><span class="muted">blocklist sizes differ until the next gravity run</span>` : "");
+  }
+  const n = C[0].inf.nebula || C[1].inf.nebula;
+  let neb = `<span class="muted">no sync log found</span>`;
+  if (n) {
+    const ok = n.last_ok, late = !ok || now - ok > 2 * 3600 + 600;
+    neb = ok ? `<span class="${late ? "hot" : "ok"}">last good run ${fmtTime(ok)}</span>` : `<span class="hot">no good run in the last 2 days</span>`;
+    if (n.last_err && (!ok || n.last_err > ok)) neb += `<br><span class="bad">error ${fmtTime(n.last_err)}: ${esc(n.last_err_text || "")}</span>`;
+  }
+  document.getElementById("pair").innerHTML =
+    `<div><div class="lbl">Serving the network</div><div class="val">${serving}</div></div>` +
+    `<div><div class="lbl">Settings on both Pis</div><div class="val">${sync}</div></div>` +
+    `<div><div class="lbl">Sync tool (nebula-sync)</div><div class="val">${neb}</div></div>`;
+}
+
+function upChart(id, legendId, key, failKey, from, to) {
+  const W = 1000, H = 240, L = 44, R = 62, T = 10, B = 46;
+  const el = document.getElementById(id), lg = document.getElementById(legendId);
+  const gap = ups.hourly ? HOUR_GAP : 600;
+  const series = PROVIDERS.map(([name]) => ups.rows.filter(r => r.p === name && r.ts >= from && r.ts <= to));
+  const vals = series.flat().map(r => r[key]).filter(v => v != null);
+  if (!series.flat().length) { el.innerHTML = `<div class="empty">No tests in this period yet.</div>`; lg.innerHTML = ""; return; }
+  let hi = Math.max(20, ...vals) * 1.08;
+  const step = niceStep(hi / 5); hi = Math.ceil(hi / step) * step;
+  const x = ts => L + (ts - from) / (to - from) * (W - L - R);
+  const y = v => T + (1 - v / hi) * (H - T - B);
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  for (let v = 0; v <= hi + 1e-9; v += step) {
+    s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${+v.toFixed(1)}</text>`;
+  }
+  timeTicks(from, to).forEach(ts => { s += `<text x="${x(ts)}" y="${H - 4}" text-anchor="middle">${tickLabel(ts, to - from)}</text>`; });
+  series.forEach((rows, k) => {
+    let d = "", prev = null;
+    rows.forEach(r => {
+      if (r[key] == null) { prev = null; return; }
+      d += (prev && r.ts - prev.ts <= gap ? "L" : "M") + x(r.ts).toFixed(1) + " " + y(r[key]).toFixed(1); prev = r;
+    });
+    s += `<path d="${d}" fill="none" stroke="${PROVIDERS[k][1]}" stroke-width="1.6" stroke-linejoin="round" vector-effect="non-scaling-stroke"/>`;
+    const fy = H - B + 5 + k * 5;
+    rows.forEach(r => { if (r[failKey] > 0) s += `<rect x="${x(r.ts) - 1}" y="${fy}" width="2.5" height="4" fill="var(--bad)" opacity="${Math.max(0.35, r[failKey] / 100)}"/>`; });
+  });
+  s += `</svg>`;
+  el.innerHTML = s;
+  lg.innerHTML = PROVIDERS.map(([name, col], k) => {
+    const r = series[k], ok = r.filter(z => z[key] != null);
+    const fails = r.length ? r.reduce((a, z) => a + z[failKey], 0) / r.length : 0;
+    const avg = ok.length ? ok.reduce((a, z) => a + z[key], 0) / ok.length : null;
+    const f = fails > 0 ? `<b class="hot">${fails.toFixed(fails < 10 ? 1 : 0)}% no answer</b>` : `<span class="ok">always answered</span>`;
+    return `<span><i style="background:${col}"></i>${name}${avg != null ? ` average ${avg.toFixed(0)} ms,` : ""} ${f}</span>`;
+  }).join("") + (ups.source ? `<span>tests from the ${ups.source.toLowerCase()}</span>` : "");
+}
+
+function render() {
+  const now = Date.now() / 1000, [from, to] = range();
+  pairPanel(now);
+  document.getElementById("foot").innerHTML = `DNS Pair Watch for Pi-hole, version ${APP_VERSION}, released ${fmtDay(Date.parse(APP_DATE) / 1000)}<br>© 2026 John Zeppos, released under the MIT licence · <a href="help.html" target="_blank" rel="noopener">Help</a><br>Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.`;
+  cards(now);
+  upChart("uchart0", "ulegend0", "doh", "dohFail", from, to);
+  upChart("uchart1", "ulegend1", "d53", "d53Fail", from, to);
+  favicon(now);
+  const hourly = st[0].hourly;
+  lineChart("tchart", "tlegend", "temp", "tmax", "°C", [{ v: ALERT, c: "var(--bad)", label: ALERT + " alarm" }, { v: HOT, c: "var(--warn)", label: HOT + " warning" }], from, to);
+  document.getElementById("tnote").textContent = hourly ? "Long periods show hourly averages. The highest value in the legend is the true peak." : "";
+  lineChart("lchart0", "llegend0", "ms", "msmax", "ms", [], from, to, 0);
+  lineChart("lchart1", "llegend1", "ms", "msmax", "ms", [], from, to, 1);
+  strips(from, to);
+  events(now);
+  const errs = PIS.filter((p, i) => st[i].err && st[i].err !== "not set").map(p => p.short);
+  const period = view.from ? `${fmtDay(from)} to ${fmtDay(to - 1)}` : "";
+  document.getElementById("updated").textContent = (period ? "Showing " + period + " · " : "") + "Updated " + fmtClock(now) +
+    (errs.length ? " · cannot reach " + errs.join(", ") : "") + " · refreshes every minute";
+}
+
+const tip = document.getElementById("tip");
+function showTip(ev, text) { tip.textContent = text; tip.style.display = "block"; tip.style.left = Math.min(ev.clientX + 14, innerWidth - tip.offsetWidth - 8) + "px"; tip.style.top = (ev.clientY + 14) + "px"; }
+function hideTip() { tip.style.display = "none"; }
+
+document.getElementById("ranges").addEventListener("click", e => {
+  const b = e.target.closest("button"); if (!b) return;
+  view = { hours: +b.dataset.h, from: null, to: null };
+  document.querySelectorAll("#ranges button").forEach(x => x.classList.toggle("on", x === b));
+  load();
+});
+document.getElementById("custom").addEventListener("submit", e => {
+  e.preventDefault();
+  const f = document.getElementById("dfrom").value, t = document.getElementById("dto").value;
+  const a = new Date(f + "T00:00").getTime() / 1000, b = new Date(t + "T00:00").getTime() / 1000 + 86400;
+  if (!(b > a)) return;
+  view = { hours: null, from: a, to: b };
+  document.querySelectorAll("#ranges button").forEach(x => x.classList.remove("on"));
+  load();
+});
+(function initDates() {
+  const iso = d => new Date(d - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+  const today = new Date();
+  document.getElementById("dto").value = iso(today);
+  document.getElementById("dfrom").value = iso(new Date(today - 7 * 86400000));
+  document.getElementById("dto").max = iso(today);
+})();
+async function updateGravity(i) {
+  const p = PIS[i];
+  let pin = null;
+  try { pin = localStorage.getItem(PINKEY); } catch (e) {}
+  if (!pin) pin = getPin(`PIN to update gravity on ${p.name}`);
+  if (!pin) return;
+  if (!confirm(`Update gravity on ${p.name} now? It takes a few minutes and DNS keeps working meanwhile.`)) return;
+  try {
+    const r = await fetch(p.base + "/api/gravity", { method: "POST", headers: { "X-DPW-Pin": pin } });
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 401) { try { localStorage.removeItem(PINKEY); } catch (e) {} alert("Wrong PIN."); return; }
+    if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
+    try { localStorage.setItem(PINKEY, pin); } catch (e) {}
+    st[i].gravity = { state: "queued", started: Date.now() / 1000 };
+    render();
+    fastPoll();
+  } catch (e) { alert(`Cannot reach ${p.name}.`); }
+}
+function getPin(text) {
+  // an older version kept the PIN under another name
+  try { const o = localStorage.getItem("piwatch-pin"); if (o && !localStorage.getItem(PINKEY)) localStorage.setItem(PINKEY, o); localStorage.removeItem("piwatch-pin"); } catch (e) {}
+  let pin = null;
+  try { pin = localStorage.getItem(PINKEY); } catch (e) {}
+  return pin || prompt(text);
+}
+function forgetPin() { try { localStorage.removeItem(PINKEY); } catch (e) {} }
+function keepPin(pin) { try { localStorage.setItem(PINKEY, pin); } catch (e) {} }
+
+const ACTION_CONFIRM = {
+  "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
+  "apt-update": (p, o) => `Check for system updates on ${p.name}?\n\nThis only refreshes the package lists, nothing is installed.`,
+  "apt-upgrade": (p, o) => `Install all system updates on ${p.name} now?\n\nThis runs apt full-upgrade and can take several minutes. It only starts if ${o.name} is answering DNS. Some updates need a restart afterwards, the card will say so.`,
+  "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
+};
+async function runAction(i, act) {
+  const p = PIS[i], other = PIS[1 - i];
+  const pin = getPin(`PIN for ${p.name}`);
+  if (!pin) return;
+  if (!confirm(ACTION_CONFIRM[act](p, other))) return;
+  try {
+    const r = await fetch(p.base + "/api/action", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify({ action: act, peer: other.ip }) });
+    const body = await r.json().catch(() => ({}));
+    if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
+    if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
+    keepPin(pin);
+    st[i].action = { action: act, state: "queued", started: Date.now() / 1000 };
+    render();
+    fastPoll();
+  } catch (e) { alert(`Cannot reach ${p.name}.`); }
+}
+async function downloadBackup(i) {
+  const p = PIS[i], sel = document.getElementById("bsel" + i);
+  if (!sel) return;
+  const pin = getPin(`PIN to download a backup from ${p.name}`);
+  if (!pin) return;
+  try {
+    const r = await fetch(p.base + "/api/backup", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify({ name: sel.value }) });
+    if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
+    if (!r.ok) { const b = await r.json().catch(() => ({})); alert(b.error || "Download refused."); return; }
+    keepPin(pin);
+    const blob = await r.blob(), a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = sel.value;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { alert(`Cannot reach ${p.name}.`); }
+}
+let fastTimer = null;
+function fastPoll() {
+  clearInterval(fastTimer);
+  let n = 0;
+  fastTimer = setInterval(async () => {
+    await load();
+    n++;
+    const busy = PIS.some((p, i) => busyPi(i, Date.now() / 1000));
+    if (!busy || n > 480) clearInterval(fastTimer);
+  }, 5000);
+}
+document.getElementById("cards").addEventListener("click", e => {
+  const b = e.target.closest(".gbtn"); if (!b || b.disabled) return;
+  if (b.classList.contains("rbtn")) refreshPi(+b.dataset.pi);
+  else if (b.classList.contains("abtn")) runAction(+b.dataset.pi, b.dataset.act);
+  else if (b.classList.contains("dbtn")) downloadBackup(+b.dataset.pi);
+  else updateGravity(+b.dataset.pi);
+});
+document.getElementById("pinopen").onclick = () => { document.getElementById("setpanel").hidden = true; document.getElementById("pinpanel").hidden = false; document.getElementById("pincur").focus(); };
+document.getElementById("pinclose").onclick = () => { document.getElementById("pinpanel").hidden = true; };
+document.getElementById("pinform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const cur = document.getElementById("pincur").value, nw = document.getElementById("pinnew").value, nw2 = document.getElementById("pinnew2").value;
+  const msg = document.getElementById("pinmsg");
+  if (nw !== nw2) { msg.innerHTML = `<span class="bad">The two new PINs do not match.</span>`; return; }
+  if (nw.length < 6) { msg.innerHTML = `<span class="bad">The new PIN needs at least 6 characters.</span>`; return; }
+  const targets = PIS.map((p, i) => i).filter(i => PIS[i].base && document.getElementById("pin" + i).checked);
+  if (!targets.length) { msg.innerHTML = `<span class="bad">Tick at least one Pi.</span>`; return; }
+  msg.textContent = "Changing…";
+  const results = await Promise.all(targets.map(async i => {
+    try {
+      const r = await fetch(PIS[i].base + "/api/pin", { method: "POST", headers: { "X-DPW-Pin": cur, "Content-Type": "application/json" }, body: JSON.stringify({ new: nw }) });
+      const b = await r.json().catch(() => ({}));
+      return { i, ok: r.ok, text: r.ok ? "changed" : (b.error || "refused") };
+    } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  msg.innerHTML = results.map(r => `${PIS[r.i].short}: <span class="${r.ok ? "ok" : "bad"}">${r.text}</span>`).join(" · ");
+  if (results.some(r => r.ok)) {
+    try { localStorage.setItem(PINKEY, nw); } catch (err) {}
+    ["pincur", "pinnew", "pinnew2"].forEach(id => document.getElementById(id).value = "");
+  }
+});
+// Settings panel: reads the settings of both Pis, saves the same settings to the ticked Pis
+const $ = id => document.getElementById(id);
+function fillSettings(c) {
+  c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; });
+  $("s_vip").value = c.shared_ip || ""; $("s_port").value = c.port; $("s_https").checked = !!c.https;
+  $("s_hot").value = c.hot; $("s_alert").value = c.alert;
+}
+async function peerConfigs() {
+  return Promise.all(PIS.map(async p => {
+    if (!p.base) return null;
+    try { const r = await fetch(p.base + "/api/config?t=" + Date.now(), { cache: "no-store" }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+}
+function certText(cs) {
+  return PIS.map((p, i) => {
+    const c = cs[i];
+    if (!p.base) return `${esc(p.short)}: not set up`;
+    if (!c) return `${esc(p.short)}: <span class="bad">cannot reach</span>`;
+    const tls = c.tls ? `${c.tls.self_signed ? "own certificate made by the Pi" : "your certificate"}, valid until ${c.tls.expires ? fmtDay(c.tls.expires) : "unknown"}` : "no certificate yet, one is made when you switch HTTPS on";
+    return `${esc(p.short)}: serving <b>${c.serving === "https" ? "HTTPS" : "HTTP"}</b>, ${tls}`;
+  }).join("<br>");
+}
+async function openSettings() {
+  $("setpanel").hidden = false; $("pinpanel").hidden = true;
+  fillSettings(CFG);
+  $("setmsg").textContent = "Reading the settings of both Pis…";
+  const cs = await peerConfigs();
+  $("s_tls").innerHTML = certText(cs);
+  const strip = c => c && JSON.stringify({ pis: c.pis, shared_ip: c.shared_ip, port: c.port, https: c.https, hot: c.hot, alert: c.alert });
+  $("setmsg").innerHTML = cs[0] && cs[1] && strip(cs[0]) !== strip(cs[1])
+    ? `<span class="warn">The two Pis have different settings. These are the settings of the Pi this page came from. Saving to both makes them the same.</span>`
+    : "Saving needs the PIN. Save to both Pis so they show the same dashboard.";
+}
+function readSettings() {
+  const ip = id => $(id).value.trim();
+  return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i),
+                                   ...(CFG.pis[i].port ? { port: CFG.pis[i].port } : {}) })),
+           shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value };
+}
+async function postTo(targets, path, pin, body) {
+  // targets are Pi numbers, or [number, address] for a Pi reached on an address just typed in
+  return Promise.all(targets.map(async x => {
+    const [i, base] = Array.isArray(x) ? x : [x, PIS[x].base];
+    try {
+      const r = await fetch(base + path, { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+      const b = await r.json().catch(() => ({}));
+      return { i, ok: r.ok, status: r.status, b, text: r.ok ? "" : (b.error || "refused") };
+    } catch (e) { return { i, ok: false, status: 0, b: {}, text: "unreachable" }; }
+  }));
+}
+function savedTargets(typed) {
+  // a Pi without an address yet is reached on the address just typed in, with this page's protocol and port
+  const t = [0, 1].filter(i => $("s_to" + i).checked).map(i => {
+    if (PIS[i].base) return i;
+    const ip = typed && $("s_i" + i).value.trim();
+    return ip ? [i, `${location.protocol}//${ip}:${CFG.pis[i].port || CFG.port}`] : null;
+  }).filter(x => x !== null);
+  if (!t.length) $("setmsg").innerHTML = `<span class="bad">Tick at least one Pi that has an address.</span>`;
+  return t;
+}
+$("setform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const c = readSettings(), msg = $("setmsg");
+  const bad = [c.pis[0].ip, c.pis[1].ip, c.shared_ip].find(v => v && !/^(\d{1,3})(\.\d{1,3}){3}$/.test(v));
+  if (bad) { msg.innerHTML = `<span class="bad">${esc(bad)} is not an IPv4 address like 192.168.1.10.</span>`; return; }
+  if (!(c.alert > c.hot)) { msg.innerHTML = `<span class="bad">The alarm temperature must be higher than the warning.</span>`; return; }
+  const targets = savedTargets(true); if (!targets.length) return;
+  const pin = getPin("PIN to save the settings"); if (!pin) return;
+  msg.textContent = "Saving…";
+  const res = await postTo(targets, "/api/config", pin, c);
+  if (res.some(r => r.status === 401)) forgetPin(); else if (res.some(r => r.ok)) keepPin(pin);
+  msg.innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "saved" : esc(r.text)}</span>`).join(" · ");
+  if (!res.some(r => r.ok)) return;
+  try { localStorage.setItem("dpw-config", JSON.stringify(c)); } catch (err) {}
+  if (res.some(r => r.ok && r.b.restart)) {
+    // the port or protocol changed: go to the same Pi on its new address once it is back
+    const scheme = c.https ? "https:" : "http:";
+    const url = `${scheme}//${location.hostname}:${c.port}/`;
+    msg.innerHTML += `<br>The dashboard restarts with the new connection settings. This page moves to <b>${esc(url)}</b> in 10 seconds.` +
+      (c.https ? " Your browser will ask you once per Pi to accept its certificate." : "");
+    setTimeout(() => { location.href = url; }, 10000);
+    return;
+  }
+  applyConfig({ ...CFG, ...c });
+  st = [emptyState(), emptyState()];
+  load();
+});
+$("certnew").onclick = async () => {
+  const targets = savedTargets(); if (!targets.length) return;
+  if (!confirm("Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.")) return;
+  const pin = getPin("PIN to make new certificates"); if (!pin) return;
+  const res = await postTo(targets, "/api/cert", pin);
+  if (res.some(r => r.status === 401)) forgetPin(); else if (res.some(r => r.ok)) keepPin(pin);
+  $("setmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "new certificate made" + (r.b.restart ? ", restarting" : "") : esc(r.text)}</span>`).join(" · ");
+  setTimeout(async () => { $("s_tls").innerHTML = certText(await peerConfigs()); }, 8000);
+};
+$("setopen").onclick = openSettings;
+$("setclose").onclick = () => { $("setpanel").hidden = true; };
+function setTheme(t) {
+  if (t === "system") document.documentElement.removeAttribute("data-theme");
+  else document.documentElement.setAttribute("data-theme", t);
+  document.querySelectorAll("#theme button").forEach(b => b.classList.toggle("on", b.dataset.t === t));
+  try { localStorage.setItem("dpw-theme", t); } catch (e) {}
+}
+document.getElementById("theme").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setTheme(b.dataset.t); });
+(function () { let t = "system"; try { t = localStorage.getItem("dpw-theme") || localStorage.getItem("piwatch-theme") || "system"; } catch (e) {} setTheme(t); })();
+function tick() {
+  document.getElementById("clock").textContent = new Date().toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+}
+tick();
+setInterval(tick, 1000);
+(async function boot() {
+  applyConfig(await loadConfig());
+  await load();
+  setInterval(load, 60000);
+})();
+</script>
+</body>
+</html>
