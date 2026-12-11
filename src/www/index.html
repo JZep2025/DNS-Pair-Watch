@@ -416,6 +416,12 @@ function cards(now) {
     ["DNS", c => c.s.err === "not set" ? `<span class="warn">not set up, add its address in Settings</span>`
       : c.s.err && location.protocol === "https:" ? `<span class="bad">cannot reach</span><br><a href="${esc(c.p.base)}/" target="_blank" rel="noopener">open it once to accept its certificate</a>`
       : c.s.err ? `<span class="bad">cannot reach</span>` : !c.has ? "no data yet" : c.stale ? `<span class="warn">no recent data</span>` : c.last.ok ? `<span class="ok">answering</span>` : `<span class="bad">NOT answering</span>`],
+    ["DNS availability", c => {
+      const pct = c.last.dns_availability_pct;
+      if (!pct) return "–";
+      const fmt = x => typeof x === "number" && Number.isFinite(x) ? x + "%" : "–";
+      return `24 h: ${fmt(pct["24h"])} · 7 d: ${fmt(pct["7d"])} · 30 d: ${fmt(pct["30d"])}<br><span class="muted">Periods without samples count as unavailable.</span>`;
+    }],
     ["Last lookup time", c => c.has && c.last.ok && c.last.ms != null ? c.last.ms + " ms" : "–"],
     ["Up for", c => c.has && c.last.up != null && !c.stale ? fmtUptime(c.last.up + c.age) : "–"],
     ["Last sample", c => c.has ? `${fmtClock(c.last.ts)} (${fmtDur(c.age)} ago)` : "–"],
