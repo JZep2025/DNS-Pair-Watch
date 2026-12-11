@@ -326,6 +326,22 @@ def energy(frm, to):
     return (round(wh, 1), round(wh * 3600 / secs, 2)) if secs else (None, None)
 
 
+def dns_availability(now):
+    """Percentage of each window covered by answering DNS observations."""
+    starts = {label: now - days * 86400 for label, days in (("24h", 1), ("7d", 7), ("30d", 30))}
+    up = dict.fromkeys(starts, 0)
+    previous = None
+    for row in DATA.window(starts["30d"] - GAP, now):
+        if previous is not None and previous[2] and row[0] - previous[0] <= GAP:
+            for label, start in starts.items():
+                up[label] += max(0, row[0] - max(start, previous[0]))
+        previous = row
+    if previous is not None and previous[2] and now - previous[0] <= GAP:
+        for label, start in starts.items():
+            up[label] += max(0, now - max(start, previous[0]))
+    return {label: round(100 * up[label] / (now - start), 2) for label, start in starts.items()}
+
+
 def events(frm, to):
     ev = []
     prev = None
@@ -445,6 +461,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 lt = time.localtime(now)
                 midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
                 out["wh_today"], _ = energy(midnight, now)
+                out["dns_availability_pct"] = dns_availability(now)
                 return self._json(200, out)
         except Exception:
             return self.send_error(500)
