@@ -1735,6 +1735,12 @@ function throttleText(hex) {
 const lines = s => s ? String(s).split(", ").map(esc).join("<br>") : "–";
 const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
+function piHoleAdminLink(ip) {
+  if (typeof ip !== "string" || !/^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/.test(ip) ||
+      ip.split(".").some(part => Number(part) > 255)) return "";
+  return ` <a href="http://${ip}/admin/" target="_blank" rel="noopener noreferrer">Pi-hole admin</a>`;
+}
+
 function cards(now) {
   // Both cards get exactly the same rows in the same order, so they line up like a mirror.
   const C = PIS.map((p, i) => {
@@ -1876,8 +1882,9 @@ function cards(now) {
       if (r.cat) { const h = `<div class="cat${first ? " first" : ""}">${r.cat}</div>`; first = false; return h; }
       return `<div class="row"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
     }).join("");
+    const address = c.p.ip || c.inf.ip;
     return `<div class="card" style="grid-row: span ${span}">
-      <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
+      <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(address || "no address")}${piHoleAdminLink(address)}</span>
         <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button></h2>${body}</div>`;
   }).join("");
 }
