@@ -9,6 +9,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
 import sqlite3
 import struct
@@ -61,10 +63,47 @@ def save(name, obj):
     os.replace(tmp, os.path.join(BASE, name))
 
 
+# ---- where Pi-hole runs: installed directly, or in a Docker container named in local.json (written by the installer)
+try:
+    PHC = json.load(open(os.path.join(BASE, "local.json"))).get("pihole_container") or ""
+except (OSError, ValueError):
+    PHC = ""
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", PHC):
+    PHC = ""
+PH = f"docker exec {PHC} " if PHC else ""
+PIHOLE_DIR = "/etc/pihole"
+if PHC:
+    PIHOLE_DIR = sh("docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/etc/pihole\"}}{{.Source}}{{end}}{{end}}' " + PHC) or "/etc/pihole"
+
 info = {"host": socket.gethostname(), "generated": NOW}
+info["pihole_runtime"] = f"Docker container {PHC}" if PHC else "installed on the system"
 ips = sh("hostname -I").split()
 info["ip"] = ips[0] if ips else ""
 info["model"] = rd("/proc/device-tree/model")
+IS_PI = info["model"].startswith("Raspberry Pi")
+if not info["model"]:
+    # any other Linux machine: the maker and product name its firmware reports
+    vendor, product = rd("/sys/class/dmi/id/sys_vendor"), rd("/sys/class/dmi/id/product_name")
+    info["model"] = " ".join(x for x in (vendor, product) if x and "O.E.M" not in x and "Default string" not in x) or sh("uname -m")
+info["is_pi"] = IS_PI
+
+# ---- a restart started from the dashboard is finished once this runs again after the boot
+try:
+    act = json.load(open(os.path.join(WWW, "action.json")))
+except (OSError, ValueError):
+    act = {}
+if act.get("action") == "reboot" and act.get("state") == "restarting":
+    m = re.search(r"^btime (\d+)", rd("/proc/stat"), re.M)
+    btime = int(m.group(1)) if m else 0
+    if btime > act.get("started", 0):
+        act.update(state="done", finished=NOW, note=f"back up {NOW - act['started']} s after the restart was asked for")
+    elif NOW - act.get("started", 0) > 900:
+        act.update(state="failed", finished=NOW, note="the Pi did not restart, try again or restart it by hand")
+    if act["state"] != "restarting":
+        with open(os.path.join(WWW, "action.json.tmp"), "w") as f:
+            json.dump(act, f)
+        os.chmod(os.path.join(WWW, "action.json.tmp"), 0o644)
+        os.replace(os.path.join(WWW, "action.json.tmp"), os.path.join(WWW, "action.json"))
 
 # ---- hardware
 compat = rd("/proc/device-tree/compatible").split("\x00")
@@ -101,7 +140,9 @@ sd_disks = [d for d in disks if d["name"].startswith("mmcblk") and d.get("type")
 ssd_disks = [d for d in disks if d.get("type") == "disk" and (d["name"].startswith("nvme") or d["name"].startswith("sd"))]
 nvme = any(d["name"].startswith("nvme") for d in disks)
 info["sd"] = "; ".join(describe(d) for d in sd_disks) if sd_disks else "none"
-info["ssd"] = ("; ".join(("NVMe " if nvme else "USB ") + describe(d) for d in ssd_disks)) if ssd_disks else "none"
+BUS = {"nvme": "NVMe", "usb": "USB", "sata": "SATA", "ata": "SATA", "sas": "SAS"}
+info["ssd"] = "; ".join(f"{BUS.get(d.get('tran') or '', 'NVMe' if d['name'].startswith('nvme') else 'Disk')} {describe(d)}"
+                        for d in ssd_disks) if ssd_disks else "none"
 
 df = sh("df -B1 --output=size,used / | tail -1").split()
 if len(df) == 2 and int(df[0]):
@@ -114,7 +155,7 @@ info["reboot_required"] = os.path.exists("/var/run/reboot-required")
 
 # ---- Pi-hole versions
 ver, vers = {}, []
-for line in sh("pihole -v").splitlines():
+for line in sh(PH + "pihole -v").splitlines():
     m = re.match(r"\s*(\w+) version is (\S+)(?:\s*\(Latest:\s*([^)]+)\))?", line)
     if m:
         ver[m.group(1)] = m.group(2)
@@ -126,7 +167,7 @@ info["pihole_versions"] = vers
 # ---- DNS servers and the encrypted proxy
 KNOWN = {"127.0.0.1#5053": "encrypted proxy", "1.1.1.1": "Cloudflare", "1.0.0.1": "Cloudflare",
          "8.8.8.8": "Google", "8.8.4.4": "Google", "9.9.9.9": "Quad9", "149.112.112.112": "Quad9"}
-ups = [x.strip() for x in sh("pihole-FTL --config dns.upstreams").strip("[] ").split(",") if x.strip()]
+ups = [x.strip() for x in sh(PH + "pihole-FTL --config dns.upstreams").strip("[] ").split(",") if x.strip()]
 info["upstreams"] = ", ".join(f"{u} ({KNOWN[u]})" if u in KNOWN else u for u in ups)
 
 # Each public service is tested twice every 5 minutes: over encrypted DNS (port 443, what the proxy uses)
@@ -198,7 +239,7 @@ if any(u.startswith("127.0.0.1#") for u in ups) or os.path.exists(TOML):
     info["proxy_measured"] = NOW
 
 # ---- blocklists and the sync fingerprint
-GRAVITY = "/etc/pihole/gravity.db"
+GRAVITY = os.path.join(PIHOLE_DIR, "gravity.db")
 parts = {}
 try:
     con = db(GRAVITY)
@@ -285,7 +326,7 @@ BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
 lt = time.localtime(NOW)
 midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
 try:
-    con = db("/etc/pihole/pihole-FTL.db")
+    con = db(os.path.join(PIHOLE_DIR, "pihole-FTL.db"))
     inb = ",".join(map(str, BLOCKED))
     total, blocked = con.execute(
         f"select count(*), sum(status in ({inb})) from queries where timestamp >= ?", (midnight,)).fetchone()
@@ -320,13 +361,164 @@ for cd in sorted(os.listdir("/sys/class/thermal")) if os.path.isdir("/sys/class/
             fan = ("Active Cooler" if t == "pwm-fan" and "Raspberry Pi 5" in info["model"] else t) + (f", level {cur} of {mx}" if cur and mx else "")
             break
 info["fan"] = fan
-speed, duplex = rd("/sys/class/net/eth0/speed"), rd("/sys/class/net/eth0/duplex")
-if speed.lstrip("-").isdigit() and int(speed) > 0:
-    info["link"] = f"{int(speed)} Mb/s, {duplex} duplex"
+# the network port the default route uses (eth0 on a Pi, enp1s0 and the like elsewhere)
+m = re.search(r"\bdev (\S+)", sh("ip route show default"))
+nic = m.group(1) if m else "eth0"
+speed, duplex = rd(f"/sys/class/net/{nic}/speed"), rd(f"/sys/class/net/{nic}/duplex")
+if os.path.isdir(f"/sys/class/net/{nic}/wireless"):
+    info["link"] = f"Wi-Fi ({nic})"
+elif speed.lstrip("-").isdigit() and int(speed) > 0:
+    info["link"] = f"{int(speed)} Mb/s, {duplex} duplex" + ("" if nic == "eth0" else f" ({nic})")
 else:
-    info["link"] = "not connected" if rd("/sys/class/net/eth0/operstate") != "up" else "up"
+    info["link"] = "not connected" if rd(f"/sys/class/net/{nic}/operstate") != "up" else "up"
 hat, vendor = rd("/proc/device-tree/hat/product"), rd("/proc/device-tree/hat/vendor")
-info["power_source"] = f"{vendor} {hat}".strip() if hat else "not reported (the HAT has no ID chip)"
+if IS_PI:
+    info["power_source"] = f"{vendor} {hat}".strip() if hat else "not reported (no HAT with an ID chip)"
+else:
+    info["power_source"] = "mains" if not os.path.isdir("/sys/class/power_supply/BAT0") else "battery or mains"
+
+# ---- board, memory and boot firmware
+cpuinfo = rd("/proc/cpuinfo")
+MAKERS = {0: "Sony UK", 1: "Egoman", 2: "Embest", 3: "Sony Japan", 4: "Embest", 5: "Stadium"}
+PROCS = {0: "BCM2835", 1: "BCM2836", 2: "BCM2837", 3: "BCM2711", 4: "BCM2712"}
+RAM = {"BCM2712": ("LPDDR4X", "4267 MT/s"), "BCM2711": ("LPDDR4", "3200 MT/s"), "BCM2837": ("LPDDR2", None),
+       "BCM2836": ("LPDDR2", None), "BCM2835": ("SDRAM", None)}
+m = re.search(r"^Revision\s*:\s*([0-9a-fA-F]+)", cpuinfo, re.M)
+if IS_PI and m and int(m.group(1), 16) & (1 << 23):
+    code = int(m.group(1), 16)
+    proc = PROCS.get((code >> 12) & 0xF, "")
+    info["board"] = f"revision 1.{code & 0xF}, made by {MAKERS.get((code >> 16) & 0xF, 'an unknown factory')} (code {m.group(1).lower()})"
+    kind, rated = RAM.get(proc, ("", None))
+    cfg = re.search(r"=(\d+)", sh("vcgencmd get_config sdram_freq"))
+    parts_ = [kind] if kind else []
+    if rated:
+        parts_.append(f"rated {rated}")
+    if cfg and int(cfg.group(1)) > 0:
+        parts_.append(f"clock set to {cfg.group(1)} MHz")
+    info["ram"] = ", ".join(parts_)
+    boot = sh("vcgencmd bootloader_version").splitlines()
+    if boot and re.match(r"\d{4}/\d{2}/\d{2}", boot[0]):
+        try:
+            info["bootloader"] = datetime.datetime.strptime(boot[0][:10], "%Y/%m/%d").strftime("%-d %b %Y")
+        except ValueError:
+            pass
+    info["board_year_note"] = "the Pi does not record when it was made"
+elif not IS_PI:
+    bv, bn = rd("/sys/class/dmi/id/board_vendor"), rd("/sys/class/dmi/id/board_name")
+    bios = rd("/sys/class/dmi/id/bios_date")
+    info["board"] = " ".join(x for x in (bv, bn) if x and "Default string" not in x) or "not reported"
+    if bios:
+        info["bootloader"] = f"firmware dated {bios}"
+    dmi = sh("dmidecode -t memory 2>/dev/null")
+    for block in dmi.split("\n\n"):
+        if "Memory Device" in block and not re.search(r"Size:\s*No Module", block):
+            t = re.search(r"^\s*Type:\s*(\S+)", block, re.M)
+            s = re.search(r"^\s*Configured Memory Speed:\s*(\d+ MT/s)", block, re.M) or re.search(r"^\s*Speed:\s*(\d+ MT/s)", block, re.M)
+            mk = re.search(r"^\s*Manufacturer:\s*(.+)", block, re.M)
+            info["ram"] = ", ".join(x for x in [t.group(1) if t else "", f"running at {s.group(1)}" if s else "",
+                                                mk.group(1).strip() if mk and "Unknown" not in mk.group(1) else ""] if x)
+            break
+    if "ram" not in info and not shutil.which("dmidecode"):
+        info["ram"] = "install dmidecode to see the memory type"
+
+# ---- peripherals
+USB_SPEED = {"1.5": "USB 1 low speed", "12": "USB 1.1 (12 Mb/s)", "480": "USB 2.0 (480 Mb/s)", "5000": "USB 3 (5 Gb/s)",
+             "10000": "USB 3 (10 Gb/s)", "20000": "USB 3 (20 Gb/s)"}
+USB_KIND = {"01": "audio", "02": "communications", "03": "keyboard, mouse or other input", "06": "camera or scanner",
+            "07": "printer", "08": "storage", "0a": "communications", "0b": "smart card reader", "0e": "video",
+            "e0": "wireless (Bluetooth or Wi-Fi)", "ef": "multi function", "ff": "vendor specific"}
+periph = {}
+usb = []
+ub = "/sys/bus/usb/devices"
+for d in sorted(os.listdir(ub)) if os.path.isdir(ub) else []:
+    p_ = f"{ub}/{d}"
+    if ":" in d or d.startswith("usb") or rd(f"{p_}/bDeviceClass") == "09":
+        continue                                   # interfaces, root hubs and hubs are not devices you plugged in
+    vid, pid = rd(f"{p_}/idVendor"), rd(f"{p_}/idProduct")
+    name = " ".join(x for x in (rd(f"{p_}/manufacturer"), rd(f"{p_}/product")) if x)
+    if not name:
+        m = re.search(r"ID \S+ (.+)", sh(f"lsusb -d {vid}:{pid}"))
+        name = m.group(1).strip() if m else f"USB device {vid}:{pid}"
+    kinds = sorted({USB_KIND.get(rd(f"{ub}/{i}/bInterfaceClass"), "") for i in os.listdir(ub) if i.startswith(d + ":")} - {""})
+    detail = [USB_SPEED.get(rd(f"{p_}/speed"), rd(f"{p_}/speed") + " Mb/s")]
+    if kinds:
+        detail.append(", ".join(kinds))
+    if rd(f"{p_}/bMaxPower"):
+        detail.append(f"draws up to {rd(f'{p_}/bMaxPower')}")
+    detail.append(f"id {vid}:{pid}")
+    usb.append({"name": name, "detail": ", ".join(detail)})
+periph["usb"] = usb
+pcie = []
+for line in sh("lspci -mm").splitlines():
+    try:
+        f_ = shlex.split(line)
+    except ValueError:
+        continue
+    if len(f_) >= 4 and "bridge" not in f_[1].lower():
+        pcie.append({"name": f"{f_[2]} {f_[3]}", "detail": f_[1]})
+periph["pcie"] = pcie
+if hat:
+    periph["hat"] = [{"name": f"{vendor} {hat}".strip(), "detail": f"version {rd('/proc/device-tree/hat/product_ver')}" if rd("/proc/device-tree/hat/product_ver") else ""}]
+else:
+    periph["hat"] = []
+
+
+def edid_name(path):
+    try:
+        e = open(path, "rb").read()
+    except OSError:
+        return ""
+    for o in (54, 72, 90, 108):
+        if len(e) >= o + 18 and e[o:o + 3] == b"\0\0\0" and e[o + 3] == 0xFC:
+            return e[o + 5:o + 18].split(b"\n")[0].decode(errors="ignore").strip()
+    return ""
+
+
+displays = []
+drm = "/sys/class/drm"
+for c_ in sorted(os.listdir(drm)) if os.path.isdir(drm) else []:
+    if "-" in c_ and rd(f"{drm}/{c_}/status") == "connected":
+        mode = (rd(f"{drm}/{c_}/modes").splitlines() or [""])[0]
+        displays.append({"name": edid_name(f"{drm}/{c_}/edid") or "display", "detail": ", ".join(x for x in (c_.split("-", 1)[1], mode) if x)})
+periph["displays"] = displays
+cams = []
+tool = shutil.which("rpicam-hello") or shutil.which("libcamera-hello")
+if tool:
+    for line in sh(f"{tool} --list-cameras -n -t 1", timeout=10).splitlines():
+        m = re.match(r"\s*(\d+)\s*:\s*(\S+)\s*\[([^\]]+)\]", line)
+        if m:
+            cams.append({"name": m.group(2), "detail": m.group(3).split(" (")[0]})
+periph["cameras"] = cams
+
+
+def blocked(kind):
+    for r_ in os.listdir("/sys/class/rfkill") if os.path.isdir("/sys/class/rfkill") else []:
+        if rd(f"/sys/class/rfkill/{r_}/type") == kind:
+            return rd(f"/sys/class/rfkill/{r_}/soft") == "1" or rd(f"/sys/class/rfkill/{r_}/hard") == "1"
+    return None
+
+
+wifi = []
+for n_ in sorted(os.listdir("/sys/class/net")):
+    if os.path.isdir(f"/sys/class/net/{n_}/wireless"):
+        state = "switched off" if blocked("wlan") else ("connected" if rd(f"/sys/class/net/{n_}/operstate") == "up" else "on, not connected")
+        m = re.search(rf"^\s*{re.escape(n_)}:\s*\S+\s+\S+\s+(-?\d+)", rd("/proc/net/wireless"), re.M)
+        wifi.append({"name": n_, "detail": state + (f", signal {m.group(1)} dBm" if m and state == "connected" else "")})
+periph["wifi"] = wifi
+bt = []
+if os.path.isdir("/sys/class/bluetooth"):
+    for h_ in sorted(os.listdir("/sys/class/bluetooth")):
+        if ":" not in h_:
+            bt.append({"name": h_, "detail": "switched off" if blocked("bluetooth") else "on"})
+periph["bluetooth"] = bt
+nics = []
+for n_ in sorted(os.listdir("/sys/class/net")):
+    if os.path.exists(f"/sys/class/net/{n_}/device") and not os.path.isdir(f"/sys/class/net/{n_}/wireless"):
+        sp = rd(f"/sys/class/net/{n_}/speed")
+        up_ = rd(f"/sys/class/net/{n_}/operstate") == "up"
+        nics.append({"name": n_, "detail": (f"{int(sp)} Mb/s" if up_ and sp.lstrip("-").isdigit() and int(sp) > 0 else "up" if up_ else "not connected")})
+periph["network"] = nics
+info["peripherals"] = periph
 
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:

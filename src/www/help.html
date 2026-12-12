@@ -94,6 +94,8 @@
 <h2 id="need">4. What you need</h2>
 <ul>
   <li>Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) running Pi-hole version 6 on Raspberry Pi OS or Debian. It also works with one Pi, the second card then stays empty.</li>
+  <li>Instead of a Raspberry Pi, any other machine with Debian or Ubuntu works too, for example a mini PC or a virtual machine. Readings only a Pi has, such as throttling, input voltage and the board revision, then show that they are not measured there.</li>
+  <li>Pi-hole may be installed directly or run in a Docker container. The installer finds the container by itself, or you name it with <code>DPW_PIHOLE_CONTAINER</code>.</li>
   <li>Fixed addresses on your network for both Pis.</li>
   <li>Optional extras that the dashboard shows when it finds them: a shared failover address with keepalived, nebula-sync to copy settings from one Pi to the other, dnscrypt-proxy for encrypted DNS, an NVMe SSD and a fan. Rows for things you do not have simply show a dash.</li>
 </ul>
@@ -116,6 +118,7 @@
   <tr><td><code>DPW_HTTPS=1</code></td><td>Starts with HTTPS switched on.</td></tr>
   <tr><td><code>DPW_CERT</code>, <code>DPW_KEY</code></td><td>Paths to your own certificate and key, used instead of one the Pi makes itself.</td></tr>
   <tr><td><code>DPW_LOG2RAM=1</code></td><td>Keeps the system logs in memory to spare an SD card. Needs a restart afterwards.</td></tr>
+  <tr><td><code>DPW_PIHOLE_CONTAINER</code></td><td>The name of the Docker container Pi-hole runs in, when the installer should not look for it by itself.</td></tr>
 </table>
 <p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your PIN and all history.</p>
 
@@ -125,6 +128,7 @@
   <tr><th>Setting</th><th>What it is for</th></tr>
   <tr><td>Name</td><td>How the Pi is called on its card and in the charts, for example its host name.</td></tr>
   <tr><td>Role</td><td>A short label such as Master or Backup, used in the legends, buttons and event list.</td></tr>
+  <tr><td>SSH user</td><td>The user you log in with on that Pi, for example <code>pi</code>. The Terminal button on its card uses it.</td></tr>
   <tr><td>Address</td><td>The fixed IPv4 address of the Pi on your network. The page uses it to reach the Pi, and the maintenance tasks use it to check that the other Pi answers DNS before they start.</td></tr>
   <tr><td>Shared address</td><td>The keepalived address that your router hands out as DNS server and that moves to the other Pi on failover. Leave it empty if you do not use one.</td></tr>
   <tr><td>Warning temperature</td><td>From this temperature readings show in red and bold. 70 °C suits most Pis.</td></tr>
@@ -155,7 +159,8 @@
   <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
   <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
   <tr><td>Backups</td><td><ul><li>Last configuration backup</li><li>Download and back up now</li></ul></td></tr>
-  <tr><td>Hardware</td><td><ul><li>Model, processor, memory, storage and operating system</li><li>Pi-hole parts and the dashboard version</li></ul></td></tr>
+  <tr><td>Hardware</td><td><ul><li>Model, board revision and the factory that made it, processor, memory with its type and speed, boot firmware date, storage and operating system</li><li>Pi-hole parts, whether Pi-hole runs in Docker, and the dashboard version</li></ul></td></tr>
+  <tr><td>Peripherals</td><td><ul><li>USB devices with their speed, kind and power draw</li><li>PCIe devices, HAT board, displays and cameras</li><li>Wi-Fi, Bluetooth and network ports with their state</li></ul></td></tr>
 </table>
 <h3>The charts</h3>
 <p>Choose a period at the top right, from 6 hours to a year, or pick your own dates. Periods longer than 8 days show hourly averages, and the highest value in each legend is still the true peak. Move the pointer over a chart to read the exact values.</p>
@@ -176,8 +181,14 @@
   <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
   <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
   <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
+  <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
   <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
+<p>A Raspberry Pi does not record the year it was made anywhere its software can read, so the Board row shows the revision and the factory instead. The Model row also names the revision.</p>
+<h3>Restart</h3>
+<p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs the PIN, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
+<h3>Terminal</h3>
+<p>The Terminal button in each card's title opens your computer's own terminal and connects to that Pi with <code>ssh</code>, using the SSH user from Settings. On a Mac it opens Terminal, and your browser asks the first time whether it may. On Windows it needs a program that handles ssh links, such as Windows Terminal or PuTTY. On a phone you need an SSH app such as Termius. The dashboard never runs a terminal itself, so nobody can reach a shell on your Pis through the web page.</p>
 <p>Upgrade one Pi, wait until its card says done, and only then upgrade the other. The page blocks a second task while one is running, so you cannot take both down by accident.</p>
 
 <h2 id="https">10. HTTPS</h2>

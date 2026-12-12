@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 15 (2026-12-10).
+# DNS Pair Watch for Pi-hole, installer version 16 (2026-12-12).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -14,10 +14,12 @@
 #   DPW_HTTPS=1        serve the dashboard over HTTPS (0 switches it off again)
 #   DPW_CERT, DPW_KEY  your own certificate and key for HTTPS, instead of one the Pi makes itself
 #   DPW_LOG2RAM=1      keep /var/log in memory to spare an SD card (needs a restart afterwards)
+#   DPW_PIHOLE_CONTAINER  name of the Docker container Pi-hole runs in (found by itself when there is one)
+# Works on a Raspberry Pi or any other Debian or Ubuntu machine, with Pi-hole installed directly or in Docker.
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=15
+VERSION=16
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -45,6 +47,7 @@ if [ "$1" = "--uninstall" ]; then
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
   rm -f /etc/cron.d/dnspairwatch /etc/systemd/journald.conf.d/dnspairwatch.conf
+  rm -rf /usr/local/lib/dnspairwatch
   systemctl daemon-reload
   echo "DNS Pair Watch is removed. Pi-hole itself is untouched."
   echo "Your history, settings and backups are still in $D. Delete them with:  sudo rm -rf $D"
@@ -55,9 +58,25 @@ fi
 DPW_PIN=${DPW_PIN:-$PIWATCH_PIN}
 DPW_LOG2RAM=${DPW_LOG2RAM:-$PIWATCH_LOG2RAM}
 if [ -n "$DPW_PIN" ] && [ ${#DPW_PIN} -lt 6 ]; then echo "The PIN must have at least 6 characters"; exit 1; fi
+command -v apt-get >/dev/null 2>&1 || { echo "DNS Pair Watch needs a Debian based system (Raspberry Pi OS, Debian or Ubuntu)"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
-command -v pihole >/dev/null 2>&1 || echo "Note: Pi-hole was not found on this machine. The dashboard installs anyway, but most readings need Pi-hole."
+# where Pi-hole runs: installed directly, or in a Docker container
+PHC=${DPW_PIHOLE_CONTAINER:-}
+if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+  PHC=$(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null | awk 'tolower($2) ~ /pihole/ { print $1; exit }')
+fi
+if [ -n "$PHC" ]; then
+  echo "$PHC" | grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$' || { echo "DPW_PIHOLE_CONTAINER is not a valid container name"; exit 1; }
+  docker exec "$PHC" pihole -v >/dev/null 2>&1 || echo "Note: the container $PHC does not answer pihole -v, check its name"
+  echo "Pi-hole runs in the Docker container $PHC."
+elif ! command -v pihole >/dev/null 2>&1; then
+  echo "Note: Pi-hole was not found on this machine or in a Docker container. The dashboard installs anyway, but most readings need Pi-hole."
+fi
+# memory type and speed on machines that are not a Raspberry Pi
+if [ ! -e /proc/device-tree/model ] && ! command -v dmidecode >/dev/null 2>&1; then
+  apt-get install -y dmidecode >/dev/null 2>&1 || true
+fi
 
 # move the history of the earlier Pi-hole watch dashboard across
 if [ -d "$OLD" ] && [ ! -e "$D" ]; then
@@ -90,12 +109,34 @@ elif [ ! -f "$D/auth/token" ]; then
   echo "Note: no PIN set, so the buttons and the settings stay locked. Rerun with DPW_PIN='your-pin' to unlock them."
 fi
 [ -f "$D/auth/token" ] && chown nobody:nogroup "$D/auth/token" && chmod 600 "$D/auth/token"
+# machine specific settings that only the installer may change (never the web page)
+printf '{"pihole_container": "%s"}\n' "$PHC" > "$D/local.json"
+chown root:root "$D/local.json"
+chmod 644 "$D/local.json"
+mkdir -p /usr/local/lib/dnspairwatch
 
+cat > /usr/local/lib/dnspairwatch/common.sh <<'DPW_COMMON'
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# Shared by the root scripts: reaches Pi-hole whether it is installed directly or runs in a Docker container.
+# The container name lives in local.json, which only the installer writes (root owned, never editable from the page).
+DPW_DIR=/var/lib/dnspairwatch
+PH_CONTAINER=$(python3 -c 'import json, re, sys
+try:
+    v = json.load(open(sys.argv[1])).get("pihole_container") or ""
+    print(v if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", v) else "")
+except Exception:
+    pass' "$DPW_DIR/local.json" 2>/dev/null)
+ph() { if [ -n "$PH_CONTAINER" ]; then docker exec "$PH_CONTAINER" pihole "$@"; else pihole "$@"; fi; }
+ftl() { if [ -n "$PH_CONTAINER" ]; then docker exec "$PH_CONTAINER" pihole-FTL "$@"; else pihole-FTL "$@"; fi; }
+DPW_COMMON
+chmod 644 /usr/local/lib/dnspairwatch/common.sh
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Takes one sample (cron, every 2 minutes) and appends it to the history file, kept for about 13 months
+. /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
 F=$D/www/data.csv
 # the shared address that moves between the Pis on failover (keepalived), from the settings file
@@ -118,6 +159,13 @@ fi
 [ -s "$F" ] || echo "$H" > "$F"
 ts=$(date +%s)
 temp=$(vcgencmd measure_temp 2>/dev/null | grep -oE '[0-9]+(\.[0-9]+)?' | head -1)
+if [ -z "$temp" ]; then
+  # not a Raspberry Pi: the processor's own thermal zone, or the first one there is
+  for z in /sys/class/thermal/thermal_zone*; do
+    case "$(cat "$z/type" 2>/dev/null)" in *cpu*|*x86_pkg*|*soc*|*core*) temp=$(awk '{ printf "%.1f", $1/1000 }' "$z/temp" 2>/dev/null); break ;; esac
+  done
+  [ -z "$temp" ] && temp=$(awk '{ printf "%.1f", $1/1000 }' /sys/class/thermal/thermal_zone0/temp 2>/dev/null)
+fi
 out=$(dig +time=3 +tries=1 @127.0.0.1 "chk$RANDOM$RANDOM.google.com" 2>/dev/null)
 if echo "$out" | grep -qE 'status: (NXDOMAIN|NOERROR)'; then
   ok=1
@@ -128,7 +176,7 @@ else
 fi
 up=$(cut -d. -f1 /proc/uptime)
 thr=$(vcgencmd get_throttled 2>/dev/null | cut -d= -f2)
-ph=$(pihole -v 2>/dev/null | awk '/version is/ { v=$4; l=$6; gsub(/[()]/,"",l); if (l != "" && l != "null" && v != l) n++ } END { print n+0 }')
+ph=$(ph -v 2>/dev/null | awk '/version is/ { v=$4; l=$6; gsub(/[()]/,"",l); if (l != "" && l != "null" && v != l) n++ } END { print n+0 }')
 # packages waiting: counted like "apt full-upgrade" would see them, recounted every 30 minutes
 # and straight after any apt update or install
 C=$D/os_updates
@@ -138,6 +186,7 @@ fi
 os=$(cat "$C" 2>/dev/null || echo 0)
 # fan speed (Pi 5 Active Cooler or any fan with a tachometer)
 fan=$(cat /sys/devices/platform/cooling_fan/hwmon/hwmon*/fan1_input 2>/dev/null | head -1)
+[ -z "$fan" ] && fan=$(cat /sys/class/hwmon/hwmon*/fan1_input 2>/dev/null | awk '$1 > 0' | head -1)
 # input voltage and power estimate from the Pi 5 power chip (a Pi 4 has no such chip)
 volts=
 watts=
@@ -156,7 +205,7 @@ done
 # does this Pi hold the shared address right now
 vip=
 [ -n "$SHARED" ] && vip=$(ip -4 -o addr show 2>/dev/null | grep -cF " $SHARED/")
-echo "$ts,$temp,$ok,$ms,${thr:-0x0},$ph,${os:-0},$up,$fan,$volts,$watts,$nvt,$vip" >> "$F"
+echo "$ts,$temp,$ok,$ms,$thr,$ph,${os:-0},$up,$fan,$volts,$watts,$nvt,$vip" >> "$F"
 # keep about 400 days (720 samples a day), trimmed in one go when it grows past that
 if [ "$(wc -l < "$F")" -gt 295000 ]; then
   { head -1 "$F"; tail -n 288000 "$F"; } > "$F.tmp" && chmod 644 "$F.tmp" && mv "$F.tmp" "$F"
@@ -200,12 +249,12 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "backup"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "reboot", "backup"}
 _last_refresh = [0.0]
 
 
 DEFAULTS = {
-    "pis": [{"name": "Pi 1", "role": "Primary", "ip": ""}, {"name": "Pi 2", "role": "Secondary", "ip": ""}],
+    "pis": [{"name": "Pi 1", "role": "Primary", "ip": "", "ssh_user": ""}, {"name": "Pi 2", "role": "Secondary", "ip": "", "ssh_user": ""}],
     "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80,
 }
 
@@ -248,7 +297,10 @@ def clean_config(c):
     for n, p in enumerate(pis, 1):
         q = {"name": _text(p.get("name", ""), 40, f"the name of Pi {n}") or f"Pi {n}",
              "role": _text(p.get("role", ""), 20, f"the role of Pi {n}"),
-             "ip": _ip(p.get("ip", ""))}
+             "ip": _ip(p.get("ip", "")),
+             "ssh_user": _text(p.get("ssh_user", ""), 32, f"the SSH user of Pi {n}")}
+        if q["ssh_user"] and not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", q["ssh_user"]):
+            raise ValueError(f"the SSH user of Pi {n} must be a Linux user name such as pi")
         if p.get("port") not in (None, ""):
             q["port"] = _int(p["port"], f"the port of Pi {n}")
             if not 1024 <= q["port"] <= 65535:
@@ -407,7 +459,7 @@ COLS = ["ts", "temp", "dns_ok", "dns_ms", "throttled", "ph_updates", "os_updates
 def _data(r):
     return (
         int(r["ts"]), _f(r, "temp", float), r.get("dns_ok") == "1", _f(r, "dns_ms", int),
-        r.get("throttled") or "0x0", int(r.get("ph_updates") or 0), int(r.get("os_updates") or 0),
+        r.get("throttled") or "", int(r.get("ph_updates") or 0), int(r.get("os_updates") or 0),
         _f(r, "uptime", int), _f(r, "fan_rpm", int), _f(r, "volts", float), _f(r, "watts", float),
         _f(r, "nvme_temp", float), _f(r, "vip", int),
     )
@@ -545,6 +597,8 @@ def busy(now):
     """True when gravity or a maintenance action is queued or running on this Pi."""
     for s in (_state(GSTATE), _state(ASTATE)):
         if s.get("state") in ("running", "queued") and now - s.get("started", 0) < 2700:
+            return True
+        if s.get("state") == "restarting" and now - s.get("started", 0) < 900:
             return True
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
@@ -795,6 +849,8 @@ import hashlib
 import json
 import os
 import re
+import shlex
+import shutil
 import socket
 import sqlite3
 import struct
@@ -847,10 +903,47 @@ def save(name, obj):
     os.replace(tmp, os.path.join(BASE, name))
 
 
+# ---- where Pi-hole runs: installed directly, or in a Docker container named in local.json (written by the installer)
+try:
+    PHC = json.load(open(os.path.join(BASE, "local.json"))).get("pihole_container") or ""
+except (OSError, ValueError):
+    PHC = ""
+if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", PHC):
+    PHC = ""
+PH = f"docker exec {PHC} " if PHC else ""
+PIHOLE_DIR = "/etc/pihole"
+if PHC:
+    PIHOLE_DIR = sh("docker inspect -f '{{range .Mounts}}{{if eq .Destination \"/etc/pihole\"}}{{.Source}}{{end}}{{end}}' " + PHC) or "/etc/pihole"
+
 info = {"host": socket.gethostname(), "generated": NOW}
+info["pihole_runtime"] = f"Docker container {PHC}" if PHC else "installed on the system"
 ips = sh("hostname -I").split()
 info["ip"] = ips[0] if ips else ""
 info["model"] = rd("/proc/device-tree/model")
+IS_PI = info["model"].startswith("Raspberry Pi")
+if not info["model"]:
+    # any other Linux machine: the maker and product name its firmware reports
+    vendor, product = rd("/sys/class/dmi/id/sys_vendor"), rd("/sys/class/dmi/id/product_name")
+    info["model"] = " ".join(x for x in (vendor, product) if x and "O.E.M" not in x and "Default string" not in x) or sh("uname -m")
+info["is_pi"] = IS_PI
+
+# ---- a restart started from the dashboard is finished once this runs again after the boot
+try:
+    act = json.load(open(os.path.join(WWW, "action.json")))
+except (OSError, ValueError):
+    act = {}
+if act.get("action") == "reboot" and act.get("state") == "restarting":
+    m = re.search(r"^btime (\d+)", rd("/proc/stat"), re.M)
+    btime = int(m.group(1)) if m else 0
+    if btime > act.get("started", 0):
+        act.update(state="done", finished=NOW, note=f"back up {NOW - act['started']} s after the restart was asked for")
+    elif NOW - act.get("started", 0) > 900:
+        act.update(state="failed", finished=NOW, note="the Pi did not restart, try again or restart it by hand")
+    if act["state"] != "restarting":
+        with open(os.path.join(WWW, "action.json.tmp"), "w") as f:
+            json.dump(act, f)
+        os.chmod(os.path.join(WWW, "action.json.tmp"), 0o644)
+        os.replace(os.path.join(WWW, "action.json.tmp"), os.path.join(WWW, "action.json"))
 
 # ---- hardware
 compat = rd("/proc/device-tree/compatible").split("\x00")
@@ -887,7 +980,9 @@ sd_disks = [d for d in disks if d["name"].startswith("mmcblk") and d.get("type")
 ssd_disks = [d for d in disks if d.get("type") == "disk" and (d["name"].startswith("nvme") or d["name"].startswith("sd"))]
 nvme = any(d["name"].startswith("nvme") for d in disks)
 info["sd"] = "; ".join(describe(d) for d in sd_disks) if sd_disks else "none"
-info["ssd"] = ("; ".join(("NVMe " if nvme else "USB ") + describe(d) for d in ssd_disks)) if ssd_disks else "none"
+BUS = {"nvme": "NVMe", "usb": "USB", "sata": "SATA", "ata": "SATA", "sas": "SAS"}
+info["ssd"] = "; ".join(f"{BUS.get(d.get('tran') or '', 'NVMe' if d['name'].startswith('nvme') else 'Disk')} {describe(d)}"
+                        for d in ssd_disks) if ssd_disks else "none"
 
 df = sh("df -B1 --output=size,used / | tail -1").split()
 if len(df) == 2 and int(df[0]):
@@ -900,7 +995,7 @@ info["reboot_required"] = os.path.exists("/var/run/reboot-required")
 
 # ---- Pi-hole versions
 ver, vers = {}, []
-for line in sh("pihole -v").splitlines():
+for line in sh(PH + "pihole -v").splitlines():
     m = re.match(r"\s*(\w+) version is (\S+)(?:\s*\(Latest:\s*([^)]+)\))?", line)
     if m:
         ver[m.group(1)] = m.group(2)
@@ -912,7 +1007,7 @@ info["pihole_versions"] = vers
 # ---- DNS servers and the encrypted proxy
 KNOWN = {"127.0.0.1#5053": "encrypted proxy", "1.1.1.1": "Cloudflare", "1.0.0.1": "Cloudflare",
          "8.8.8.8": "Google", "8.8.4.4": "Google", "9.9.9.9": "Quad9", "149.112.112.112": "Quad9"}
-ups = [x.strip() for x in sh("pihole-FTL --config dns.upstreams").strip("[] ").split(",") if x.strip()]
+ups = [x.strip() for x in sh(PH + "pihole-FTL --config dns.upstreams").strip("[] ").split(",") if x.strip()]
 info["upstreams"] = ", ".join(f"{u} ({KNOWN[u]})" if u in KNOWN else u for u in ups)
 
 # Each public service is tested twice every 5 minutes: over encrypted DNS (port 443, what the proxy uses)
@@ -984,7 +1079,7 @@ if any(u.startswith("127.0.0.1#") for u in ups) or os.path.exists(TOML):
     info["proxy_measured"] = NOW
 
 # ---- blocklists and the sync fingerprint
-GRAVITY = "/etc/pihole/gravity.db"
+GRAVITY = os.path.join(PIHOLE_DIR, "gravity.db")
 parts = {}
 try:
     con = db(GRAVITY)
@@ -1071,7 +1166,7 @@ BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
 lt = time.localtime(NOW)
 midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
 try:
-    con = db("/etc/pihole/pihole-FTL.db")
+    con = db(os.path.join(PIHOLE_DIR, "pihole-FTL.db"))
     inb = ",".join(map(str, BLOCKED))
     total, blocked = con.execute(
         f"select count(*), sum(status in ({inb})) from queries where timestamp >= ?", (midnight,)).fetchone()
@@ -1106,13 +1201,164 @@ for cd in sorted(os.listdir("/sys/class/thermal")) if os.path.isdir("/sys/class/
             fan = ("Active Cooler" if t == "pwm-fan" and "Raspberry Pi 5" in info["model"] else t) + (f", level {cur} of {mx}" if cur and mx else "")
             break
 info["fan"] = fan
-speed, duplex = rd("/sys/class/net/eth0/speed"), rd("/sys/class/net/eth0/duplex")
-if speed.lstrip("-").isdigit() and int(speed) > 0:
-    info["link"] = f"{int(speed)} Mb/s, {duplex} duplex"
+# the network port the default route uses (eth0 on a Pi, enp1s0 and the like elsewhere)
+m = re.search(r"\bdev (\S+)", sh("ip route show default"))
+nic = m.group(1) if m else "eth0"
+speed, duplex = rd(f"/sys/class/net/{nic}/speed"), rd(f"/sys/class/net/{nic}/duplex")
+if os.path.isdir(f"/sys/class/net/{nic}/wireless"):
+    info["link"] = f"Wi-Fi ({nic})"
+elif speed.lstrip("-").isdigit() and int(speed) > 0:
+    info["link"] = f"{int(speed)} Mb/s, {duplex} duplex" + ("" if nic == "eth0" else f" ({nic})")
 else:
-    info["link"] = "not connected" if rd("/sys/class/net/eth0/operstate") != "up" else "up"
+    info["link"] = "not connected" if rd(f"/sys/class/net/{nic}/operstate") != "up" else "up"
 hat, vendor = rd("/proc/device-tree/hat/product"), rd("/proc/device-tree/hat/vendor")
-info["power_source"] = f"{vendor} {hat}".strip() if hat else "not reported (the HAT has no ID chip)"
+if IS_PI:
+    info["power_source"] = f"{vendor} {hat}".strip() if hat else "not reported (no HAT with an ID chip)"
+else:
+    info["power_source"] = "mains" if not os.path.isdir("/sys/class/power_supply/BAT0") else "battery or mains"
+
+# ---- board, memory and boot firmware
+cpuinfo = rd("/proc/cpuinfo")
+MAKERS = {0: "Sony UK", 1: "Egoman", 2: "Embest", 3: "Sony Japan", 4: "Embest", 5: "Stadium"}
+PROCS = {0: "BCM2835", 1: "BCM2836", 2: "BCM2837", 3: "BCM2711", 4: "BCM2712"}
+RAM = {"BCM2712": ("LPDDR4X", "4267 MT/s"), "BCM2711": ("LPDDR4", "3200 MT/s"), "BCM2837": ("LPDDR2", None),
+       "BCM2836": ("LPDDR2", None), "BCM2835": ("SDRAM", None)}
+m = re.search(r"^Revision\s*:\s*([0-9a-fA-F]+)", cpuinfo, re.M)
+if IS_PI and m and int(m.group(1), 16) & (1 << 23):
+    code = int(m.group(1), 16)
+    proc = PROCS.get((code >> 12) & 0xF, "")
+    info["board"] = f"revision 1.{code & 0xF}, made by {MAKERS.get((code >> 16) & 0xF, 'an unknown factory')} (code {m.group(1).lower()})"
+    kind, rated = RAM.get(proc, ("", None))
+    cfg = re.search(r"=(\d+)", sh("vcgencmd get_config sdram_freq"))
+    parts_ = [kind] if kind else []
+    if rated:
+        parts_.append(f"rated {rated}")
+    if cfg and int(cfg.group(1)) > 0:
+        parts_.append(f"clock set to {cfg.group(1)} MHz")
+    info["ram"] = ", ".join(parts_)
+    boot = sh("vcgencmd bootloader_version").splitlines()
+    if boot and re.match(r"\d{4}/\d{2}/\d{2}", boot[0]):
+        try:
+            info["bootloader"] = datetime.datetime.strptime(boot[0][:10], "%Y/%m/%d").strftime("%-d %b %Y")
+        except ValueError:
+            pass
+    info["board_year_note"] = "the Pi does not record when it was made"
+elif not IS_PI:
+    bv, bn = rd("/sys/class/dmi/id/board_vendor"), rd("/sys/class/dmi/id/board_name")
+    bios = rd("/sys/class/dmi/id/bios_date")
+    info["board"] = " ".join(x for x in (bv, bn) if x and "Default string" not in x) or "not reported"
+    if bios:
+        info["bootloader"] = f"firmware dated {bios}"
+    dmi = sh("dmidecode -t memory 2>/dev/null")
+    for block in dmi.split("\n\n"):
+        if "Memory Device" in block and not re.search(r"Size:\s*No Module", block):
+            t = re.search(r"^\s*Type:\s*(\S+)", block, re.M)
+            s = re.search(r"^\s*Configured Memory Speed:\s*(\d+ MT/s)", block, re.M) or re.search(r"^\s*Speed:\s*(\d+ MT/s)", block, re.M)
+            mk = re.search(r"^\s*Manufacturer:\s*(.+)", block, re.M)
+            info["ram"] = ", ".join(x for x in [t.group(1) if t else "", f"running at {s.group(1)}" if s else "",
+                                                mk.group(1).strip() if mk and "Unknown" not in mk.group(1) else ""] if x)
+            break
+    if "ram" not in info and not shutil.which("dmidecode"):
+        info["ram"] = "install dmidecode to see the memory type"
+
+# ---- peripherals
+USB_SPEED = {"1.5": "USB 1 low speed", "12": "USB 1.1 (12 Mb/s)", "480": "USB 2.0 (480 Mb/s)", "5000": "USB 3 (5 Gb/s)",
+             "10000": "USB 3 (10 Gb/s)", "20000": "USB 3 (20 Gb/s)"}
+USB_KIND = {"01": "audio", "02": "communications", "03": "keyboard, mouse or other input", "06": "camera or scanner",
+            "07": "printer", "08": "storage", "0a": "communications", "0b": "smart card reader", "0e": "video",
+            "e0": "wireless (Bluetooth or Wi-Fi)", "ef": "multi function", "ff": "vendor specific"}
+periph = {}
+usb = []
+ub = "/sys/bus/usb/devices"
+for d in sorted(os.listdir(ub)) if os.path.isdir(ub) else []:
+    p_ = f"{ub}/{d}"
+    if ":" in d or d.startswith("usb") or rd(f"{p_}/bDeviceClass") == "09":
+        continue                                   # interfaces, root hubs and hubs are not devices you plugged in
+    vid, pid = rd(f"{p_}/idVendor"), rd(f"{p_}/idProduct")
+    name = " ".join(x for x in (rd(f"{p_}/manufacturer"), rd(f"{p_}/product")) if x)
+    if not name:
+        m = re.search(r"ID \S+ (.+)", sh(f"lsusb -d {vid}:{pid}"))
+        name = m.group(1).strip() if m else f"USB device {vid}:{pid}"
+    kinds = sorted({USB_KIND.get(rd(f"{ub}/{i}/bInterfaceClass"), "") for i in os.listdir(ub) if i.startswith(d + ":")} - {""})
+    detail = [USB_SPEED.get(rd(f"{p_}/speed"), rd(f"{p_}/speed") + " Mb/s")]
+    if kinds:
+        detail.append(", ".join(kinds))
+    if rd(f"{p_}/bMaxPower"):
+        detail.append(f"draws up to {rd(f'{p_}/bMaxPower')}")
+    detail.append(f"id {vid}:{pid}")
+    usb.append({"name": name, "detail": ", ".join(detail)})
+periph["usb"] = usb
+pcie = []
+for line in sh("lspci -mm").splitlines():
+    try:
+        f_ = shlex.split(line)
+    except ValueError:
+        continue
+    if len(f_) >= 4 and "bridge" not in f_[1].lower():
+        pcie.append({"name": f"{f_[2]} {f_[3]}", "detail": f_[1]})
+periph["pcie"] = pcie
+if hat:
+    periph["hat"] = [{"name": f"{vendor} {hat}".strip(), "detail": f"version {rd('/proc/device-tree/hat/product_ver')}" if rd("/proc/device-tree/hat/product_ver") else ""}]
+else:
+    periph["hat"] = []
+
+
+def edid_name(path):
+    try:
+        e = open(path, "rb").read()
+    except OSError:
+        return ""
+    for o in (54, 72, 90, 108):
+        if len(e) >= o + 18 and e[o:o + 3] == b"\0\0\0" and e[o + 3] == 0xFC:
+            return e[o + 5:o + 18].split(b"\n")[0].decode(errors="ignore").strip()
+    return ""
+
+
+displays = []
+drm = "/sys/class/drm"
+for c_ in sorted(os.listdir(drm)) if os.path.isdir(drm) else []:
+    if "-" in c_ and rd(f"{drm}/{c_}/status") == "connected":
+        mode = (rd(f"{drm}/{c_}/modes").splitlines() or [""])[0]
+        displays.append({"name": edid_name(f"{drm}/{c_}/edid") or "display", "detail": ", ".join(x for x in (c_.split("-", 1)[1], mode) if x)})
+periph["displays"] = displays
+cams = []
+tool = shutil.which("rpicam-hello") or shutil.which("libcamera-hello")
+if tool:
+    for line in sh(f"{tool} --list-cameras -n -t 1", timeout=10).splitlines():
+        m = re.match(r"\s*(\d+)\s*:\s*(\S+)\s*\[([^\]]+)\]", line)
+        if m:
+            cams.append({"name": m.group(2), "detail": m.group(3).split(" (")[0]})
+periph["cameras"] = cams
+
+
+def blocked(kind):
+    for r_ in os.listdir("/sys/class/rfkill") if os.path.isdir("/sys/class/rfkill") else []:
+        if rd(f"/sys/class/rfkill/{r_}/type") == kind:
+            return rd(f"/sys/class/rfkill/{r_}/soft") == "1" or rd(f"/sys/class/rfkill/{r_}/hard") == "1"
+    return None
+
+
+wifi = []
+for n_ in sorted(os.listdir("/sys/class/net")):
+    if os.path.isdir(f"/sys/class/net/{n_}/wireless"):
+        state = "switched off" if blocked("wlan") else ("connected" if rd(f"/sys/class/net/{n_}/operstate") == "up" else "on, not connected")
+        m = re.search(rf"^\s*{re.escape(n_)}:\s*\S+\s+\S+\s+(-?\d+)", rd("/proc/net/wireless"), re.M)
+        wifi.append({"name": n_, "detail": state + (f", signal {m.group(1)} dBm" if m and state == "connected" else "")})
+periph["wifi"] = wifi
+bt = []
+if os.path.isdir("/sys/class/bluetooth"):
+    for h_ in sorted(os.listdir("/sys/class/bluetooth")):
+        if ":" not in h_:
+            bt.append({"name": h_, "detail": "switched off" if blocked("bluetooth") else "on"})
+periph["bluetooth"] = bt
+nics = []
+for n_ in sorted(os.listdir("/sys/class/net")):
+    if os.path.exists(f"/sys/class/net/{n_}/device") and not os.path.isdir(f"/sys/class/net/{n_}/wireless"):
+        sp = rd(f"/sys/class/net/{n_}/speed")
+        up_ = rd(f"/sys/class/net/{n_}/operstate") == "up"
+        nics.append({"name": n_, "detail": (f"{int(sp)} Mb/s" if up_ and sp.lstrip("-").isdigit() and int(sp) > 0 else "up" if up_ else "not connected")})
+periph["network"] = nics
+info["peripherals"] = periph
 
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:
@@ -1125,13 +1371,14 @@ cat > /usr/local/bin/dnspairwatch-gravity <<'DPW_GRAVITY'
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a gravity update when the dashboard asks for one (started by dnspairwatch-gravity.path as root)
+. /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
 S=$D/www/gravity.json
 rm -f "$D/spool/gravity.request"
 start=$(date +%s)
 echo "{\"state\":\"running\",\"started\":$start}" > "$S.tmp" && mv "$S.tmp" "$S" && chmod 644 "$S"
-if pihole -g > "$D/gravity.log" 2>&1; then st=done; else st=failed; fi
-n=$(pihole-FTL sqlite3 /etc/pihole/gravity.db "select count(*) from gravity;" 2>/dev/null | tr -dc 0-9)
+if ph -g > "$D/gravity.log" 2>&1; then st=done; else st=failed; fi
+n=$(ftl sqlite3 /etc/pihole/gravity.db "select count(*) from gravity;" 2>/dev/null | tr -dc 0-9)
 echo "{\"state\":\"$st\",\"started\":$start,\"finished\":$(date +%s),\"domains\":${n:-0}}" > "$S.tmp" && mv "$S.tmp" "$S" && chmod 644 "$S"
 /usr/bin/python3 /usr/local/bin/dnspairwatch-info || true
 DPW_GRAVITY
@@ -1149,8 +1396,9 @@ cat > /usr/local/bin/dnspairwatch-action <<'DPW_ACTION'
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a maintenance task the dashboard asked for (started by dnspairwatch-action.path as root):
-# pihole-up, apt-update, apt-upgrade or backup. Every task except backup only starts when the
+# pihole-up, apt-update, apt-upgrade, reboot or backup. Every task except backup only starts when the
 # other Pi answers DNS, so the network is never left without one.
+. /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
 S=$D/www/action.json
 R=$D/spool/action.request
@@ -1173,11 +1421,22 @@ os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
-versions() { pihole -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|backup) ;; *) exit 0 ;; esac
+versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
+case "$action" in pihole-up|apt-update|apt-upgrade|reboot|backup) ;; *) exit 0 ;; esac
 start=$(date +%s)
 if [ "$action" != backup ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
+  exit 0
+fi
+if [ "$action" = pihole-up ] && [ -n "$PH_CONTAINER" ]; then
+  state action=$action state=refused started=$start finished=$(date +%s) "note=Pi-hole runs in the Docker container $PH_CONTAINER, which is updated by pulling a new image, not with pihole -up"
+  exit 0
+fi
+if [ "$action" = reboot ]; then
+  # the state is written first, the next details run after the restart marks it done with the time it took
+  state action=reboot state=restarting started=$start
+  sync
+  systemctl reboot
   exit 0
 fi
 state action=$action state=running started=$start
@@ -1187,7 +1446,7 @@ after=
 case "$action" in
   pihole-up)
     before=$(versions)
-    if timeout 1800 pihole -up > "$LOG" 2>&1; then st=done; else st=failed; fi
+    if timeout 1800 ph -up > "$LOG" 2>&1; then st=done; else st=failed; fi
     sleep 20
     after=$(versions)
     probe 127.0.0.1 || { st=failed; note="DNS is not answering after the upgrade, see $LOG"; }
@@ -1215,12 +1474,19 @@ cat > /usr/local/bin/dnspairwatch-backup <<'DPW_BACKUP'
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Nightly Pi-hole configuration backup (Teleporter). Keeps the newest 14, and never more than 2 GB.
+. /usr/local/lib/dnspairwatch/common.sh
 B=/var/lib/dnspairwatch/backups
 mkdir -p "$B"
 chown root:nogroup "$B"
 chmod 750 "$B"
 cd "$B" || exit 1
-pihole-FTL --teleporter || { echo "Teleporter export failed"; exit 1; }
+if [ -n "$PH_CONTAINER" ]; then
+  # in a container Teleporter writes inside it, so the archive is copied out and removed there
+  f=$(docker exec -w /tmp "$PH_CONTAINER" sh -c 'pihole-FTL --teleporter >/dev/null 2>&1; ls -t /tmp/pi-hole_*_teleporter_*.zip 2>/dev/null | head -n 1')
+  [ -n "$f" ] && docker cp "$PH_CONTAINER:$f" . >/dev/null && docker exec "$PH_CONTAINER" rm -f "$f" || { echo "Teleporter export failed in container $PH_CONTAINER"; exit 1; }
+else
+  pihole-FTL --teleporter || { echo "Teleporter export failed"; exit 1; }
+fi
 ls pi-hole_*_teleporter_*.zip >/dev/null 2>&1 || { echo "Teleporter wrote no file"; exit 1; }
 chown root:nogroup pi-hole_*_teleporter_*.zip
 chmod 640 pi-hole_*_teleporter_*.zip
@@ -1338,11 +1604,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=15" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=15">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
-<link rel="manifest" href="manifest.json?v=15">
+<link rel="icon" href="favicon.ico?v=16" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=16">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=16">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=16">
+<link rel="manifest" href="manifest.json?v=16">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1417,6 +1683,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .gbtn { border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 4px 10px;
           border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; }
   .rbtn { font-size: 12px; padding: 2px 9px; font-weight: 400; }
+  a.tbtn { text-decoration: none; color: var(--text); display: inline-block; margin-left: 6px; }
   .gbtn:disabled { opacity: .5; cursor: default; }
   .linkbtn { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline;
              cursor: pointer; margin-left: 10px; padding: 0; }
@@ -1481,11 +1748,13 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <label>Name <input type="text" id="s_n0" maxlength="40" required></label>
         <label>Role, shown in short labels <input type="text" id="s_r0" maxlength="20" placeholder="Master"></label>
         <label>Address on your network <input type="text" id="s_i0" inputmode="decimal" placeholder="192.168.1.10" pattern="[0-9.]*"></label>
+        <label>SSH user, for the Terminal button <input type="text" id="s_u0" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false"></label>
       </fieldset>
       <fieldset><legend>Second Pi</legend>
         <label>Name <input type="text" id="s_n1" maxlength="40" required></label>
         <label>Role, shown in short labels <input type="text" id="s_r1" maxlength="20" placeholder="Backup"></label>
         <label>Address on your network <input type="text" id="s_i1" inputmode="decimal" placeholder="192.168.1.11" pattern="[0-9.]*"></label>
+        <label>SSH user, for the Terminal button <input type="text" id="s_u1" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false"></label>
       </fieldset>
       <fieldset><legend>Failover</legend>
         <label>Shared address (keepalived), leave empty if you do not use one <input type="text" id="s_vip" inputmode="decimal" placeholder="192.168.1.12" pattern="[0-9.]*"></label>
@@ -1590,7 +1859,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "15", APP_DATE = "2026-12-10";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "16", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -1599,7 +1868,7 @@ function applyConfig(c) {
   PIS.length = 0;
   c.pis.forEach((p, i) => {
     const port = p.port || c.port;
-    PIS.push({ name: p.name, short: p.role || DEF_ROLES[i], ip: p.ip, port, color: COLORS[i],
+    PIS.push({ name: p.name, short: p.role || DEF_ROLES[i], ip: p.ip, port, color: COLORS[i], ssh: p.ssh_user || "",
                base: p.ip ? `${location.protocol}//${p.ip}:${port}` : null });
   });
   PIS.forEach((p, i) => {
@@ -1619,8 +1888,8 @@ async function loadConfig() {
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
 const PINKEY = "dpw-pin";
-const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "backup": "Configuration backup" };
-const isBusy = (x, now) => !!x && (x.state === "running" || x.state === "queued") && now - (x.started || 0) < 2700;
+const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "reboot": "Restart", "backup": "Configuration backup" };
+const isBusy = (x, now) => !!x && (((x.state === "running" || x.state === "queued") && now - (x.started || 0) < 2700) || (x.state === "restarting" && now - (x.started || 0) < 900));
 const busyPi = (i, now) => isBusy(st[i].action, now) || isBusy(st[i].gravity, now);
 const PROVIDERS = [["Quad9", "var(--p0)"], ["Google", "var(--p1)"], ["Cloudflare", "var(--p2)"]];
 
@@ -1724,6 +1993,7 @@ function fmtUptime(s) {
   return (d ? d + " d " : "") + (d || h ? h + " h " : "") + m + " min";
 }
 function throttleText(hex) {
+  if (!hex) return { text: "not reported on this machine", cls: "muted" };
   const v = parseInt(hex, 16) || 0, now = [];
   if (v & 0x1) now.push("under-voltage");
   if (v & 0x4) now.push("throttled");
@@ -1740,7 +2010,8 @@ function cards(now) {
   const C = PIS.map((p, i) => {
     const s = st[i], last = s.latest || {}, inf = s.info || {}, g = s.gravity || {};
     const has = !!s.latest, age = has ? now - last.ts : Infinity, stale = !has || age > RAW_GAP || !!s.err;
-    return { p, i, s, last, inf, g, has, age, stale, pi5: /Pi 5/.test(inf.model || "") };
+    const pi5 = /Pi 5/.test(inf.model || "");
+    return { p, i, s, last, inf, g, has, age, stale, pi5, nomeas: inf.is_pi === false ? "not measured on this machine" : pi5 ? "no reading" : "a Pi 4 cannot measure it" };
   });
   const tempCell = v => v == null ? "–" : `<span class="${v >= HOT ? "hot" : "ok"}">${v.toFixed(1)} °C</span>`;
   const ROWS = [
@@ -1767,7 +2038,7 @@ function cards(now) {
       const a = c.s.action || {};
       if (!a.action) return `<span class="muted">none yet</span>`;
       const what = ACTION_NAMES[a.action] || a.action;
-      if (isBusy(a, now)) return `<span class="warn">${what}, running since ${fmtClock(a.started)}</span>`;
+      if (isBusy(a, now)) return `<span class="warn">${what}, ${a.state === "restarting" ? "restarting" : "running"} since ${fmtClock(a.started)}</span>`;
       if (a.state === "done") return `<span class="ok">${what}, done ${fmtTime(a.finished)}</span>` + (a.after && a.before !== a.after ? `<br><span class="muted">${esc(a.after)}</span>` : "") + (a.note ? `<br><span class="warn">${esc(a.note)}</span>` : "");
       return `<span class="bad">${what}, ${a.state === "refused" ? "not started" : "failed"} ${fmtTime(a.finished)}</span>${a.note ? "<br>" + esc(a.note) : ""}`;
     }],
@@ -1775,7 +2046,9 @@ function cards(now) {
       const mine = busyPi(c.i, now), other = busyPi(1 - c.i, now), off = !c.has || !!c.s.err, nopeer = !PIS[1 - c.i].ip;
       const dis = off || mine || other || nopeer;
       const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
-      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}</span>` +
+      const docker = /^Docker/.test(c.inf.pihole_runtime || "");
+      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}${btn("reboot", "Restart")}</span>` +
+        (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
     }],
     { cat: "Temperatures" },
@@ -1785,10 +2058,10 @@ function cards(now) {
     ["Throttling now", c => { if (!c.has) return "–"; const t = throttleText(c.last.thr); return `<span class="${t.cls}">${t.text}</span>`; }],
     { cat: "Power and cooling" },
     ["Fan", c => { const f = c.inf.fan || "–"; return c.last.fan != null ? `${esc(f)}<br>${c.last.fan.toLocaleString("en-GB")} rpm` : esc(f); }],
-    ["Input voltage", c => c.last.volts != null ? `<span class="${c.last.volts < 4.8 ? "bad" : "ok"}">${c.last.volts.toFixed(2)} V</span>` : `<span class="muted">${c.pi5 ? "no reading" : "a Pi 4 cannot measure it"}</span>`],
-    ["Power draw now", c => c.last.watts != null ? `${c.last.watts.toFixed(2)} W` : `<span class="muted">${c.pi5 ? "no reading" : "a Pi 4 cannot measure it"}</span>`],
-    ["Energy last 24 h", c => c.last.wh_24h != null ? `${c.last.wh_24h} Wh (average ${c.last.avg_w_24h} W)` : c.has && !c.pi5 ? `<span class="muted">a Pi 4 cannot measure it</span>` : "–"],
-    ["Energy today", c => c.last.wh_today != null ? `${c.last.wh_today} Wh` : c.has && !c.pi5 ? `<span class="muted">a Pi 4 cannot measure it</span>` : "–"],
+    ["Input voltage", c => c.last.volts != null ? `<span class="${c.last.volts < 4.8 ? "bad" : "ok"}">${c.last.volts.toFixed(2)} V</span>` : `<span class="muted">${c.nomeas}</span>`],
+    ["Power draw now", c => c.last.watts != null ? `${c.last.watts.toFixed(2)} W` : `<span class="muted">${c.nomeas}</span>`],
+    ["Energy last 24 h", c => c.last.wh_24h != null ? `${c.last.wh_24h} Wh (average ${c.last.avg_w_24h} W)` : c.has && !c.pi5 ? `<span class="muted">${c.nomeas}</span>` : "–"],
+    ["Energy today", c => c.last.wh_today != null ? `${c.last.wh_today} Wh` : c.has && !c.pi5 ? `<span class="muted">${c.nomeas}</span>` : "–"],
     { cat: "Network" },
     ["Ethernet link", c => esc(c.inf.link || "–")],
     ["Power source", c => esc(c.inf.power_source || "–")],
@@ -1859,14 +2132,26 @@ function cards(now) {
     }],
     { cat: "Hardware" },
     ["Model", c => esc(c.inf.model || "–")],
+    ["Board", c => c.inf.board ? esc(c.inf.board) + (c.inf.board_year_note ? `<br><span class="muted">year made: ${esc(c.inf.board_year_note)}</span>` : "") : "–"],
     ["Processor", c => esc(c.inf.cpu || "–")],
     ["Memory", c => esc(c.inf.memory || "–")],
+    ["Memory type and speed", c => esc(c.inf.ram || "–")],
+    ["Boot firmware", c => esc(c.inf.bootloader || "–")],
     ["SD card", c => esc(c.inf.sd || "–")],
     ["SSD", c => esc(c.inf.ssd || "–")],
     ["System disk used", c => esc(c.inf.disk_used || "–")],
     ["OS", c => esc(c.inf.os || "–")],
-    ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", "))],
-    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`); }]
+    ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", ")) + (c.inf.pihole_runtime ? `<br><span class="muted">${esc(c.inf.pihole_runtime)}</span>` : "")],
+    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`); }],
+    { cat: "Peripherals" },
+    ...[["usb", "USB devices", "nothing plugged in"], ["pcie", "PCIe devices", "none"], ["hat", "HAT board", "none reported"],
+        ["displays", "Displays", "none connected"], ["cameras", "Cameras", "none"], ["wifi", "Wi-Fi", "none"],
+        ["bluetooth", "Bluetooth", "none"], ["network", "Network ports", "none"]].map(([k, label, none]) => [label, c => {
+      const per = c.inf.peripherals;
+      if (!per) return "–";
+      const l = per[k] || [];
+      return l.length ? l.map(x => `${esc(x.name)}${x.detail ? `<br><span class="muted">${esc(x.detail)}</span>` : ""}`).join("<br>") : `<span class="muted">${none}</span>`;
+    }])
   ];
   const span = ROWS.length + 1;
   document.getElementById("cards").innerHTML = C.map(c => {
@@ -1878,7 +2163,7 @@ function cards(now) {
     }).join("");
     return `<div class="card" style="grid-row: span ${span}">
       <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
-        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button></h2>${body}</div>`;
+        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
   }).join("");
 }
 
@@ -2176,6 +2461,7 @@ const ACTION_CONFIRM = {
   "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
   "apt-update": (p, o) => `Check for system updates on ${p.name}?\n\nThis only refreshes the package lists, nothing is installed.`,
   "apt-upgrade": (p, o) => `Install all system updates on ${p.name} now?\n\nThis runs apt full-upgrade and can take several minutes. It only starts if ${o.name} is answering DNS. Some updates need a restart afterwards, the card will say so.`,
+  "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
 async function runAction(i, act) {
@@ -2255,7 +2541,7 @@ document.getElementById("pinform").addEventListener("submit", async e => {
 // Settings panel: reads the settings of both Pis, saves the same settings to the ticked Pis
 const $ = id => document.getElementById(id);
 function fillSettings(c) {
-  c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; });
+  c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; $("s_u" + i).value = p.ssh_user || ""; });
   $("s_vip").value = c.shared_ip || ""; $("s_port").value = c.port; $("s_https").checked = !!c.https;
   $("s_hot").value = c.hot; $("s_alert").value = c.alert;
 }
@@ -2287,7 +2573,7 @@ async function openSettings() {
 }
 function readSettings() {
   const ip = id => $(id).value.trim();
-  return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i),
+  return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i), ssh_user: $("s_u" + i).value.trim(),
                                    ...(CFG.pis[i].port ? { port: CFG.pis[i].port } : {}) })),
            shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value };
 }
@@ -2469,6 +2755,8 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <h2 id="need">4. What you need</h2>
 <ul>
   <li>Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) running Pi-hole version 6 on Raspberry Pi OS or Debian. It also works with one Pi, the second card then stays empty.</li>
+  <li>Instead of a Raspberry Pi, any other machine with Debian or Ubuntu works too, for example a mini PC or a virtual machine. Readings only a Pi has, such as throttling, input voltage and the board revision, then show that they are not measured there.</li>
+  <li>Pi-hole may be installed directly or run in a Docker container. The installer finds the container by itself, or you name it with <code>DPW_PIHOLE_CONTAINER</code>.</li>
   <li>Fixed addresses on your network for both Pis.</li>
   <li>Optional extras that the dashboard shows when it finds them: a shared failover address with keepalived, nebula-sync to copy settings from one Pi to the other, dnscrypt-proxy for encrypted DNS, an NVMe SSD and a fan. Rows for things you do not have simply show a dash.</li>
 </ul>
@@ -2491,6 +2779,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td><code>DPW_HTTPS=1</code></td><td>Starts with HTTPS switched on.</td></tr>
   <tr><td><code>DPW_CERT</code>, <code>DPW_KEY</code></td><td>Paths to your own certificate and key, used instead of one the Pi makes itself.</td></tr>
   <tr><td><code>DPW_LOG2RAM=1</code></td><td>Keeps the system logs in memory to spare an SD card. Needs a restart afterwards.</td></tr>
+  <tr><td><code>DPW_PIHOLE_CONTAINER</code></td><td>The name of the Docker container Pi-hole runs in, when the installer should not look for it by itself.</td></tr>
 </table>
 <p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your PIN and all history.</p>
 
@@ -2500,6 +2789,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><th>Setting</th><th>What it is for</th></tr>
   <tr><td>Name</td><td>How the Pi is called on its card and in the charts, for example its host name.</td></tr>
   <tr><td>Role</td><td>A short label such as Master or Backup, used in the legends, buttons and event list.</td></tr>
+  <tr><td>SSH user</td><td>The user you log in with on that Pi, for example <code>pi</code>. The Terminal button on its card uses it.</td></tr>
   <tr><td>Address</td><td>The fixed IPv4 address of the Pi on your network. The page uses it to reach the Pi, and the maintenance tasks use it to check that the other Pi answers DNS before they start.</td></tr>
   <tr><td>Shared address</td><td>The keepalived address that your router hands out as DNS server and that moves to the other Pi on failover. Leave it empty if you do not use one.</td></tr>
   <tr><td>Warning temperature</td><td>From this temperature readings show in red and bold. 70 °C suits most Pis.</td></tr>
@@ -2530,7 +2820,8 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
   <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
   <tr><td>Backups</td><td><ul><li>Last configuration backup</li><li>Download and back up now</li></ul></td></tr>
-  <tr><td>Hardware</td><td><ul><li>Model, processor, memory, storage and operating system</li><li>Pi-hole parts and the dashboard version</li></ul></td></tr>
+  <tr><td>Hardware</td><td><ul><li>Model, board revision and the factory that made it, processor, memory with its type and speed, boot firmware date, storage and operating system</li><li>Pi-hole parts, whether Pi-hole runs in Docker, and the dashboard version</li></ul></td></tr>
+  <tr><td>Peripherals</td><td><ul><li>USB devices with their speed, kind and power draw</li><li>PCIe devices, HAT board, displays and cameras</li><li>Wi-Fi, Bluetooth and network ports with their state</li></ul></td></tr>
 </table>
 <h3>The charts</h3>
 <p>Choose a period at the top right, from 6 hours to a year, or pick your own dates. Periods longer than 8 days show hourly averages, and the highest value in each legend is still the true peak. Move the pointer over a chart to read the exact values.</p>
@@ -2551,8 +2842,14 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
   <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
   <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
+  <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
   <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
+<p>A Raspberry Pi does not record the year it was made anywhere its software can read, so the Board row shows the revision and the factory instead. The Model row also names the revision.</p>
+<h3>Restart</h3>
+<p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs the PIN, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
+<h3>Terminal</h3>
+<p>The Terminal button in each card's title opens your computer's own terminal and connects to that Pi with <code>ssh</code>, using the SSH user from Settings. On a Mac it opens Terminal, and your browser asks the first time whether it may. On Windows it needs a program that handles ssh links, such as Windows Terminal or PuTTY. On a phone you need an SSH app such as Termius. The dashboard never runs a terminal itself, so nobody can reach a shell on your Pis through the web page.</p>
 <p>Upgrade one Pi, wait until its card says done, and only then upgrade the other. The page blocks a second task while one is running, so you cannot take both down by accident.</p>
 
 <h2 id="https">10. HTTPS</h2>
@@ -3649,7 +3946,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "15", "date": "2026-12-10"}' > "$D/www/version.json"
+echo '{"version": "16", "date": "2026-12-12"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

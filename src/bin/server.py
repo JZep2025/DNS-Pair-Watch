@@ -34,12 +34,12 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "backup"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "reboot", "backup"}
 _last_refresh = [0.0]
 
 
 DEFAULTS = {
-    "pis": [{"name": "Pi 1", "role": "Primary", "ip": ""}, {"name": "Pi 2", "role": "Secondary", "ip": ""}],
+    "pis": [{"name": "Pi 1", "role": "Primary", "ip": "", "ssh_user": ""}, {"name": "Pi 2", "role": "Secondary", "ip": "", "ssh_user": ""}],
     "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80,
 }
 
@@ -82,7 +82,10 @@ def clean_config(c):
     for n, p in enumerate(pis, 1):
         q = {"name": _text(p.get("name", ""), 40, f"the name of Pi {n}") or f"Pi {n}",
              "role": _text(p.get("role", ""), 20, f"the role of Pi {n}"),
-             "ip": _ip(p.get("ip", ""))}
+             "ip": _ip(p.get("ip", "")),
+             "ssh_user": _text(p.get("ssh_user", ""), 32, f"the SSH user of Pi {n}")}
+        if q["ssh_user"] and not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", q["ssh_user"]):
+            raise ValueError(f"the SSH user of Pi {n} must be a Linux user name such as pi")
         if p.get("port") not in (None, ""):
             q["port"] = _int(p["port"], f"the port of Pi {n}")
             if not 1024 <= q["port"] <= 65535:
@@ -241,7 +244,7 @@ COLS = ["ts", "temp", "dns_ok", "dns_ms", "throttled", "ph_updates", "os_updates
 def _data(r):
     return (
         int(r["ts"]), _f(r, "temp", float), r.get("dns_ok") == "1", _f(r, "dns_ms", int),
-        r.get("throttled") or "0x0", int(r.get("ph_updates") or 0), int(r.get("os_updates") or 0),
+        r.get("throttled") or "", int(r.get("ph_updates") or 0), int(r.get("os_updates") or 0),
         _f(r, "uptime", int), _f(r, "fan_rpm", int), _f(r, "volts", float), _f(r, "watts", float),
         _f(r, "nvme_temp", float), _f(r, "vip", int),
     )
@@ -379,6 +382,8 @@ def busy(now):
     """True when gravity or a maintenance action is queued or running on this Pi."""
     for s in (_state(GSTATE), _state(ASTATE)):
         if s.get("state") in ("running", "queued") and now - s.get("started", 0) < 2700:
+            return True
+        if s.get("state") == "restarting" and now - s.get("started", 0) < 900:
             return True
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 

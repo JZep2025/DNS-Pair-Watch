@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=15" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=15">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
-<link rel="manifest" href="manifest.json?v=15">
+<link rel="icon" href="favicon.ico?v=16" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=16">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=16">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=16">
+<link rel="manifest" href="manifest.json?v=16">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -85,6 +85,7 @@
   .gbtn { border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 4px 10px;
           border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; }
   .rbtn { font-size: 12px; padding: 2px 9px; font-weight: 400; }
+  a.tbtn { text-decoration: none; color: var(--text); display: inline-block; margin-left: 6px; }
   .gbtn:disabled { opacity: .5; cursor: default; }
   .linkbtn { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline;
              cursor: pointer; margin-left: 10px; padding: 0; }
@@ -149,11 +150,13 @@
         <label>Name <input type="text" id="s_n0" maxlength="40" required></label>
         <label>Role, shown in short labels <input type="text" id="s_r0" maxlength="20" placeholder="Master"></label>
         <label>Address on your network <input type="text" id="s_i0" inputmode="decimal" placeholder="192.168.1.10" pattern="[0-9.]*"></label>
+        <label>SSH user, for the Terminal button <input type="text" id="s_u0" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false"></label>
       </fieldset>
       <fieldset><legend>Second Pi</legend>
         <label>Name <input type="text" id="s_n1" maxlength="40" required></label>
         <label>Role, shown in short labels <input type="text" id="s_r1" maxlength="20" placeholder="Backup"></label>
         <label>Address on your network <input type="text" id="s_i1" inputmode="decimal" placeholder="192.168.1.11" pattern="[0-9.]*"></label>
+        <label>SSH user, for the Terminal button <input type="text" id="s_u1" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false"></label>
       </fieldset>
       <fieldset><legend>Failover</legend>
         <label>Shared address (keepalived), leave empty if you do not use one <input type="text" id="s_vip" inputmode="decimal" placeholder="192.168.1.12" pattern="[0-9.]*"></label>
@@ -258,7 +261,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "15", APP_DATE = "2026-12-10";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "16", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -267,7 +270,7 @@ function applyConfig(c) {
   PIS.length = 0;
   c.pis.forEach((p, i) => {
     const port = p.port || c.port;
-    PIS.push({ name: p.name, short: p.role || DEF_ROLES[i], ip: p.ip, port, color: COLORS[i],
+    PIS.push({ name: p.name, short: p.role || DEF_ROLES[i], ip: p.ip, port, color: COLORS[i], ssh: p.ssh_user || "",
                base: p.ip ? `${location.protocol}//${p.ip}:${port}` : null });
   });
   PIS.forEach((p, i) => {
@@ -287,8 +290,8 @@ async function loadConfig() {
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
 const PINKEY = "dpw-pin";
-const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "backup": "Configuration backup" };
-const isBusy = (x, now) => !!x && (x.state === "running" || x.state === "queued") && now - (x.started || 0) < 2700;
+const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "reboot": "Restart", "backup": "Configuration backup" };
+const isBusy = (x, now) => !!x && (((x.state === "running" || x.state === "queued") && now - (x.started || 0) < 2700) || (x.state === "restarting" && now - (x.started || 0) < 900));
 const busyPi = (i, now) => isBusy(st[i].action, now) || isBusy(st[i].gravity, now);
 const PROVIDERS = [["Quad9", "var(--p0)"], ["Google", "var(--p1)"], ["Cloudflare", "var(--p2)"]];
 
@@ -392,6 +395,7 @@ function fmtUptime(s) {
   return (d ? d + " d " : "") + (d || h ? h + " h " : "") + m + " min";
 }
 function throttleText(hex) {
+  if (!hex) return { text: "not reported on this machine", cls: "muted" };
   const v = parseInt(hex, 16) || 0, now = [];
   if (v & 0x1) now.push("under-voltage");
   if (v & 0x4) now.push("throttled");
@@ -408,7 +412,8 @@ function cards(now) {
   const C = PIS.map((p, i) => {
     const s = st[i], last = s.latest || {}, inf = s.info || {}, g = s.gravity || {};
     const has = !!s.latest, age = has ? now - last.ts : Infinity, stale = !has || age > RAW_GAP || !!s.err;
-    return { p, i, s, last, inf, g, has, age, stale, pi5: /Pi 5/.test(inf.model || "") };
+    const pi5 = /Pi 5/.test(inf.model || "");
+    return { p, i, s, last, inf, g, has, age, stale, pi5, nomeas: inf.is_pi === false ? "not measured on this machine" : pi5 ? "no reading" : "a Pi 4 cannot measure it" };
   });
   const tempCell = v => v == null ? "–" : `<span class="${v >= HOT ? "hot" : "ok"}">${v.toFixed(1)} °C</span>`;
   const ROWS = [
@@ -435,7 +440,7 @@ function cards(now) {
       const a = c.s.action || {};
       if (!a.action) return `<span class="muted">none yet</span>`;
       const what = ACTION_NAMES[a.action] || a.action;
-      if (isBusy(a, now)) return `<span class="warn">${what}, running since ${fmtClock(a.started)}</span>`;
+      if (isBusy(a, now)) return `<span class="warn">${what}, ${a.state === "restarting" ? "restarting" : "running"} since ${fmtClock(a.started)}</span>`;
       if (a.state === "done") return `<span class="ok">${what}, done ${fmtTime(a.finished)}</span>` + (a.after && a.before !== a.after ? `<br><span class="muted">${esc(a.after)}</span>` : "") + (a.note ? `<br><span class="warn">${esc(a.note)}</span>` : "");
       return `<span class="bad">${what}, ${a.state === "refused" ? "not started" : "failed"} ${fmtTime(a.finished)}</span>${a.note ? "<br>" + esc(a.note) : ""}`;
     }],
@@ -443,7 +448,9 @@ function cards(now) {
       const mine = busyPi(c.i, now), other = busyPi(1 - c.i, now), off = !c.has || !!c.s.err, nopeer = !PIS[1 - c.i].ip;
       const dis = off || mine || other || nopeer;
       const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
-      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}</span>` +
+      const docker = /^Docker/.test(c.inf.pihole_runtime || "");
+      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}${btn("reboot", "Restart")}</span>` +
+        (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
     }],
     { cat: "Temperatures" },
@@ -453,10 +460,10 @@ function cards(now) {
     ["Throttling now", c => { if (!c.has) return "–"; const t = throttleText(c.last.thr); return `<span class="${t.cls}">${t.text}</span>`; }],
     { cat: "Power and cooling" },
     ["Fan", c => { const f = c.inf.fan || "–"; return c.last.fan != null ? `${esc(f)}<br>${c.last.fan.toLocaleString("en-GB")} rpm` : esc(f); }],
-    ["Input voltage", c => c.last.volts != null ? `<span class="${c.last.volts < 4.8 ? "bad" : "ok"}">${c.last.volts.toFixed(2)} V</span>` : `<span class="muted">${c.pi5 ? "no reading" : "a Pi 4 cannot measure it"}</span>`],
-    ["Power draw now", c => c.last.watts != null ? `${c.last.watts.toFixed(2)} W` : `<span class="muted">${c.pi5 ? "no reading" : "a Pi 4 cannot measure it"}</span>`],
-    ["Energy last 24 h", c => c.last.wh_24h != null ? `${c.last.wh_24h} Wh (average ${c.last.avg_w_24h} W)` : c.has && !c.pi5 ? `<span class="muted">a Pi 4 cannot measure it</span>` : "–"],
-    ["Energy today", c => c.last.wh_today != null ? `${c.last.wh_today} Wh` : c.has && !c.pi5 ? `<span class="muted">a Pi 4 cannot measure it</span>` : "–"],
+    ["Input voltage", c => c.last.volts != null ? `<span class="${c.last.volts < 4.8 ? "bad" : "ok"}">${c.last.volts.toFixed(2)} V</span>` : `<span class="muted">${c.nomeas}</span>`],
+    ["Power draw now", c => c.last.watts != null ? `${c.last.watts.toFixed(2)} W` : `<span class="muted">${c.nomeas}</span>`],
+    ["Energy last 24 h", c => c.last.wh_24h != null ? `${c.last.wh_24h} Wh (average ${c.last.avg_w_24h} W)` : c.has && !c.pi5 ? `<span class="muted">${c.nomeas}</span>` : "–"],
+    ["Energy today", c => c.last.wh_today != null ? `${c.last.wh_today} Wh` : c.has && !c.pi5 ? `<span class="muted">${c.nomeas}</span>` : "–"],
     { cat: "Network" },
     ["Ethernet link", c => esc(c.inf.link || "–")],
     ["Power source", c => esc(c.inf.power_source || "–")],
@@ -527,14 +534,26 @@ function cards(now) {
     }],
     { cat: "Hardware" },
     ["Model", c => esc(c.inf.model || "–")],
+    ["Board", c => c.inf.board ? esc(c.inf.board) + (c.inf.board_year_note ? `<br><span class="muted">year made: ${esc(c.inf.board_year_note)}</span>` : "") : "–"],
     ["Processor", c => esc(c.inf.cpu || "–")],
     ["Memory", c => esc(c.inf.memory || "–")],
+    ["Memory type and speed", c => esc(c.inf.ram || "–")],
+    ["Boot firmware", c => esc(c.inf.bootloader || "–")],
     ["SD card", c => esc(c.inf.sd || "–")],
     ["SSD", c => esc(c.inf.ssd || "–")],
     ["System disk used", c => esc(c.inf.disk_used || "–")],
     ["OS", c => esc(c.inf.os || "–")],
-    ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", "))],
-    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`); }]
+    ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", ")) + (c.inf.pihole_runtime ? `<br><span class="muted">${esc(c.inf.pihole_runtime)}</span>` : "")],
+    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`); }],
+    { cat: "Peripherals" },
+    ...[["usb", "USB devices", "nothing plugged in"], ["pcie", "PCIe devices", "none"], ["hat", "HAT board", "none reported"],
+        ["displays", "Displays", "none connected"], ["cameras", "Cameras", "none"], ["wifi", "Wi-Fi", "none"],
+        ["bluetooth", "Bluetooth", "none"], ["network", "Network ports", "none"]].map(([k, label, none]) => [label, c => {
+      const per = c.inf.peripherals;
+      if (!per) return "–";
+      const l = per[k] || [];
+      return l.length ? l.map(x => `${esc(x.name)}${x.detail ? `<br><span class="muted">${esc(x.detail)}</span>` : ""}`).join("<br>") : `<span class="muted">${none}</span>`;
+    }])
   ];
   const span = ROWS.length + 1;
   document.getElementById("cards").innerHTML = C.map(c => {
@@ -546,7 +565,7 @@ function cards(now) {
     }).join("");
     return `<div class="card" style="grid-row: span ${span}">
       <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
-        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button></h2>${body}</div>`;
+        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
   }).join("");
 }
 
@@ -844,6 +863,7 @@ const ACTION_CONFIRM = {
   "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
   "apt-update": (p, o) => `Check for system updates on ${p.name}?\n\nThis only refreshes the package lists, nothing is installed.`,
   "apt-upgrade": (p, o) => `Install all system updates on ${p.name} now?\n\nThis runs apt full-upgrade and can take several minutes. It only starts if ${o.name} is answering DNS. Some updates need a restart afterwards, the card will say so.`,
+  "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
 async function runAction(i, act) {
@@ -923,7 +943,7 @@ document.getElementById("pinform").addEventListener("submit", async e => {
 // Settings panel: reads the settings of both Pis, saves the same settings to the ticked Pis
 const $ = id => document.getElementById(id);
 function fillSettings(c) {
-  c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; });
+  c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; $("s_u" + i).value = p.ssh_user || ""; });
   $("s_vip").value = c.shared_ip || ""; $("s_port").value = c.port; $("s_https").checked = !!c.https;
   $("s_hot").value = c.hot; $("s_alert").value = c.alert;
 }
@@ -955,7 +975,7 @@ async function openSettings() {
 }
 function readSettings() {
   const ip = id => $(id).value.trim();
-  return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i),
+  return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i), ssh_user: $("s_u" + i).value.trim(),
                                    ...(CFG.pis[i].port ? { port: CFG.pis[i].port } : {}) })),
            shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value };
 }

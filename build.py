@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "15", "2026-12-10"
+VERSION, DATE = "16", "2026-12-12"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 
@@ -47,6 +47,8 @@ head = f'''#!/bin/bash
 #   DPW_HTTPS=1        serve the dashboard over HTTPS (0 switches it off again)
 #   DPW_CERT, DPW_KEY  your own certificate and key for HTTPS, instead of one the Pi makes itself
 #   DPW_LOG2RAM=1      keep /var/log in memory to spare an SD card (needs a restart afterwards)
+#   DPW_PIHOLE_CONTAINER  name of the Docker container Pi-hole runs in (found by itself when there is one)
+# Works on a Raspberry Pi or any other Debian or Ubuntu machine, with Pi-hole installed directly or in Docker.
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
@@ -78,6 +80,7 @@ if [ "$1" = "--uninstall" ]; then
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
   rm -f /etc/cron.d/dnspairwatch /etc/systemd/journald.conf.d/dnspairwatch.conf
+  rm -rf /usr/local/lib/dnspairwatch
   systemctl daemon-reload
   echo "DNS Pair Watch is removed. Pi-hole itself is untouched."
   echo "Your history, settings and backups are still in $D. Delete them with:  sudo rm -rf $D"
@@ -88,9 +91,25 @@ fi
 DPW_PIN=${{DPW_PIN:-$PIWATCH_PIN}}
 DPW_LOG2RAM=${{DPW_LOG2RAM:-$PIWATCH_LOG2RAM}}
 if [ -n "$DPW_PIN" ] && [ ${{#DPW_PIN}} -lt 6 ]; then echo "The PIN must have at least 6 characters"; exit 1; fi
+command -v apt-get >/dev/null 2>&1 || {{ echo "DNS Pair Watch needs a Debian based system (Raspberry Pi OS, Debian or Ubuntu)"; exit 1; }}
 command -v python3 >/dev/null 2>&1 || {{ echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }}
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
-command -v pihole >/dev/null 2>&1 || echo "Note: Pi-hole was not found on this machine. The dashboard installs anyway, but most readings need Pi-hole."
+# where Pi-hole runs: installed directly, or in a Docker container
+PHC=${{DPW_PIHOLE_CONTAINER:-}}
+if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
+  PHC=$(docker ps --format '{{{{.Names}}}} {{{{.Image}}}}' 2>/dev/null | awk 'tolower($2) ~ /pihole/ {{ print $1; exit }}')
+fi
+if [ -n "$PHC" ]; then
+  echo "$PHC" | grep -qE '^[A-Za-z0-9][A-Za-z0-9_.-]{{0,62}}$' || {{ echo "DPW_PIHOLE_CONTAINER is not a valid container name"; exit 1; }}
+  docker exec "$PHC" pihole -v >/dev/null 2>&1 || echo "Note: the container $PHC does not answer pihole -v, check its name"
+  echo "Pi-hole runs in the Docker container $PHC."
+elif ! command -v pihole >/dev/null 2>&1; then
+  echo "Note: Pi-hole was not found on this machine or in a Docker container. The dashboard installs anyway, but most readings need Pi-hole."
+fi
+# memory type and speed on machines that are not a Raspberry Pi
+if [ ! -e /proc/device-tree/model ] && ! command -v dmidecode >/dev/null 2>&1; then
+  apt-get install -y dmidecode >/dev/null 2>&1 || true
+fi
 
 # move the history of the earlier Pi-hole watch dashboard across
 if [ -d "$OLD" ] && [ ! -e "$D" ]; then
@@ -123,10 +142,16 @@ elif [ ! -f "$D/auth/token" ]; then
   echo "Note: no PIN set, so the buttons and the settings stay locked. Rerun with DPW_PIN='your-pin' to unlock them."
 fi
 [ -f "$D/auth/token" ] && chown nobody:nogroup "$D/auth/token" && chmod 600 "$D/auth/token"
+# machine specific settings that only the installer may change (never the web page)
+printf '{{"pihole_container": "%s"}}\\n' "$PHC" > "$D/local.json"
+chown root:root "$D/local.json"
+chmod 644 "$D/local.json"
+mkdir -p /usr/local/lib/dnspairwatch
 
 '''
 
-files = ""
+files = block("/usr/local/lib/dnspairwatch/common.sh", src("bin/common.sh"), "DPW_COMMON")
+files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh\n"
 for name, f in BINS.items():
     files += block(f"/usr/local/bin/dnspairwatch-{name}", src("bin/" + f), "DPW_" + name.upper())
 files += "chmod 755 " + " ".join(f"/usr/local/bin/dnspairwatch-{b}" for b in BINS) + "\n\n"

@@ -19,13 +19,16 @@ A dashboard for people who run **two Pi-hole DNS servers** side by side, a main 
 * Tests of Quad9, Google and Cloudflare from your line, encrypted and on ordinary port 53, so a line that blocks DNS stands out from a service that is down
 * Nightly Teleporter backups of the Pi-hole configuration, ready to download
 
-From the page you can update gravity, upgrade Pi-hole, install system updates and take backups. Every one of these needs a PIN, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.
+* Board revision and maker, memory type and speed, boot firmware date, and every connected peripheral: USB, PCIe, HAT, displays, cameras, Wi-Fi, Bluetooth and network ports
+
+From the page you can update gravity, upgrade Pi-hole, install system updates, restart a Pi and take backups, and a Terminal button opens your own terminal with ssh to that Pi. Every one of these needs a PIN, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.
 
 The full user guide is built in: open **Help** at the top of the dashboard, or read [src/www/help.html](src/www/help.html).
 
 ## What you need
 
-* Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) with Pi-hole 6 on Raspberry Pi OS or Debian. One Pi works too, the second card then stays empty.
+* Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) with Pi-hole 6 on Raspberry Pi OS or Debian, or any other Debian or Ubuntu machine. One works too, the second card then stays empty.
+* Pi-hole installed directly or in a Docker container, which the installer finds by itself.
 * A fixed address for each Pi on your network.
 * Optional, and shown when present: keepalived, nebula-sync, dnscrypt-proxy, an NVMe SSD and a fan.
 
@@ -59,6 +62,7 @@ sudo DPW_PIN='choose-a-pin' \
 | `DPW_HTTPS=1` | Serve the dashboard over HTTPS |
 | `DPW_CERT`, `DPW_KEY` | Your own certificate and key for HTTPS |
 | `DPW_LOG2RAM=1` | Keep the system logs in memory to spare an SD card |
+| `DPW_PIHOLE_CONTAINER` | The Docker container Pi-hole runs in, if the installer should not find it by itself |
 
 Running the installer again updates the dashboard and keeps your settings, PIN, history and backups. To remove it, run `sudo bash install.sh --uninstall`. Your history stays in `/var/lib/dnspairwatch` until you delete it.
 
