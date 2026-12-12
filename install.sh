@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 17 (2026-12-12).
+# DNS Pair Watch for Pi-hole, installer version 18 (2026-12-12).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -19,7 +19,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=17
+VERSION=18
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -1275,6 +1275,79 @@ elif not IS_PI:
     if "ram" not in info and not shutil.which("dmidecode"):
         info["ram"] = "install dmidecode to see the memory type"
 
+# ---- SSD and SD card: who made them, what kind they are, how fast they are connected
+GEN = {"2.5": 1, "5.0": 2, "8.0": 3, "16.0": 4, "32.0": 5, "64.0": 6}
+LANE_MBS = {1: 250, 2: 500, 3: 985, 4: 1969, 5: 3938, 6: 7563}     # usable MB/s per PCIe lane
+
+
+def pcie_link(dev, which):
+    m = re.match(r"([\d.]+) GT/s", rd(f"{dev}/{which}_link_speed"))
+    w = rd(f"{dev}/{which}_link_width")
+    if not m or not w.isdigit() or m.group(1) not in GEN:
+        return None
+    g = GEN[m.group(1)]
+    return {"gen": g, "lanes": int(w), "mbs": LANE_MBS[g] * int(w)}
+
+
+if os.path.isdir("/sys/class/nvme/nvme0"):
+    dev = os.path.realpath("/sys/class/nvme/nvme0/device")
+    try:
+        idc = json.loads(sh("nvme id-ctrl /dev/nvme0 -o json") or "{}")
+    except ValueError:
+        idc = {}
+    slot = os.path.basename(dev)
+    maker = ""
+    try:
+        f_ = shlex.split(sh(f"lspci -mm -s {slot}"))
+        maker = f_[2] if len(f_) > 2 else ""
+    except ValueError:
+        pass
+    v = idc.get("ver") or 0
+    frmw = idc.get("frmw") or 0
+    info["ssd_detail"] = {
+        "maker": maker, "model": (idc.get("mn") or rd("/sys/class/nvme/nvme0/model")).strip(),
+        "firmware": (idc.get("fr") or rd("/sys/class/nvme/nvme0/firmware_rev")).strip(),
+        "fw_slots": (frmw >> 1) & 0x7 or None, "nvme": f"{v >> 16}.{(v >> 8) & 0xFF}" if v else "",
+        "now": pcie_link(dev, "current"), "max": pcie_link(dev, "max"),
+    }
+
+SD_MAKERS = {0x01: "Panasonic", 0x02: "Toshiba (Kioxia)", 0x03: "SanDisk", 0x1b: "Samsung", 0x1d: "ADATA", 0x27: "Phison",
+             0x28: "Lexar", 0x31: "Silicon Power", 0x41: "Kingston", 0x74: "Transcend", 0x76: "Patriot", 0x82: "Sony"}
+SD_MODES = [("sdr104", "UHS-I SDR104", 104), ("ddr50", "UHS-I DDR50", 50), ("sdr50", "UHS-I SDR50", 50),
+            ("sdr25", "UHS-I SDR25", 25), ("sdr12", "UHS-I SDR12", 12.5), ("high-speed", "High Speed", 25), ("legacy", "Default Speed", 12.5)]
+if sd_disks:
+    dev = sd_disks[0]["name"]
+    cd = os.path.realpath(f"/sys/block/{dev}/device")
+    if rd(f"{cd}/type") == "SD":
+        sd = {"product": rd(f"{cd}/name"), "date": rd(f"{cd}/date"), "oem": ""}
+        try:
+            mid = int(rd(f"{cd}/manfid"), 16)
+            sd["maker"] = SD_MAKERS.get(mid, f"maker code 0x{mid:02x}")
+        except ValueError:
+            pass
+        try:
+            oem = bytes.fromhex(rd(f"{cd}/oemid")[2:].rjust(4, "0")).decode("ascii")
+            sd["oem"] = oem if oem.isalnum() else ""
+        except ValueError:
+            pass
+        gb = int(sd_disks[0].get("size") or 0) / 1e9
+        sd["kind"] = "SDXC" if gb > 33 else "SDHC" if gb > 2.1 else "SD"
+        # the card's status register holds its speed class, UHS speed grade, video class and app performance class
+        ssr = rd(f"{cd}/ssr")
+        if len(ssr) >= 64:
+            b = bytes.fromhex(ssr[:64])
+            cls = {0: None, 1: 2, 2: 4, 3: 6, 4: 10}.get(b[8])
+            uhs, vid, app = b[14] >> 4, b[15], b[21] & 0x0F
+            sd["classes"] = [x for x in [f"Class {cls}" if cls else "", f"U{uhs}" if uhs else "", f"V{vid}" if vid else "", f"A{app}" if app else ""] if x]
+            sd["min_write"] = max([cls or 0, 10 if uhs == 1 else 30 if uhs == 3 else 0, vid or 0]) or None
+        # how the Pi runs the card right now (debugfs, readable by root)
+        host = os.path.basename(os.path.dirname(cd))
+        ios = rd(f"/sys/kernel/debug/{host}/ios").lower()
+        m = re.search(r"timing spec:\s*\d+\s*\(([^)]*)\)", ios)
+        if m:
+            sd["mode"] = next(({"name": n, "mbs": s} for k, n, s in SD_MODES if k in m.group(1)), {"name": m.group(1), "mbs": None})
+        info["sd_detail"] = sd
+
 # ---- peripherals
 USB_SPEED = {"1.5": "USB 1 low speed", "12": "USB 1.1 (12 Mb/s)", "480": "USB 2.0 (480 Mb/s)", "5000": "USB 3 (5 Gb/s)",
              "10000": "USB 3 (10 Gb/s)", "20000": "USB 3 (20 Gb/s)"}
@@ -1695,11 +1768,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=17" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=17">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=17">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=17">
-<link rel="manifest" href="manifest.json?v=17">
+<link rel="icon" href="favicon.ico?v=18" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=18">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=18">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=18">
+<link rel="manifest" href="manifest.json?v=18">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1950,7 +2023,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "17", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "18", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -2257,6 +2330,27 @@ function cards(now) {
     }],
     ["SD card", c => esc(c.inf.sd || "–")],
     ["SSD", c => esc(c.inf.ssd || "–")],
+    ["SSD details", c => {
+      const d = c.inf.ssd_detail;
+      if (!d) return c.inf.ssd && c.inf.ssd !== "none" ? `<span class="muted">details only for NVMe drives</span>` : "no SSD";
+      const link = l => `PCIe Gen&nbsp;${l.gen} x${l.lanes}, up to about ${l.mbs.toLocaleString("en-GB")}&nbsp;MB/s`;
+      const out = [`made by ${esc(d.maker || "an unknown maker")}`, `NVMe${d.nvme ? " " + esc(d.nvme) : ""} SSD${d.model ? ", " + esc(d.model) : ""}`];
+      if (d.max) out.push(`built for ${link(d.max)}`);
+      if (d.now) out.push(`<span class="${d.max && d.now.mbs < d.max.mbs ? "warn" : "ok"}">connected at ${link(d.now)}</span>`);
+      if (d.now && d.max && d.now.mbs < d.max.mbs) out.push(`<span class="muted">the port, not the drive, sets this limit</span>`);
+      out.push(`firmware ${esc(d.firmware || "–")}${d.fw_slots ? `, ${d.fw_slots} firmware slots` : ""}`);
+      out.push(`<span class="muted">firmware updates come only from the drive's maker</span>`);
+      return out.join("<br>");
+    }],
+    ["SD card details", c => {
+      const d = c.inf.sd_detail;
+      if (!d) return c.inf.sd && c.inf.sd !== "none" ? "–" : "no SD card";
+      const out = [`made by ${esc(d.maker || "an unknown maker")}${d.oem ? ` (${esc(d.oem)})` : ""}${d.date ? `, in ${esc(d.date)}` : ""}`,
+                   `${esc(d.kind || "SD")} card${d.product ? " " + esc(d.product) : ""}`];
+      if (d.classes && d.classes.length) out.push(`${d.classes.map(esc).join(", ")}${d.min_write ? `, writes at least ${d.min_write} MB/s` : ""}`);
+      if (d.mode) out.push(`running at ${esc(d.mode.name)}${d.mode.mbs ? `, up to ${d.mode.mbs} MB/s` : ""}`);
+      return out.join("<br>");
+    }],
     ["System disk used", c => esc(c.inf.disk_used || "–")],
     ["OS", c => esc(c.inf.os || "–")],
     ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", ")) + (c.inf.pihole_runtime ? `<br><span class="muted">${esc(c.inf.pihole_runtime)}</span>` : "")],
@@ -2942,6 +3036,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
   <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
   <tr><td>Backups</td><td><ul><li>Last configuration backup</li><li>Download and back up now</li></ul></td></tr>
+  <tr><td>SSD and SD card details</td><td><ul><li>Who made the SSD, its NVMe version, the PCIe link it was built for and the link it is connected at, each with its top data rate, and its firmware version</li><li>Who made the SD card and when, whether it is SDHC or SDXC, its speed classes (Class 10, U3, V30, A2) with the write speed they promise, and the bus mode the Pi runs it at</li></ul></td></tr>
   <tr><td>Hardware</td><td><ul><li>Model, board revision and the factory that made it, processor, memory with its type and speed, boot firmware date, storage and operating system</li><li>Pi-hole parts, whether Pi-hole runs in Docker, and the dashboard version</li></ul></td></tr>
   <tr><td>Peripherals</td><td><ul><li>USB devices with their speed, kind and power draw</li><li>PCIe devices, HAT board, displays and cameras</li><li>Wi-Fi, Bluetooth and network ports with their state</li></ul></td></tr>
 </table>
@@ -2971,6 +3066,8 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
 <p>A Raspberry Pi does not record the year it was made anywhere its software can read, so the Board row shows the revision and the factory instead. The Model row also names the revision.</p>
+<p>A Raspberry Pi 5 connects an NVMe SSD at PCIe Gen 2 with one lane, about 500 MB/s, even when the drive itself is built for much more. The SSD details row then shows the connection in orange. Raspberry Pi lets you raise this to Gen 3 with the line <code>dtparam=pciex1_gen=3</code> in <code>/boot/firmware/config.txt</code>, but does not certify it, so not every drive runs reliably that way. For a Pi-hole, Gen 2 is far more than it needs.</p>
+<p>DNS Pair Watch does not update SSD firmware. Makers publish it, if at all, through their own programs, usually for Windows.</p>
 <h3>Restart</h3>
 <p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs the PIN, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
 <h3>Terminal</h3>
@@ -4072,7 +4169,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "17", "date": "2026-12-12"}' > "$D/www/version.json"
+echo '{"version": "18", "date": "2026-12-12"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

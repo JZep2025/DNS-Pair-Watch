@@ -1,5 +1,10 @@
 # Changes
 
+## Version 18, 12 December 2026
+
+* SSD details: maker, model, NVMe version, the PCIe link the drive was built for and the link it runs at, each with its top data rate, and the firmware version.
+* SD card details: maker and production date, SDHC or SDXC, speed classes with the write speed they promise, and the bus mode the Pi runs the card at.
+
 ## Version 17, 12 December 2026
 
 * Boot firmware: the card says when a Pi 4 or Pi 5 has newer boot firmware available, and Update boot firmware installs it during a restart, with the usual safeguards.

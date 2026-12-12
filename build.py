@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "17", "2026-12-12"
+VERSION, DATE = "18", "2026-12-12"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 

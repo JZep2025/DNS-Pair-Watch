@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=17" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=17">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=17">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=17">
-<link rel="manifest" href="manifest.json?v=17">
+<link rel="icon" href="favicon.ico?v=18" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=18">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=18">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=18">
+<link rel="manifest" href="manifest.json?v=18">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -261,7 +261,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "17", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "18", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -568,6 +568,27 @@ function cards(now) {
     }],
     ["SD card", c => esc(c.inf.sd || "–")],
     ["SSD", c => esc(c.inf.ssd || "–")],
+    ["SSD details", c => {
+      const d = c.inf.ssd_detail;
+      if (!d) return c.inf.ssd && c.inf.ssd !== "none" ? `<span class="muted">details only for NVMe drives</span>` : "no SSD";
+      const link = l => `PCIe Gen&nbsp;${l.gen} x${l.lanes}, up to about ${l.mbs.toLocaleString("en-GB")}&nbsp;MB/s`;
+      const out = [`made by ${esc(d.maker || "an unknown maker")}`, `NVMe${d.nvme ? " " + esc(d.nvme) : ""} SSD${d.model ? ", " + esc(d.model) : ""}`];
+      if (d.max) out.push(`built for ${link(d.max)}`);
+      if (d.now) out.push(`<span class="${d.max && d.now.mbs < d.max.mbs ? "warn" : "ok"}">connected at ${link(d.now)}</span>`);
+      if (d.now && d.max && d.now.mbs < d.max.mbs) out.push(`<span class="muted">the port, not the drive, sets this limit</span>`);
+      out.push(`firmware ${esc(d.firmware || "–")}${d.fw_slots ? `, ${d.fw_slots} firmware slots` : ""}`);
+      out.push(`<span class="muted">firmware updates come only from the drive's maker</span>`);
+      return out.join("<br>");
+    }],
+    ["SD card details", c => {
+      const d = c.inf.sd_detail;
+      if (!d) return c.inf.sd && c.inf.sd !== "none" ? "–" : "no SD card";
+      const out = [`made by ${esc(d.maker || "an unknown maker")}${d.oem ? ` (${esc(d.oem)})` : ""}${d.date ? `, in ${esc(d.date)}` : ""}`,
+                   `${esc(d.kind || "SD")} card${d.product ? " " + esc(d.product) : ""}`];
+      if (d.classes && d.classes.length) out.push(`${d.classes.map(esc).join(", ")}${d.min_write ? `, writes at least ${d.min_write} MB/s` : ""}`);
+      if (d.mode) out.push(`running at ${esc(d.mode.name)}${d.mode.mbs ? `, up to ${d.mode.mbs} MB/s` : ""}`);
+      return out.join("<br>");
+    }],
     ["System disk used", c => esc(c.inf.disk_used || "–")],
     ["OS", c => esc(c.inf.os || "–")],
     ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", ")) + (c.inf.pihole_runtime ? `<br><span class="muted">${esc(c.inf.pihole_runtime)}</span>` : "")],

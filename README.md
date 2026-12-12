@@ -19,6 +19,7 @@ A dashboard for people who run **two Pi-hole DNS servers** side by side, a main 
 * Tests of Quad9, Google and Cloudflare from your line, encrypted and on ordinary port 53, so a line that blocks DNS stands out from a service that is down
 * Nightly Teleporter backups of the Pi-hole configuration, ready to download
 
+* SSD and SD card details: maker, type and speed class, the link speed they run at and their top data rate, the SD card's production date and the SSD's firmware
 * Board revision and maker, memory type and speed, boot firmware date, and every connected peripheral: USB, PCIe, HAT, displays, cameras, Wi-Fi, Bluetooth and network ports
 
 From the page you can update gravity, upgrade Pi-hole, install system updates, update the boot firmware of a Pi 4 or Pi 5, update Docker containers, update DNS Pair Watch itself from the latest release, restart a Pi and take backups, and a Terminal button opens your own terminal with ssh to that Pi. Every one of these needs a PIN, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.

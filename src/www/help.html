@@ -159,6 +159,7 @@
   <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
   <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
   <tr><td>Backups</td><td><ul><li>Last configuration backup</li><li>Download and back up now</li></ul></td></tr>
+  <tr><td>SSD and SD card details</td><td><ul><li>Who made the SSD, its NVMe version, the PCIe link it was built for and the link it is connected at, each with its top data rate, and its firmware version</li><li>Who made the SD card and when, whether it is SDHC or SDXC, its speed classes (Class 10, U3, V30, A2) with the write speed they promise, and the bus mode the Pi runs it at</li></ul></td></tr>
   <tr><td>Hardware</td><td><ul><li>Model, board revision and the factory that made it, processor, memory with its type and speed, boot firmware date, storage and operating system</li><li>Pi-hole parts, whether Pi-hole runs in Docker, and the dashboard version</li></ul></td></tr>
   <tr><td>Peripherals</td><td><ul><li>USB devices with their speed, kind and power draw</li><li>PCIe devices, HAT board, displays and cameras</li><li>Wi-Fi, Bluetooth and network ports with their state</li></ul></td></tr>
 </table>
@@ -188,6 +189,8 @@
   <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
 <p>A Raspberry Pi does not record the year it was made anywhere its software can read, so the Board row shows the revision and the factory instead. The Model row also names the revision.</p>
+<p>A Raspberry Pi 5 connects an NVMe SSD at PCIe Gen 2 with one lane, about 500 MB/s, even when the drive itself is built for much more. The SSD details row then shows the connection in orange. Raspberry Pi lets you raise this to Gen 3 with the line <code>dtparam=pciex1_gen=3</code> in <code>/boot/firmware/config.txt</code>, but does not certify it, so not every drive runs reliably that way. For a Pi-hole, Gen 2 is far more than it needs.</p>
+<p>DNS Pair Watch does not update SSD firmware. Makers publish it, if at all, through their own programs, usually for Windows.</p>
 <h3>Restart</h3>
 <p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs the PIN, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
 <h3>Terminal</h3>

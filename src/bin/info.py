@@ -434,6 +434,79 @@ elif not IS_PI:
     if "ram" not in info and not shutil.which("dmidecode"):
         info["ram"] = "install dmidecode to see the memory type"
 
+# ---- SSD and SD card: who made them, what kind they are, how fast they are connected
+GEN = {"2.5": 1, "5.0": 2, "8.0": 3, "16.0": 4, "32.0": 5, "64.0": 6}
+LANE_MBS = {1: 250, 2: 500, 3: 985, 4: 1969, 5: 3938, 6: 7563}     # usable MB/s per PCIe lane
+
+
+def pcie_link(dev, which):
+    m = re.match(r"([\d.]+) GT/s", rd(f"{dev}/{which}_link_speed"))
+    w = rd(f"{dev}/{which}_link_width")
+    if not m or not w.isdigit() or m.group(1) not in GEN:
+        return None
+    g = GEN[m.group(1)]
+    return {"gen": g, "lanes": int(w), "mbs": LANE_MBS[g] * int(w)}
+
+
+if os.path.isdir("/sys/class/nvme/nvme0"):
+    dev = os.path.realpath("/sys/class/nvme/nvme0/device")
+    try:
+        idc = json.loads(sh("nvme id-ctrl /dev/nvme0 -o json") or "{}")
+    except ValueError:
+        idc = {}
+    slot = os.path.basename(dev)
+    maker = ""
+    try:
+        f_ = shlex.split(sh(f"lspci -mm -s {slot}"))
+        maker = f_[2] if len(f_) > 2 else ""
+    except ValueError:
+        pass
+    v = idc.get("ver") or 0
+    frmw = idc.get("frmw") or 0
+    info["ssd_detail"] = {
+        "maker": maker, "model": (idc.get("mn") or rd("/sys/class/nvme/nvme0/model")).strip(),
+        "firmware": (idc.get("fr") or rd("/sys/class/nvme/nvme0/firmware_rev")).strip(),
+        "fw_slots": (frmw >> 1) & 0x7 or None, "nvme": f"{v >> 16}.{(v >> 8) & 0xFF}" if v else "",
+        "now": pcie_link(dev, "current"), "max": pcie_link(dev, "max"),
+    }
+
+SD_MAKERS = {0x01: "Panasonic", 0x02: "Toshiba (Kioxia)", 0x03: "SanDisk", 0x1b: "Samsung", 0x1d: "ADATA", 0x27: "Phison",
+             0x28: "Lexar", 0x31: "Silicon Power", 0x41: "Kingston", 0x74: "Transcend", 0x76: "Patriot", 0x82: "Sony"}
+SD_MODES = [("sdr104", "UHS-I SDR104", 104), ("ddr50", "UHS-I DDR50", 50), ("sdr50", "UHS-I SDR50", 50),
+            ("sdr25", "UHS-I SDR25", 25), ("sdr12", "UHS-I SDR12", 12.5), ("high-speed", "High Speed", 25), ("legacy", "Default Speed", 12.5)]
+if sd_disks:
+    dev = sd_disks[0]["name"]
+    cd = os.path.realpath(f"/sys/block/{dev}/device")
+    if rd(f"{cd}/type") == "SD":
+        sd = {"product": rd(f"{cd}/name"), "date": rd(f"{cd}/date"), "oem": ""}
+        try:
+            mid = int(rd(f"{cd}/manfid"), 16)
+            sd["maker"] = SD_MAKERS.get(mid, f"maker code 0x{mid:02x}")
+        except ValueError:
+            pass
+        try:
+            oem = bytes.fromhex(rd(f"{cd}/oemid")[2:].rjust(4, "0")).decode("ascii")
+            sd["oem"] = oem if oem.isalnum() else ""
+        except ValueError:
+            pass
+        gb = int(sd_disks[0].get("size") or 0) / 1e9
+        sd["kind"] = "SDXC" if gb > 33 else "SDHC" if gb > 2.1 else "SD"
+        # the card's status register holds its speed class, UHS speed grade, video class and app performance class
+        ssr = rd(f"{cd}/ssr")
+        if len(ssr) >= 64:
+            b = bytes.fromhex(ssr[:64])
+            cls = {0: None, 1: 2, 2: 4, 3: 6, 4: 10}.get(b[8])
+            uhs, vid, app = b[14] >> 4, b[15], b[21] & 0x0F
+            sd["classes"] = [x for x in [f"Class {cls}" if cls else "", f"U{uhs}" if uhs else "", f"V{vid}" if vid else "", f"A{app}" if app else ""] if x]
+            sd["min_write"] = max([cls or 0, 10 if uhs == 1 else 30 if uhs == 3 else 0, vid or 0]) or None
+        # how the Pi runs the card right now (debugfs, readable by root)
+        host = os.path.basename(os.path.dirname(cd))
+        ios = rd(f"/sys/kernel/debug/{host}/ios").lower()
+        m = re.search(r"timing spec:\s*\d+\s*\(([^)]*)\)", ios)
+        if m:
+            sd["mode"] = next(({"name": n, "mbs": s} for k, n, s in SD_MODES if k in m.group(1)), {"name": m.group(1), "mbs": None})
+        info["sd_detail"] = sd
+
 # ---- peripherals
 USB_SPEED = {"1.5": "USB 1 low speed", "12": "USB 1.1 (12 Mb/s)", "480": "USB 2.0 (480 Mb/s)", "5000": "USB 3 (5 Gb/s)",
              "10000": "USB 3 (10 Gb/s)", "20000": "USB 3 (20 Gb/s)"}
