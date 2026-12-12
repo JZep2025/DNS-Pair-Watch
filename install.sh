@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 16 (2026-12-12).
+# DNS Pair Watch for Pi-hole, installer version 17 (2026-12-12).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -19,7 +19,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=16
+VERSION=17
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -249,7 +249,8 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "reboot", "backup"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "reboot", "backup"}
+NO_PEER = {"backup", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
 
@@ -725,7 +726,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if action not in ACTIONS:
             return self._json(400, {"error": "Unknown action"})
         parts = peer.split(".") if isinstance(peer, str) else []
-        if action != "backup" and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
+        if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
         if busy(now):
             return self._json(409, {"error": "This Pi is busy with another task right now"})
@@ -932,11 +933,15 @@ try:
     act = json.load(open(os.path.join(WWW, "action.json")))
 except (OSError, ValueError):
     act = {}
-if act.get("action") == "reboot" and act.get("state") == "restarting":
+if act.get("state") == "restarting":
     m = re.search(r"^btime (\d+)", rd("/proc/stat"), re.M)
     btime = int(m.group(1)) if m else 0
     if btime > act.get("started", 0):
-        act.update(state="done", finished=NOW, note=f"back up {NOW - act['started']} s after the restart was asked for")
+        note = f"back up {NOW - act['started']} s after the restart was asked for"
+        if act.get("action") == "eeprom-update":
+            m = re.search(r"^(\d{4}/\d{2}/\d{2})", sh("vcgencmd bootloader_version"), re.M)
+            note = (f"boot firmware now dated {m.group(1)}, " if m else "") + note
+        act.update(state="done", finished=NOW, note=note)
     elif NOW - act.get("started", 0) > 900:
         act.update(state="failed", finished=NOW, note="the Pi did not restart, try again or restart it by hand")
     if act["state"] != "restarting":
@@ -1243,6 +1248,15 @@ if IS_PI and m and int(m.group(1), 16) & (1 << 23):
         except ValueError:
             pass
     info["board_year_note"] = "the Pi does not record when it was made"
+    # boot firmware updates (Pi 4 and Pi 5 keep it on a chip on the board)
+    if shutil.which("rpi-eeprom-update"):
+        out = sh("rpi-eeprom-update", timeout=60)
+        cur = re.search(r"CURRENT:.*\((\d+)\)", out)
+        new = re.search(r"LATEST:.*\((\d+)\)", out)
+        state = "update available" if "update available" in out else "up to date" if "up to date" in out else ""
+        if state:
+            info["eeprom"] = {"state": state, "current": int(cur.group(1)) if cur else None,
+                              "latest": int(new.group(1)) if new else None}
 elif not IS_PI:
     bv, bn = rd("/sys/class/dmi/id/board_vendor"), rd("/sys/class/dmi/id/board_name")
     bios = rd("/sys/class/dmi/id/bios_date")
@@ -1360,6 +1374,16 @@ for n_ in sorted(os.listdir("/sys/class/net")):
 periph["network"] = nics
 info["peripherals"] = periph
 
+# ---- Docker containers on this machine, and whether Docker Compose manages them (then they can be updated)
+cont = []
+if shutil.which("docker"):
+    fmt = '{{.Names}}|{{.Image}}|{{.Status}}|{{.Label "com.docker.compose.project"}}'
+    for line in sh(f"docker ps --format '{fmt}'", timeout=20).splitlines():
+        f_ = line.split("|")
+        if len(f_) == 4:
+            cont.append({"name": f_[0], "image": f_[1], "status": f_[2], "compose": f_[3]})
+info["containers"] = cont
+
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:
     json.dump(info, f)
@@ -1396,8 +1420,8 @@ cat > /usr/local/bin/dnspairwatch-action <<'DPW_ACTION'
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a maintenance task the dashboard asked for (started by dnspairwatch-action.path as root):
-# pihole-up, apt-update, apt-upgrade, reboot or backup. Every task except backup only starts when the
-# other Pi answers DNS, so the network is never left without one.
+# pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, reboot or backup.
+# Every task that can interrupt DNS only starts when the other Pi answers DNS, so the network is never left without one.
 . /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
 S=$D/www/action.json
@@ -1422,9 +1446,9 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|reboot|backup) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|reboot|backup) ;; *) exit 0 ;; esac
 start=$(date +%s)
-if [ "$action" != backup ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
+if [ "$action" != backup ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
   exit 0
 fi
@@ -1437,6 +1461,35 @@ if [ "$action" = reboot ]; then
   state action=reboot state=restarting started=$start
   sync
   systemctl reboot
+  exit 0
+fi
+if [ "$action" = dpw-update ]; then
+  # download the latest release, check that it is our installer, then hand over to a runner so this file can be replaced
+  state action=$action state=running started=$start
+  U=$D/update-install.sh
+  if ! curl -fsSL --max-time 180 -o "$U" https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh; then
+    state action=$action state=failed started=$start finished=$(date +%s) "note=could not download the latest release from GitHub"; exit 0
+  fi
+  if ! head -n 3 "$U" | grep -q "DNS Pair Watch for Pi-hole, installer version" || ! bash -n "$U"; then
+    rm -f "$U"; state action=$action state=failed started=$start finished=$(date +%s) "note=the downloaded file is not a DNS Pair Watch installer"; exit 0
+  fi
+  new=$(head -n 3 "$U" | grep -oE 'installer version [0-9]+' | grep -oE '[0-9]+')
+  old=$(python3 -c 'import json; print(json.load(open("/var/lib/dnspairwatch/www/version.json"))["version"])' 2>/dev/null)
+  cat > "$D/update-run.sh" <<RUN
+#!/bin/bash
+if bash "$U" > "$LOG" 2>&1 < /dev/null; then st=done; note="updated from version $old to $new"; else st=failed; note="the installer failed, see $LOG"; fi
+python3 - "$S" "\$st" "\$note" <<'PY'
+import json, os, sys, time
+json.dump({"action": "dpw-update", "state": sys.argv[2], "started": $start, "finished": int(time.time()), "note": sys.argv[3]}, open(sys.argv[1] + ".tmp", "w"))
+os.chmod(sys.argv[1] + ".tmp", 0o644)
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+PY
+rm -f "$U" "$D/update-run.sh"
+RUN
+  exec bash "$D/update-run.sh"
+fi
+if [ "$action" = eeprom-update ] && ! command -v rpi-eeprom-update >/dev/null 2>&1; then
+  state action=$action state=refused started=$start finished=$(date +%s) "note=this machine has no boot firmware chip that rpi-eeprom-update can update"
   exit 0
 fi
 state action=$action state=running started=$start
@@ -1459,6 +1512,44 @@ case "$action" in
     if timeout 900 apt-get update > "$LOG" 2>&1 && timeout 2700 apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade >> "$LOG" 2>&1; then st=done; else st=failed; fi
     probe 127.0.0.1 || { st=failed; note="DNS is not answering after the update, see $LOG"; }
     [ -f /var/run/reboot-required ] && note="${note:+$note. }a restart is needed to finish (sudo reboot)"
+    ;;
+  eeprom-update)
+    if timeout 300 rpi-eeprom-update -a > "$LOG" 2>&1; then
+      if grep -q "pending" "$LOG"; then
+        # the new firmware is written to the chip during the restart, the next details run reports the new date
+        state action=$action state=restarting started=$start "note=writing the new boot firmware during a restart"
+        sync
+        systemctl reboot
+        exit 0
+      fi
+      st=done; note="the boot firmware was already up to date"
+    else
+      st=failed
+    fi
+    ;;
+  docker-update)
+    # every Docker Compose project with a running container: pull newer images and recreate what changed
+    : > "$LOG"
+    n=0
+    st=done
+    while IFS='|' read -r dir files; do
+      [ -n "$dir" ] && [ -d "$dir" ] || continue
+      args=()
+      IFS=, read -ra fl <<< "$files"
+      for f in "${fl[@]}"; do [ -n "$f" ] && args+=(-f "$f"); done
+      if docker compose version >/dev/null 2>&1; then dc=(docker compose); else dc=(docker-compose); fi
+      echo "== $dir" >> "$LOG"
+      (cd "$dir" && timeout 900 "${dc[@]}" "${args[@]}" pull && timeout 600 "${dc[@]}" "${args[@]}" up -d) >> "$LOG" 2>&1 || st=failed
+      n=$((n + 1))
+    done < <(docker ps --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null | sort -u)
+    if [ "$n" = 0 ]; then
+      st=failed; note="no container here is managed by Docker Compose, so there is nothing it can update"
+    else
+      docker image prune -f >> "$LOG" 2>&1 || true
+      sleep 15
+      probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
+      [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
     ;;
   backup)
     if /usr/local/bin/dnspairwatch-backup > "$LOG" 2>&1; then st=done; else st=failed; fi
@@ -1604,11 +1695,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=16" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=16">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=16">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=16">
-<link rel="manifest" href="manifest.json?v=16">
+<link rel="icon" href="favicon.ico?v=17" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=17">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=17">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=17">
+<link rel="manifest" href="manifest.json?v=17">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1859,7 +1950,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "16", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "17", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -1888,7 +1979,20 @@ async function loadConfig() {
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
 const PINKEY = "dpw-pin";
-const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "reboot": "Restart", "backup": "Configuration backup" };
+const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
+  "docker-update": "Container update", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+// the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
+const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
+let LATEST = null;
+async function checkRelease() {
+  try {
+    const r = await fetch(RELEASES, { cache: "no-store" });
+    if (!r.ok) return;
+    const j = await r.json(), m = /(\d+)/.exec(j.tag_name || "");
+    if (m) LATEST = { version: +m[1], url: j.html_url };
+  } catch (e) {}
+}
+const newerRelease = c => LATEST && c.s.version && LATEST.version > +c.s.version.version;
 const isBusy = (x, now) => !!x && (((x.state === "running" || x.state === "queued") && now - (x.started || 0) < 2700) || (x.state === "restarting" && now - (x.started || 0) < 900));
 const busyPi = (i, now) => isBusy(st[i].action, now) || isBusy(st[i].gravity, now);
 const PROVIDERS = [["Quad9", "var(--p0)"], ["Google", "var(--p1)"], ["Cloudflare", "var(--p2)"]];
@@ -2034,6 +2138,12 @@ function cards(now) {
       const n = c.last.os > 0 ? `<span class="warn">${c.last.os} waiting</span>` : `<span class="ok">up to date</span>`;
       return n + (c.inf.reboot_required ? `<br><span class="hot">restart needed</span>` : "");
     }],
+    ["Docker containers", c => {
+      const l = c.inf.containers;
+      if (!l) return "–";
+      if (!l.length) return `<span class="muted">none</span>`;
+      return l.map(x => `${esc(x.name)}<br><span class="muted">${esc(x.image)}, ${esc(x.status)}${x.compose ? "" : ", not managed by Compose"}</span>`).join("<br>");
+    }],
     ["Last task", c => {
       const a = c.s.action || {};
       if (!a.action) return `<span class="muted">none yet</span>`;
@@ -2047,7 +2157,11 @@ function cards(now) {
       const dis = off || mine || other || nopeer;
       const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
       const docker = /^Docker/.test(c.inf.pihole_runtime || "");
-      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}${btn("reboot", "Restart")}</span>` +
+      const ee = c.inf.eeprom, composed = (c.inf.containers || []).some(x => x.compose);
+      const dpw = `<button class="gbtn abtn" data-pi="${c.i}" data-act="dpw-update" ${off || mine || !newerRelease(c) ? "disabled" : ""}>Update dashboard</button>`;
+      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}` +
+        (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
+        (composed ? btn("docker-update", "Update containers") : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
     }],
@@ -2136,13 +2250,17 @@ function cards(now) {
     ["Processor", c => esc(c.inf.cpu || "–")],
     ["Memory", c => esc(c.inf.memory || "–")],
     ["Memory type and speed", c => esc(c.inf.ram || "–")],
-    ["Boot firmware", c => esc(c.inf.bootloader || "–")],
+    ["Boot firmware", c => {
+      const e = c.inf.eeprom, d = e && e.current ? fmtDay(e.current) : esc(c.inf.bootloader || "–");
+      if (!e) return d;
+      return d + (e.state === "update available" ? `<br><span class="hot">update available${e.latest ? ", dated " + fmtDay(e.latest) : ""}</span>` : `<br><span class="ok">up to date</span>`);
+    }],
     ["SD card", c => esc(c.inf.sd || "–")],
     ["SSD", c => esc(c.inf.ssd || "–")],
     ["System disk used", c => esc(c.inf.disk_used || "–")],
     ["OS", c => esc(c.inf.os || "–")],
     ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", ")) + (c.inf.pihole_runtime ? `<br><span class="muted">${esc(c.inf.pihole_runtime)}</span>` : "")],
-    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`); }],
+    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`) + (newerRelease(c) ? `<br><span class="hot">version ${LATEST.version} is out</span> <a href="${esc(LATEST.url)}" target="_blank" rel="noopener">what is new</a>` : ""); }],
     { cat: "Peripherals" },
     ...[["usb", "USB devices", "nothing plugged in"], ["pcie", "PCIe devices", "none"], ["hat", "HAT board", "none reported"],
         ["displays", "Displays", "none connected"], ["cameras", "Cameras", "none"], ["wifi", "Wi-Fi", "none"],
@@ -2461,6 +2579,9 @@ const ACTION_CONFIRM = {
   "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
   "apt-update": (p, o) => `Check for system updates on ${p.name}?\n\nThis only refreshes the package lists, nothing is installed.`,
   "apt-upgrade": (p, o) => `Install all system updates on ${p.name} now?\n\nThis runs apt full-upgrade and can take several minutes. It only starts if ${o.name} is answering DNS. Some updates need a restart afterwards, the card will say so.`,
+  "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
+  "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
+  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, PIN and history. DNS is not affected. Update the other Pi afterwards too.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
@@ -2651,6 +2772,7 @@ tick();
 setInterval(tick, 1000);
 (async function boot() {
   applyConfig(await loadConfig());
+  checkRelease().then(() => render());
   await load();
   setInterval(load, 60000);
 })();
@@ -2842,6 +2964,9 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
   <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
   <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
+  <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
+  <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
+  <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, PIN, history and backups. Enabled when a newer release exists.</td><td><ul><li>PIN</li><li>Checks that the download is a DNS Pair Watch installer before running it</li><li>DNS is not affected</li></ul></td></tr>
   <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
   <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
@@ -2893,7 +3018,8 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
   <li>Everything stays on the two Pis, in <code>/var/lib/dnspairwatch</code>. Nothing is sent to the author or any other service.</li>
   <li>Readings are kept for about 13 months, which takes less than 20 MB per Pi.</li>
   <li>Today's statistics, the most blocked domains and the busiest devices are read from Pi-hole's own database without changing it, and only today's totals are kept.</li>
-  <li>The only traffic the dashboard creates outside your network is a test lookup of a random name every 2 minutes and the tests of Quad9, Google and Cloudflare every 5 minutes.</li>
+  <li>The only traffic the Pis create outside your network is a test lookup of a random name every 2 minutes and the tests of Quad9, Google and Cloudflare every 5 minutes. They contact GitHub only when you press Update dashboard, and the update buttons fetch packages, images and firmware from their usual sources.</li>
+  <li>Your browser asks GitHub once per page load whether a newer DNS Pair Watch release exists. Nothing about you or your Pis is sent, only the ordinary request any visitor to GitHub makes.</li>
   <li>Configuration backups contain your Pi-hole settings and are readable only by the dashboard and the administrator.</li>
 </ul>
 
@@ -2914,7 +3040,7 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
 <p>Safari keeps icons in its own cache. Quit Safari, delete the folder <code>~/Library/Safari/Favicon Cache</code> and open Safari again.</p>
 
 <h2 id="update">15. Updating and removing</h2>
-<p>To update, run the new <code>install.sh</code> on each Pi, one after the other. Your settings, PIN, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
+<p>To update, press <b>Update dashboard</b> on each card when the Dashboard version row says a new version is out, or run the new <code>install.sh</code> on each Pi, one after the other. Your settings, PIN, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
 <p>To remove it, run <code>sudo bash install.sh --uninstall</code>. It stops and removes the services and the programs. Your history and backups stay in <code>/var/lib/dnspairwatch</code> until you delete that folder yourself.</p>
 <p>Version 15 replaces the earlier dashboard called Pi-hole watch. The installer moves its history, PIN and backups across automatically.</p>
 
@@ -3946,7 +4072,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "16", "date": "2026-12-12"}' > "$D/www/version.json"
+echo '{"version": "17", "date": "2026-12-12"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

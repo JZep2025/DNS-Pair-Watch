@@ -34,7 +34,8 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "reboot", "backup"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "reboot", "backup"}
+NO_PEER = {"backup", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
 
@@ -510,7 +511,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if action not in ACTIONS:
             return self._json(400, {"error": "Unknown action"})
         parts = peer.split(".") if isinstance(peer, str) else []
-        if action != "backup" and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
+        if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
         if busy(now):
             return self._json(409, {"error": "This Pi is busy with another task right now"})

@@ -181,6 +181,9 @@
   <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
   <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
   <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
+  <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
+  <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
+  <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, PIN, history and backups. Enabled when a newer release exists.</td><td><ul><li>PIN</li><li>Checks that the download is a DNS Pair Watch installer before running it</li><li>DNS is not affected</li></ul></td></tr>
   <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
   <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
@@ -232,7 +235,8 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
   <li>Everything stays on the two Pis, in <code>/var/lib/dnspairwatch</code>. Nothing is sent to the author or any other service.</li>
   <li>Readings are kept for about 13 months, which takes less than 20 MB per Pi.</li>
   <li>Today's statistics, the most blocked domains and the busiest devices are read from Pi-hole's own database without changing it, and only today's totals are kept.</li>
-  <li>The only traffic the dashboard creates outside your network is a test lookup of a random name every 2 minutes and the tests of Quad9, Google and Cloudflare every 5 minutes.</li>
+  <li>The only traffic the Pis create outside your network is a test lookup of a random name every 2 minutes and the tests of Quad9, Google and Cloudflare every 5 minutes. They contact GitHub only when you press Update dashboard, and the update buttons fetch packages, images and firmware from their usual sources.</li>
+  <li>Your browser asks GitHub once per page load whether a newer DNS Pair Watch release exists. Nothing about you or your Pis is sent, only the ordinary request any visitor to GitHub makes.</li>
   <li>Configuration backups contain your Pi-hole settings and are readable only by the dashboard and the administrator.</li>
 </ul>
 
@@ -253,7 +257,7 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
 <p>Safari keeps icons in its own cache. Quit Safari, delete the folder <code>~/Library/Safari/Favicon Cache</code> and open Safari again.</p>
 
 <h2 id="update">15. Updating and removing</h2>
-<p>To update, run the new <code>install.sh</code> on each Pi, one after the other. Your settings, PIN, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
+<p>To update, press <b>Update dashboard</b> on each card when the Dashboard version row says a new version is out, or run the new <code>install.sh</code> on each Pi, one after the other. Your settings, PIN, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
 <p>To remove it, run <code>sudo bash install.sh --uninstall</code>. It stops and removes the services and the programs. Your history and backups stay in <code>/var/lib/dnspairwatch</code> until you delete that folder yourself.</p>
 <p>Version 15 replaces the earlier dashboard called Pi-hole watch. The installer moves its history, PIN and backups across automatically.</p>
 

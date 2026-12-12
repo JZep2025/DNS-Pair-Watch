@@ -1,5 +1,12 @@
 # Changes
 
+## Version 17, 12 December 2026
+
+* Boot firmware: the card says when a Pi 4 or Pi 5 has newer boot firmware available, and Update boot firmware installs it during a restart, with the usual safeguards.
+* Update containers pulls newer images for every Docker Compose project on that machine, such as nebula-sync or Pi-hole itself, and restarts what changed.
+* Update dashboard installs the latest DNS Pair Watch release from GitHub on that Pi. The page checks GitHub for a newer release and says when one is out.
+* A Docker containers row lists the containers running on each machine.
+
 ## Version 16, 12 December 2026
 
 * A Restart button on each card, with the same safeguards as the other tasks: PIN, the other Pi must answer DNS, one Pi at a time.

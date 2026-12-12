@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=16" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=16">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=16">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=16">
-<link rel="manifest" href="manifest.json?v=16">
+<link rel="icon" href="favicon.ico?v=17" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=17">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=17">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=17">
+<link rel="manifest" href="manifest.json?v=17">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -261,7 +261,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "16", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "17", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -290,7 +290,20 @@ async function loadConfig() {
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
 const PINKEY = "dpw-pin";
-const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "reboot": "Restart", "backup": "Configuration backup" };
+const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
+  "docker-update": "Container update", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+// the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
+const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
+let LATEST = null;
+async function checkRelease() {
+  try {
+    const r = await fetch(RELEASES, { cache: "no-store" });
+    if (!r.ok) return;
+    const j = await r.json(), m = /(\d+)/.exec(j.tag_name || "");
+    if (m) LATEST = { version: +m[1], url: j.html_url };
+  } catch (e) {}
+}
+const newerRelease = c => LATEST && c.s.version && LATEST.version > +c.s.version.version;
 const isBusy = (x, now) => !!x && (((x.state === "running" || x.state === "queued") && now - (x.started || 0) < 2700) || (x.state === "restarting" && now - (x.started || 0) < 900));
 const busyPi = (i, now) => isBusy(st[i].action, now) || isBusy(st[i].gravity, now);
 const PROVIDERS = [["Quad9", "var(--p0)"], ["Google", "var(--p1)"], ["Cloudflare", "var(--p2)"]];
@@ -436,6 +449,12 @@ function cards(now) {
       const n = c.last.os > 0 ? `<span class="warn">${c.last.os} waiting</span>` : `<span class="ok">up to date</span>`;
       return n + (c.inf.reboot_required ? `<br><span class="hot">restart needed</span>` : "");
     }],
+    ["Docker containers", c => {
+      const l = c.inf.containers;
+      if (!l) return "–";
+      if (!l.length) return `<span class="muted">none</span>`;
+      return l.map(x => `${esc(x.name)}<br><span class="muted">${esc(x.image)}, ${esc(x.status)}${x.compose ? "" : ", not managed by Compose"}</span>`).join("<br>");
+    }],
     ["Last task", c => {
       const a = c.s.action || {};
       if (!a.action) return `<span class="muted">none yet</span>`;
@@ -449,7 +468,11 @@ function cards(now) {
       const dis = off || mine || other || nopeer;
       const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
       const docker = /^Docker/.test(c.inf.pihole_runtime || "");
-      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}${btn("reboot", "Restart")}</span>` +
+      const ee = c.inf.eeprom, composed = (c.inf.containers || []).some(x => x.compose);
+      const dpw = `<button class="gbtn abtn" data-pi="${c.i}" data-act="dpw-update" ${off || mine || !newerRelease(c) ? "disabled" : ""}>Update dashboard</button>`;
+      return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}` +
+        (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
+        (composed ? btn("docker-update", "Update containers") : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
     }],
@@ -538,13 +561,17 @@ function cards(now) {
     ["Processor", c => esc(c.inf.cpu || "–")],
     ["Memory", c => esc(c.inf.memory || "–")],
     ["Memory type and speed", c => esc(c.inf.ram || "–")],
-    ["Boot firmware", c => esc(c.inf.bootloader || "–")],
+    ["Boot firmware", c => {
+      const e = c.inf.eeprom, d = e && e.current ? fmtDay(e.current) : esc(c.inf.bootloader || "–");
+      if (!e) return d;
+      return d + (e.state === "update available" ? `<br><span class="hot">update available${e.latest ? ", dated " + fmtDay(e.latest) : ""}</span>` : `<br><span class="ok">up to date</span>`);
+    }],
     ["SD card", c => esc(c.inf.sd || "–")],
     ["SSD", c => esc(c.inf.ssd || "–")],
     ["System disk used", c => esc(c.inf.disk_used || "–")],
     ["OS", c => esc(c.inf.os || "–")],
     ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", ")) + (c.inf.pihole_runtime ? `<br><span class="muted">${esc(c.inf.pihole_runtime)}</span>` : "")],
-    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`); }],
+    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`) + (newerRelease(c) ? `<br><span class="hot">version ${LATEST.version} is out</span> <a href="${esc(LATEST.url)}" target="_blank" rel="noopener">what is new</a>` : ""); }],
     { cat: "Peripherals" },
     ...[["usb", "USB devices", "nothing plugged in"], ["pcie", "PCIe devices", "none"], ["hat", "HAT board", "none reported"],
         ["displays", "Displays", "none connected"], ["cameras", "Cameras", "none"], ["wifi", "Wi-Fi", "none"],
@@ -863,6 +890,9 @@ const ACTION_CONFIRM = {
   "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
   "apt-update": (p, o) => `Check for system updates on ${p.name}?\n\nThis only refreshes the package lists, nothing is installed.`,
   "apt-upgrade": (p, o) => `Install all system updates on ${p.name} now?\n\nThis runs apt full-upgrade and can take several minutes. It only starts if ${o.name} is answering DNS. Some updates need a restart afterwards, the card will say so.`,
+  "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
+  "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
+  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, PIN and history. DNS is not affected. Update the other Pi afterwards too.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
@@ -1053,6 +1083,7 @@ tick();
 setInterval(tick, 1000);
 (async function boot() {
   applyConfig(await loadConfig());
+  checkRelease().then(() => render());
   await load();
   setInterval(load, 60000);
 })();

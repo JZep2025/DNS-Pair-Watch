@@ -21,7 +21,7 @@ A dashboard for people who run **two Pi-hole DNS servers** side by side, a main 
 
 * Board revision and maker, memory type and speed, boot firmware date, and every connected peripheral: USB, PCIe, HAT, displays, cameras, Wi-Fi, Bluetooth and network ports
 
-From the page you can update gravity, upgrade Pi-hole, install system updates, restart a Pi and take backups, and a Terminal button opens your own terminal with ssh to that Pi. Every one of these needs a PIN, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.
+From the page you can update gravity, upgrade Pi-hole, install system updates, update the boot firmware of a Pi 4 or Pi 5, update Docker containers, update DNS Pair Watch itself from the latest release, restart a Pi and take backups, and a Terminal button opens your own terminal with ssh to that Pi. Every one of these needs a PIN, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.
 
 The full user guide is built in: open **Help** at the top of the dashboard, or read [src/www/help.html](src/www/help.html).
 
@@ -80,7 +80,7 @@ DNS Pair Watch is built for a private home network.
 * Reading the dashboard needs no PIN. Every change does. Only a salted hash of the PIN is stored.
 * The web server runs as the unprivileged user `nobody`. Tasks that need administrator rights are run by separate system services, which only accept a fixed list of tasks.
 * Without HTTPS the PIN crosses your home network unencrypted. Switch HTTPS on in Settings if other people or guest devices share your network. Each Pi then makes its own certificate, and your browser asks you once per Pi to accept it. To remove the warning for good, install a certificate your devices trust, for example one made with mkcert. The help page shows how.
-* Nothing is sent to the author or any other service. The only traffic it creates outside your network is a test lookup every 2 minutes and the tests of three public DNS services every 5 minutes.
+* Nothing is sent to the author or any other service. The Pis create outside traffic only for a test lookup every 2 minutes, the tests of three public DNS services every 5 minutes, and the updates you start. Your browser asks GitHub whether a newer release exists.
 
 ## Opening it as an app
 

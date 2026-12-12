@@ -2,8 +2,8 @@
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a maintenance task the dashboard asked for (started by dnspairwatch-action.path as root):
-# pihole-up, apt-update, apt-upgrade, reboot or backup. Every task except backup only starts when the
-# other Pi answers DNS, so the network is never left without one.
+# pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, reboot or backup.
+# Every task that can interrupt DNS only starts when the other Pi answers DNS, so the network is never left without one.
 . /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
 S=$D/www/action.json
@@ -28,9 +28,9 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|reboot|backup) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|reboot|backup) ;; *) exit 0 ;; esac
 start=$(date +%s)
-if [ "$action" != backup ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
+if [ "$action" != backup ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
   exit 0
 fi
@@ -43,6 +43,35 @@ if [ "$action" = reboot ]; then
   state action=reboot state=restarting started=$start
   sync
   systemctl reboot
+  exit 0
+fi
+if [ "$action" = dpw-update ]; then
+  # download the latest release, check that it is our installer, then hand over to a runner so this file can be replaced
+  state action=$action state=running started=$start
+  U=$D/update-install.sh
+  if ! curl -fsSL --max-time 180 -o "$U" https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh; then
+    state action=$action state=failed started=$start finished=$(date +%s) "note=could not download the latest release from GitHub"; exit 0
+  fi
+  if ! head -n 3 "$U" | grep -q "DNS Pair Watch for Pi-hole, installer version" || ! bash -n "$U"; then
+    rm -f "$U"; state action=$action state=failed started=$start finished=$(date +%s) "note=the downloaded file is not a DNS Pair Watch installer"; exit 0
+  fi
+  new=$(head -n 3 "$U" | grep -oE 'installer version [0-9]+' | grep -oE '[0-9]+')
+  old=$(python3 -c 'import json; print(json.load(open("/var/lib/dnspairwatch/www/version.json"))["version"])' 2>/dev/null)
+  cat > "$D/update-run.sh" <<RUN
+#!/bin/bash
+if bash "$U" > "$LOG" 2>&1 < /dev/null; then st=done; note="updated from version $old to $new"; else st=failed; note="the installer failed, see $LOG"; fi
+python3 - "$S" "\$st" "\$note" <<'PY'
+import json, os, sys, time
+json.dump({"action": "dpw-update", "state": sys.argv[2], "started": $start, "finished": int(time.time()), "note": sys.argv[3]}, open(sys.argv[1] + ".tmp", "w"))
+os.chmod(sys.argv[1] + ".tmp", 0o644)
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+PY
+rm -f "$U" "$D/update-run.sh"
+RUN
+  exec bash "$D/update-run.sh"
+fi
+if [ "$action" = eeprom-update ] && ! command -v rpi-eeprom-update >/dev/null 2>&1; then
+  state action=$action state=refused started=$start finished=$(date +%s) "note=this machine has no boot firmware chip that rpi-eeprom-update can update"
   exit 0
 fi
 state action=$action state=running started=$start
@@ -65,6 +94,44 @@ case "$action" in
     if timeout 900 apt-get update > "$LOG" 2>&1 && timeout 2700 apt-get -y -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold full-upgrade >> "$LOG" 2>&1; then st=done; else st=failed; fi
     probe 127.0.0.1 || { st=failed; note="DNS is not answering after the update, see $LOG"; }
     [ -f /var/run/reboot-required ] && note="${note:+$note. }a restart is needed to finish (sudo reboot)"
+    ;;
+  eeprom-update)
+    if timeout 300 rpi-eeprom-update -a > "$LOG" 2>&1; then
+      if grep -q "pending" "$LOG"; then
+        # the new firmware is written to the chip during the restart, the next details run reports the new date
+        state action=$action state=restarting started=$start "note=writing the new boot firmware during a restart"
+        sync
+        systemctl reboot
+        exit 0
+      fi
+      st=done; note="the boot firmware was already up to date"
+    else
+      st=failed
+    fi
+    ;;
+  docker-update)
+    # every Docker Compose project with a running container: pull newer images and recreate what changed
+    : > "$LOG"
+    n=0
+    st=done
+    while IFS='|' read -r dir files; do
+      [ -n "$dir" ] && [ -d "$dir" ] || continue
+      args=()
+      IFS=, read -ra fl <<< "$files"
+      for f in "${fl[@]}"; do [ -n "$f" ] && args+=(-f "$f"); done
+      if docker compose version >/dev/null 2>&1; then dc=(docker compose); else dc=(docker-compose); fi
+      echo "== $dir" >> "$LOG"
+      (cd "$dir" && timeout 900 "${dc[@]}" "${args[@]}" pull && timeout 600 "${dc[@]}" "${args[@]}" up -d) >> "$LOG" 2>&1 || st=failed
+      n=$((n + 1))
+    done < <(docker ps --format '{{.Label "com.docker.compose.project.working_dir"}}|{{.Label "com.docker.compose.project.config_files"}}' 2>/dev/null | sort -u)
+    if [ "$n" = 0 ]; then
+      st=failed; note="no container here is managed by Docker Compose, so there is nothing it can update"
+    else
+      docker image prune -f >> "$LOG" 2>&1 || true
+      sleep 15
+      probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
+      [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
     ;;
   backup)
     if /usr/local/bin/dnspairwatch-backup > "$LOG" 2>&1; then st=done; else st=failed; fi

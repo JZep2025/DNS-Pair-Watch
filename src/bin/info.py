@@ -92,11 +92,15 @@ try:
     act = json.load(open(os.path.join(WWW, "action.json")))
 except (OSError, ValueError):
     act = {}
-if act.get("action") == "reboot" and act.get("state") == "restarting":
+if act.get("state") == "restarting":
     m = re.search(r"^btime (\d+)", rd("/proc/stat"), re.M)
     btime = int(m.group(1)) if m else 0
     if btime > act.get("started", 0):
-        act.update(state="done", finished=NOW, note=f"back up {NOW - act['started']} s after the restart was asked for")
+        note = f"back up {NOW - act['started']} s after the restart was asked for"
+        if act.get("action") == "eeprom-update":
+            m = re.search(r"^(\d{4}/\d{2}/\d{2})", sh("vcgencmd bootloader_version"), re.M)
+            note = (f"boot firmware now dated {m.group(1)}, " if m else "") + note
+        act.update(state="done", finished=NOW, note=note)
     elif NOW - act.get("started", 0) > 900:
         act.update(state="failed", finished=NOW, note="the Pi did not restart, try again or restart it by hand")
     if act["state"] != "restarting":
@@ -403,6 +407,15 @@ if IS_PI and m and int(m.group(1), 16) & (1 << 23):
         except ValueError:
             pass
     info["board_year_note"] = "the Pi does not record when it was made"
+    # boot firmware updates (Pi 4 and Pi 5 keep it on a chip on the board)
+    if shutil.which("rpi-eeprom-update"):
+        out = sh("rpi-eeprom-update", timeout=60)
+        cur = re.search(r"CURRENT:.*\((\d+)\)", out)
+        new = re.search(r"LATEST:.*\((\d+)\)", out)
+        state = "update available" if "update available" in out else "up to date" if "up to date" in out else ""
+        if state:
+            info["eeprom"] = {"state": state, "current": int(cur.group(1)) if cur else None,
+                              "latest": int(new.group(1)) if new else None}
 elif not IS_PI:
     bv, bn = rd("/sys/class/dmi/id/board_vendor"), rd("/sys/class/dmi/id/board_name")
     bios = rd("/sys/class/dmi/id/bios_date")
@@ -519,6 +532,16 @@ for n_ in sorted(os.listdir("/sys/class/net")):
         nics.append({"name": n_, "detail": (f"{int(sp)} Mb/s" if up_ and sp.lstrip("-").isdigit() and int(sp) > 0 else "up" if up_ else "not connected")})
 periph["network"] = nics
 info["peripherals"] = periph
+
+# ---- Docker containers on this machine, and whether Docker Compose manages them (then they can be updated)
+cont = []
+if shutil.which("docker"):
+    fmt = '{{.Names}}|{{.Image}}|{{.Status}}|{{.Label "com.docker.compose.project"}}'
+    for line in sh(f"docker ps --format '{fmt}'", timeout=20).splitlines():
+        f_ = line.split("|")
+        if len(f_) == 4:
+            cont.append({"name": f_[0], "image": f_[1], "status": f_[2], "compose": f_[3]})
+info["containers"] = cont
 
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:
