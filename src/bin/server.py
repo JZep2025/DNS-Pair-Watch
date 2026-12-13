@@ -3,7 +3,7 @@
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 #
 # Serves the dashboard and this Pi's history, over HTTP or HTTPS, on the port set in conf/config.json (8099 by default).
-# Read endpoints: /api/config, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
+# Read endpoints: /api/config, /api/stats, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
 # Actions (PIN protected): /api/config (save), /api/cert, /api/gravity, /api/action, /api/pin, /api/backup (download).
 # /api/refresh needs no PIN.
 import bisect
@@ -16,6 +16,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import ssl
 import subprocess
 import threading
@@ -360,6 +361,69 @@ def events(frm, to):
     return [e for e in ev if last(e) >= frm]
 
 
+BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
+_stats_cache = {}
+_stats_lock = threading.Lock()
+
+
+def stats(frm, to):
+    """Queries, blocked share, top blocked domains and busiest devices for any period, counted live
+    from Pi-hole's own query database, opened read only. Kept a few seconds so the page can ask often."""
+    now = int(time.time())
+    to = min(to, now)
+    frm = max(0, min(frm, to - 60))
+    span = to - frm
+    step = 10 if span <= 2 * 86400 else 60 if span <= 15 * 86400 else 300
+    key = (frm // step, to // step)
+    with _stats_lock:
+        hit = _stats_cache.get(key)
+        if hit and now - hit[0] < step:
+            return hit[1]
+        try:
+            path = open(os.path.join(BASE, "ftl_db")).read().strip()
+        except OSError:
+            path = "/etc/pihole/pihole-FTL.db"
+        out = {"from": frm, "to": to, "counted": now}
+        con = None
+        try:
+            try:
+                con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+                con.execute("select 1 from query_storage limit 1").fetchone()
+            except sqlite3.OperationalError:
+                # a database kept in WAL mode needs its -shm file writable, read the main file as it stands
+                con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=10)
+            inb = ",".join(map(str, BLOCKED))
+            total, blocked = con.execute(
+                f"select count(*), sum(status in ({inb})) from queries where timestamp >= ? and timestamp < ?", (frm, to)).fetchone()
+            oldest = con.execute("select min(timestamp) from query_storage").fetchone()[0]
+            top_blocked = con.execute(
+                f"select domain, count(*) c from queries where timestamp >= ? and timestamp < ? and status in ({inb}) "
+                "group by domain order by c desc limit 5", (frm, to)).fetchall()
+            top_clients = con.execute(
+                "select client, count(*) c from queries where timestamp >= ? and timestamp < ? "
+                "group by client order by c desc limit 5", (frm, to)).fetchall()
+            names = {}
+            try:
+                for ip, name in con.execute("select ip, name from network_addresses where name is not null and name != ''"):
+                    names[ip] = name
+            except sqlite3.Error:
+                pass
+            out.update({
+                "total": total or 0, "blocked": blocked or 0, "oldest": int(oldest) if oldest else None,
+                "top_blocked": [[d, c] for d, c in top_blocked],
+                "top_clients": [[names.get(ip, ip), ip, c] for ip, c in top_clients],
+            })
+        except sqlite3.Error as e:
+            out["error"] = "not readable" if "unable to open" in str(e) or "readonly" in str(e) else str(e)[:120]
+        finally:
+            if con:
+                con.close()
+        if len(_stats_cache) > 50:
+            _stats_cache.clear()
+        _stats_cache[key] = (now, out)
+        return out
+
+
 def backups():
     out = []
     try:
@@ -439,6 +503,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(200, events(frm, to))
             if u.path == "/api/upstreams":
                 return self._send(upstreams_csv(frm, to), "text/csv")
+            if u.path == "/api/stats":
+                return self._json(200, stats(frm, to))
             if u.path == "/api/backups":
                 return self._json(200, backups())
             if u.path == "/api/latest":

@@ -1,5 +1,10 @@
 # Changes
 
+## Version 21, 13 December 2026
+
+* The query counts follow the period you pick at the top. Queries, blocked queries, the top blocked domains and the busiest devices are counted live from Pi-hole's own query database on each Pi, refresh every 15 seconds, and roll over to the new number with a short highlight when they change.
+* When Pi-hole keeps fewer days than the period you picked, the card says from when the count starts.
+
 ## Version 20, 13 December 2026
 
 * The version number and its release date sit beside the title at the top left, so you can see at a glance which version the page you are looking at runs.

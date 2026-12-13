@@ -156,7 +156,7 @@
   <tr><td>Network</td><td><ul><li>Ethernet link speed</li><li>Power source, for example PoE</li></ul></td></tr>
   <tr><td>DNS servers</td><td><ul><li>Where Pi-hole sends its questions</li><li>State of dnscrypt-proxy when installed, with a tick box for each encrypted server it knows, its answer time from your line and the fastest one marked</li></ul></td></tr>
   <tr><td>Blocklists</td><td><ul><li>Number of blocked domains</li><li>Last gravity update and its button</li></ul></td></tr>
-  <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
+  <tr><td>Queries</td><td><ul><li>Queries and the share blocked for the period picked at the top</li><li>Most blocked domains and busiest devices for that period</li><li>Counted live and refreshed every 15 seconds, a number that changes rolls over and lights up</li></ul></td></tr>
   <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
   <tr><td>Backups</td><td><ul><li>Last configuration backup</li><li>Download and back up now</li></ul></td></tr>
   <tr><td>SSD and SD card details</td><td><ul><li>Who made the SSD, its NVMe version, the PCIe link it was built for and the link it is connected at, each with its top data rate, and its firmware version</li><li>Who made the SD card and when, whether it is SDHC or SDXC, its speed classes (Class 10, U3, V30, A2) with the write speed they promise, and the bus mode the Pi runs it at</li></ul></td></tr>
@@ -238,7 +238,7 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
 <ul>
   <li>Everything stays on the two Pis, in <code>/var/lib/dnspairwatch</code>. Nothing is sent to the author or any other service.</li>
   <li>Readings are kept for about 13 months, which takes less than 20 MB per Pi.</li>
-  <li>Today's statistics, the most blocked domains and the busiest devices are read from Pi-hole's own database without changing it, and only today's totals are kept.</li>
+  <li>The query counts, the most blocked domains and the busiest devices are read from Pi-hole's own database without changing it. The dashboard's web service may read that one file and nothing else in the Pi-hole folder.</li>
   <li>The only traffic the Pis create outside your network is a test lookup of a random name every 2 minutes and the tests of Quad9, Google and Cloudflare every 5 minutes. They contact GitHub only when you press Update dashboard, and the update buttons fetch packages, images and firmware from their usual sources.</li>
   <li>Your browser asks GitHub once per page load whether a newer DNS Pair Watch release exists. Nothing about you or your Pis is sent, only the ordinary request any visitor to GitHub makes.</li>
   <li>Configuration backups contain your Pi-hole settings and are readable only by the dashboard and the administrator.</li>

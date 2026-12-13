@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 20 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 21 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -19,7 +19,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=20
+VERSION=21
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -61,6 +61,7 @@ if [ -n "$DPW_PIN" ] && [ ${#DPW_PIN} -lt 6 ]; then echo "The PIN must have at l
 command -v apt-get >/dev/null 2>&1 || { echo "DNS Pair Watch needs a Debian based system (Raspberry Pi OS, Debian or Ubuntu)"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
+command -v setfacl >/dev/null 2>&1 || apt-get install -y acl >/dev/null 2>&1 || echo "Note: could not install acl, the live query counts may stay empty"
 # where Pi-hole runs: installed directly, or in a Docker container
 PHC=${DPW_PIHOLE_CONTAINER:-}
 if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
@@ -218,7 +219,7 @@ cat > /usr/local/bin/dnspairwatch-web <<'DPW_WEB'
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 #
 # Serves the dashboard and this Pi's history, over HTTP or HTTPS, on the port set in conf/config.json (8099 by default).
-# Read endpoints: /api/config, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
+# Read endpoints: /api/config, /api/stats, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
 # Actions (PIN protected): /api/config (save), /api/cert, /api/gravity, /api/action, /api/pin, /api/backup (download).
 # /api/refresh needs no PIN.
 import bisect
@@ -231,6 +232,7 @@ import json
 import os
 import re
 import socket
+import sqlite3
 import ssl
 import subprocess
 import threading
@@ -575,6 +577,69 @@ def events(frm, to):
     return [e for e in ev if last(e) >= frm]
 
 
+BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
+_stats_cache = {}
+_stats_lock = threading.Lock()
+
+
+def stats(frm, to):
+    """Queries, blocked share, top blocked domains and busiest devices for any period, counted live
+    from Pi-hole's own query database, opened read only. Kept a few seconds so the page can ask often."""
+    now = int(time.time())
+    to = min(to, now)
+    frm = max(0, min(frm, to - 60))
+    span = to - frm
+    step = 10 if span <= 2 * 86400 else 60 if span <= 15 * 86400 else 300
+    key = (frm // step, to // step)
+    with _stats_lock:
+        hit = _stats_cache.get(key)
+        if hit and now - hit[0] < step:
+            return hit[1]
+        try:
+            path = open(os.path.join(BASE, "ftl_db")).read().strip()
+        except OSError:
+            path = "/etc/pihole/pihole-FTL.db"
+        out = {"from": frm, "to": to, "counted": now}
+        con = None
+        try:
+            try:
+                con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+                con.execute("select 1 from query_storage limit 1").fetchone()
+            except sqlite3.OperationalError:
+                # a database kept in WAL mode needs its -shm file writable, read the main file as it stands
+                con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=10)
+            inb = ",".join(map(str, BLOCKED))
+            total, blocked = con.execute(
+                f"select count(*), sum(status in ({inb})) from queries where timestamp >= ? and timestamp < ?", (frm, to)).fetchone()
+            oldest = con.execute("select min(timestamp) from query_storage").fetchone()[0]
+            top_blocked = con.execute(
+                f"select domain, count(*) c from queries where timestamp >= ? and timestamp < ? and status in ({inb}) "
+                "group by domain order by c desc limit 5", (frm, to)).fetchall()
+            top_clients = con.execute(
+                "select client, count(*) c from queries where timestamp >= ? and timestamp < ? "
+                "group by client order by c desc limit 5", (frm, to)).fetchall()
+            names = {}
+            try:
+                for ip, name in con.execute("select ip, name from network_addresses where name is not null and name != ''"):
+                    names[ip] = name
+            except sqlite3.Error:
+                pass
+            out.update({
+                "total": total or 0, "blocked": blocked or 0, "oldest": int(oldest) if oldest else None,
+                "top_blocked": [[d, c] for d, c in top_blocked],
+                "top_clients": [[names.get(ip, ip), ip, c] for ip, c in top_clients],
+            })
+        except sqlite3.Error as e:
+            out["error"] = "not readable" if "unable to open" in str(e) or "readonly" in str(e) else str(e)[:120]
+        finally:
+            if con:
+                con.close()
+        if len(_stats_cache) > 50:
+            _stats_cache.clear()
+        _stats_cache[key] = (now, out)
+        return out
+
+
 def backups():
     out = []
     try:
@@ -654,6 +719,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(200, events(frm, to))
             if u.path == "/api/upstreams":
                 return self._send(upstreams_csv(frm, to), "text/csv")
+            if u.path == "/api/stats":
+                return self._json(200, stats(frm, to))
             if u.path == "/api/backups":
                 return self._json(200, backups())
             if u.path == "/api/latest":
@@ -1178,6 +1245,23 @@ if nvme:
         }
     else:
         info["ssd_health"] = {"missing_tool": True}
+
+# ---- the web service runs as nobody and counts queries for any period straight from the query
+# database. Say where that database is, and give nobody read access to that one file only.
+FTLDB = os.path.join(PIHOLE_DIR, "pihole-FTL.db")
+try:
+    with open(os.path.join(BASE, "ftl_db"), "w") as f:
+        f.write(FTLDB + "\n")
+    os.chmod(os.path.join(BASE, "ftl_db"), 0o644)
+except OSError:
+    pass
+if os.path.exists(FTLDB) and shutil.which("setfacl"):
+    dmode = os.stat(PIHOLE_DIR).st_mode
+    if not dmode & 0o001:
+        sh(f"setfacl -m u:nobody:x {shlex.quote(PIHOLE_DIR)}")
+    for f in (FTLDB, FTLDB + "-wal", FTLDB + "-shm"):
+        if os.path.exists(f) and not os.stat(f).st_mode & 0o004 and "user:nobody:r" not in sh(f"getfacl -p {shlex.quote(f)}"):
+            sh(f"setfacl -m u:nobody:r {shlex.quote(f)}")
 
 # ---- what Pi-hole did today, read from its own query database
 BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
@@ -1809,11 +1893,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=20" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=20">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=20">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=20">
-<link rel="manifest" href="manifest.json?v=20">
+<link rel="icon" href="favicon.ico?v=21" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=21">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=21">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=21">
+<link rel="manifest" href="manifest.json?v=21">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1919,6 +2003,12 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 10px; background: var(--ok); color: var(--card); white-space: nowrap; }
   .btnrow { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 4px; }
   .bsel { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 12px; max-width: 210px; }
+  .live { color: var(--s0); font-weight: 700; font-variant-numeric: tabular-nums; border-radius: 4px; padding: 0 2px; }
+  .live.blk { color: var(--bad); }
+  .live.flash { animation: flash 1.6s ease-out; }
+  @keyframes flash { 0% { background: color-mix(in srgb, var(--s0) 30%, transparent); } 100% { background: transparent; } }
+  .pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 5px; vertical-align: 1px; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   .foot { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 4px; }
   .tip { position: fixed; pointer-events: none; background: var(--text); color: var(--card); padding: 6px 9px;
          border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; z-index: 5; }
@@ -2065,8 +2155,10 @@ let view = { hours: 24, from: null, to: null };   // from/to set when dates are 
 let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
+const qstats = [null, null];        // live query counts for the chosen period, one per Pi
+const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "20", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "21", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -2175,7 +2267,7 @@ async function loadUpstreams() {
   }
 }
 async function load() {
-  await Promise.all([...PIS.map((p, i) => loadPi(i)), loadUpstreams()]);
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams()]);
   render();
 }
 
@@ -2327,11 +2419,12 @@ function cards(now) {
       const block = busyPi(c.i, now) || busyPi(1 - c.i, now);
       return `${label}<br><button class="gbtn" data-pi="${c.i}" ${running || block || c.s.err ? "disabled" : ""}>${running ? "Updating…" : "Update gravity now"}</button>`;
     }],
-    { cat: "Today" },
-    ["Queries", c => { const t = c.inf.stats || {}; return t.total != null ? t.total.toLocaleString("en-GB") : t.error ? `<span class="muted">not readable</span>` : "–"; }],
-    ["Blocked", c => { const t = c.inf.stats || {}; return t.total ? `${t.blocked.toLocaleString("en-GB")} (${(100 * t.blocked / t.total).toFixed(1)}%)` : "–"; }],
-    ["Top blocked domains", c => { const t = (c.inf.stats || {}).top_blocked || []; return t.length ? t.map(([d, n]) => `${esc(d)} <span class="muted">${n.toLocaleString("en-GB")}</span>`).join("<br>") : "–"; }],
-    ["Busiest devices", c => { const t = (c.inf.stats || {}).top_clients || []; return t.length ? t.map(([name, ip, n]) => `${esc(name)}${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} <span class="muted">${n.toLocaleString("en-GB")}</span>`).join("<br>") : "–"; }],
+    { cat: () => `Queries, ${rangeLabel()}` },
+    ["Counted", c => `<span id="sq-${c.i}-meta"></span>`],
+    ["Queries", c => `<span id="sq-${c.i}-total"></span>`],
+    ["Blocked", c => `<span id="sq-${c.i}-blocked"></span>`],
+    ["Top blocked domains", c => `<span id="sq-${c.i}-dom"></span>`],
+    ["Busiest devices", c => `<span id="sq-${c.i}-dev"></span>`],
     { cat: "Storage health" },
     ["SD card writes", c => {
       const h = c.inf.sd_health;
@@ -2428,13 +2521,91 @@ function cards(now) {
     const dot = c.stale ? "var(--gap)" : c.last.ok ? "var(--ok)" : "var(--bad)";
     let first = true;
     const body = ROWS.map(r => {
-      if (r.cat) { const h = `<div class="cat${first ? " first" : ""}">${r.cat}</div>`; first = false; return h; }
+      if (r.cat) { const h = `<div class="cat${first ? " first" : ""}">${typeof r.cat === "function" ? r.cat() : r.cat}</div>`; first = false; return h; }
       return `<div class="row"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
     }).join("");
     return `<div class="card" style="grid-row: span ${span}">
       <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
         <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
   }).join("");
+  PIS.forEach((p, i) => paintStats(i));
+}
+
+// ---- live query counts: asked from each Pi every 15 seconds for the chosen period
+const RANGE_NAMES = { 6: "last 6 hours", 12: "last 12 hours", 24: "last 24 hours", 72: "last 3 days", 168: "last 7 days", 336: "last 14 days", 730: "last month", 2190: "last 3 months", 4380: "last 6 months", 8760: "last year" };
+function rangeLabel() {
+  if (view.from) return `${fmtDay(view.from)} to ${fmtDay(view.to - 86400)}`;
+  return RANGE_NAMES[view.hours] || `last ${view.hours} hours`;
+}
+const rangeKey = () => view.from ? `${view.from}-${view.to}` : `h${view.hours}`;
+async function loadStats(i) {
+  const p = PIS[i];
+  if (!p.base) { qstats[i] = null; return; }
+  const key = rangeKey(), [from, to] = range().map(Math.floor);
+  try {
+    const r = await fetch(`${p.base}/api/stats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    if (key === rangeKey()) qstats[i] = { ...d, key };
+  } catch (e) {
+    if (key === rangeKey()) qstats[i] = { error: "unreachable", key };
+  }
+}
+const nf = n => Math.round(n).toLocaleString("en-GB");
+const liveNum = (k, v, cls) => `<b class="live${cls ? " " + cls : ""}" data-k="${esc(k)}" data-v="${v}">${nf(shown[k] != null ? shown[k] : v)}</b>`;
+function paintStats(i) {
+  const box = id => document.getElementById(`sq-${i}-${id}`);
+  if (!box("meta")) return;
+  let q = qstats[i];
+  const fresh = q && q.key === rangeKey() && !q.error;
+  let note = "";
+  if (!fresh) {
+    // the Pi runs an older version or cannot open the database yet: show what info.json counted since midnight
+    const old = (st[i].info || {}).stats;
+    if (q && q.key === rangeKey() && q.error === "not readable") note = `<span class="warn">this Pi cannot read the query database yet, run the installer once more</span><br>`;
+    else if (q && q.key === rangeKey() && q.error === "unreachable") note = `<span class="warn">no live counts from this Pi</span><br>`;
+    if (!old || old.total == null) {
+      box("meta").innerHTML = note || `<span class="muted">counting…</span>`;
+      ["total", "blocked", "dom", "dev"].forEach(id => box(id).innerHTML = "–");
+      return;
+    }
+    q = old;
+    note += `<span class="muted">showing today since midnight, as counted at ${fmtClock((st[i].info || {}).generated || 0)}</span>`;
+  }
+  const pre = `${i}|`;
+  box("meta").innerHTML = fresh
+    ? `<span class="pulse"></span>${fmtClock(q.counted)}, refreshes every 15 seconds` + (q.oldest && q.oldest > q.from + 3600 ? `<br><span class="muted">Pi-hole keeps queries since ${fmtTime(q.oldest)}, so the count starts there</span>` : "")
+    : note;
+  box("total").innerHTML = liveNum(pre + "total", q.total || 0);
+  box("blocked").innerHTML = q.total ? `${liveNum(pre + "blocked", q.blocked || 0, "blk")} <span class="muted">(${(100 * (q.blocked || 0) / q.total).toFixed(1)}%)</span>` : "–";
+  const dom = q.top_blocked || [], dev = q.top_clients || [];
+  box("dom").innerHTML = dom.length ? dom.map(([d, n]) => `${esc(d)} ${liveNum(pre + "d|" + d, n, "blk")}`).join("<br>") : "–";
+  box("dev").innerHTML = dev.length ? dev.map(([name, ip, n]) => `${esc(name)}${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} ${liveNum(pre + "c|" + ip, n)}`).join("<br>") : "–";
+  rollNumbers(i);
+}
+// a count that changed rolls from the old number to the new one and lights up for a moment
+function rollNumbers(i) {
+  document.querySelectorAll(`#cards [id^="sq-${i}-"] .live`).forEach(el => {
+    const k = el.dataset.k, to = +el.dataset.v, from = shown[k];
+    shown[k] = to;
+    if (from == null || from === to) { el.textContent = nf(to); return; }
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+    const t0 = performance.now(), dur = 900;
+    const step = t => {
+      if (!el.isConnected) return;
+      const f = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - f, 3);
+      el.textContent = nf(from + (to - from) * e);
+      if (f < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+let statsBusy = false;
+async function statsTick() {
+  if (statsBusy || document.hidden) return;
+  statsBusy = true;
+  try { await Promise.all(PIS.map((p, i) => loadStats(i))); PIS.forEach((p, i) => paintStats(i)); }
+  finally { statsBusy = false; }
 }
 
 function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw || 1))); for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
@@ -2937,6 +3108,8 @@ setInterval(tick, 1000);
   checkRelease().then(() => render());
   await load();
   setInterval(load, 60000);
+  setInterval(statsTick, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) statsTick(); });
 })();
 </script>
 </body>
@@ -3101,7 +3274,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Network</td><td><ul><li>Ethernet link speed</li><li>Power source, for example PoE</li></ul></td></tr>
   <tr><td>DNS servers</td><td><ul><li>Where Pi-hole sends its questions</li><li>State of dnscrypt-proxy when installed, with a tick box for each encrypted server it knows, its answer time from your line and the fastest one marked</li></ul></td></tr>
   <tr><td>Blocklists</td><td><ul><li>Number of blocked domains</li><li>Last gravity update and its button</li></ul></td></tr>
-  <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
+  <tr><td>Queries</td><td><ul><li>Queries and the share blocked for the period picked at the top</li><li>Most blocked domains and busiest devices for that period</li><li>Counted live and refreshed every 15 seconds, a number that changes rolls over and lights up</li></ul></td></tr>
   <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
   <tr><td>Backups</td><td><ul><li>Last configuration backup</li><li>Download and back up now</li></ul></td></tr>
   <tr><td>SSD and SD card details</td><td><ul><li>Who made the SSD, its NVMe version, the PCIe link it was built for and the link it is connected at, each with its top data rate, and its firmware version</li><li>Who made the SD card and when, whether it is SDHC or SDXC, its speed classes (Class 10, U3, V30, A2) with the write speed they promise, and the bus mode the Pi runs it at</li></ul></td></tr>
@@ -3183,7 +3356,7 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
 <ul>
   <li>Everything stays on the two Pis, in <code>/var/lib/dnspairwatch</code>. Nothing is sent to the author or any other service.</li>
   <li>Readings are kept for about 13 months, which takes less than 20 MB per Pi.</li>
-  <li>Today's statistics, the most blocked domains and the busiest devices are read from Pi-hole's own database without changing it, and only today's totals are kept.</li>
+  <li>The query counts, the most blocked domains and the busiest devices are read from Pi-hole's own database without changing it. The dashboard's web service may read that one file and nothing else in the Pi-hole folder.</li>
   <li>The only traffic the Pis create outside your network is a test lookup of a random name every 2 minutes and the tests of Quad9, Google and Cloudflare every 5 minutes. They contact GitHub only when you press Update dashboard, and the update buttons fetch packages, images and firmware from their usual sources.</li>
   <li>Your browser asks GitHub once per page load whether a newer DNS Pair Watch release exists. Nothing about you or your Pis is sent, only the ordinary request any visitor to GitHub makes.</li>
   <li>Configuration backups contain your Pi-hole settings and are readable only by the dashboard and the administrator.</li>
@@ -4238,7 +4411,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "20", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "21", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

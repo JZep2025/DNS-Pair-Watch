@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=20" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=20">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=20">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=20">
-<link rel="manifest" href="manifest.json?v=20">
+<link rel="icon" href="favicon.ico?v=21" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=21">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=21">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=21">
+<link rel="manifest" href="manifest.json?v=21">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -116,6 +116,12 @@
   .badge { font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 10px; background: var(--ok); color: var(--card); white-space: nowrap; }
   .btnrow { display: inline-flex; flex-wrap: wrap; gap: 6px; justify-content: flex-end; margin-top: 4px; }
   .bsel { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 3px 6px; font: inherit; font-size: 12px; max-width: 210px; }
+  .live { color: var(--s0); font-weight: 700; font-variant-numeric: tabular-nums; border-radius: 4px; padding: 0 2px; }
+  .live.blk { color: var(--bad); }
+  .live.flash { animation: flash 1.6s ease-out; }
+  @keyframes flash { 0% { background: color-mix(in srgb, var(--s0) 30%, transparent); } 100% { background: transparent; } }
+  .pulse { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--ok); margin-right: 5px; vertical-align: 1px; animation: pulse 2s infinite; }
+  @keyframes pulse { 0%, 100% { opacity: 1; } 50% { opacity: .25; } }
   .foot { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 4px; }
   .tip { position: fixed; pointer-events: none; background: var(--text); color: var(--card); padding: 6px 9px;
          border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; z-index: 5; }
@@ -262,8 +268,10 @@ let view = { hours: 24, from: null, to: null };   // from/to set when dates are 
 let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
+const qstats = [null, null];        // live query counts for the chosen period, one per Pi
+const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "20", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "21", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -372,7 +380,7 @@ async function loadUpstreams() {
   }
 }
 async function load() {
-  await Promise.all([...PIS.map((p, i) => loadPi(i)), loadUpstreams()]);
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams()]);
   render();
 }
 
@@ -524,11 +532,12 @@ function cards(now) {
       const block = busyPi(c.i, now) || busyPi(1 - c.i, now);
       return `${label}<br><button class="gbtn" data-pi="${c.i}" ${running || block || c.s.err ? "disabled" : ""}>${running ? "Updating…" : "Update gravity now"}</button>`;
     }],
-    { cat: "Today" },
-    ["Queries", c => { const t = c.inf.stats || {}; return t.total != null ? t.total.toLocaleString("en-GB") : t.error ? `<span class="muted">not readable</span>` : "–"; }],
-    ["Blocked", c => { const t = c.inf.stats || {}; return t.total ? `${t.blocked.toLocaleString("en-GB")} (${(100 * t.blocked / t.total).toFixed(1)}%)` : "–"; }],
-    ["Top blocked domains", c => { const t = (c.inf.stats || {}).top_blocked || []; return t.length ? t.map(([d, n]) => `${esc(d)} <span class="muted">${n.toLocaleString("en-GB")}</span>`).join("<br>") : "–"; }],
-    ["Busiest devices", c => { const t = (c.inf.stats || {}).top_clients || []; return t.length ? t.map(([name, ip, n]) => `${esc(name)}${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} <span class="muted">${n.toLocaleString("en-GB")}</span>`).join("<br>") : "–"; }],
+    { cat: () => `Queries, ${rangeLabel()}` },
+    ["Counted", c => `<span id="sq-${c.i}-meta"></span>`],
+    ["Queries", c => `<span id="sq-${c.i}-total"></span>`],
+    ["Blocked", c => `<span id="sq-${c.i}-blocked"></span>`],
+    ["Top blocked domains", c => `<span id="sq-${c.i}-dom"></span>`],
+    ["Busiest devices", c => `<span id="sq-${c.i}-dev"></span>`],
     { cat: "Storage health" },
     ["SD card writes", c => {
       const h = c.inf.sd_health;
@@ -625,13 +634,91 @@ function cards(now) {
     const dot = c.stale ? "var(--gap)" : c.last.ok ? "var(--ok)" : "var(--bad)";
     let first = true;
     const body = ROWS.map(r => {
-      if (r.cat) { const h = `<div class="cat${first ? " first" : ""}">${r.cat}</div>`; first = false; return h; }
+      if (r.cat) { const h = `<div class="cat${first ? " first" : ""}">${typeof r.cat === "function" ? r.cat() : r.cat}</div>`; first = false; return h; }
       return `<div class="row"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
     }).join("");
     return `<div class="card" style="grid-row: span ${span}">
       <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
         <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
   }).join("");
+  PIS.forEach((p, i) => paintStats(i));
+}
+
+// ---- live query counts: asked from each Pi every 15 seconds for the chosen period
+const RANGE_NAMES = { 6: "last 6 hours", 12: "last 12 hours", 24: "last 24 hours", 72: "last 3 days", 168: "last 7 days", 336: "last 14 days", 730: "last month", 2190: "last 3 months", 4380: "last 6 months", 8760: "last year" };
+function rangeLabel() {
+  if (view.from) return `${fmtDay(view.from)} to ${fmtDay(view.to - 86400)}`;
+  return RANGE_NAMES[view.hours] || `last ${view.hours} hours`;
+}
+const rangeKey = () => view.from ? `${view.from}-${view.to}` : `h${view.hours}`;
+async function loadStats(i) {
+  const p = PIS[i];
+  if (!p.base) { qstats[i] = null; return; }
+  const key = rangeKey(), [from, to] = range().map(Math.floor);
+  try {
+    const r = await fetch(`${p.base}/api/stats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store" });
+    if (!r.ok) throw new Error(r.status);
+    const d = await r.json();
+    if (key === rangeKey()) qstats[i] = { ...d, key };
+  } catch (e) {
+    if (key === rangeKey()) qstats[i] = { error: "unreachable", key };
+  }
+}
+const nf = n => Math.round(n).toLocaleString("en-GB");
+const liveNum = (k, v, cls) => `<b class="live${cls ? " " + cls : ""}" data-k="${esc(k)}" data-v="${v}">${nf(shown[k] != null ? shown[k] : v)}</b>`;
+function paintStats(i) {
+  const box = id => document.getElementById(`sq-${i}-${id}`);
+  if (!box("meta")) return;
+  let q = qstats[i];
+  const fresh = q && q.key === rangeKey() && !q.error;
+  let note = "";
+  if (!fresh) {
+    // the Pi runs an older version or cannot open the database yet: show what info.json counted since midnight
+    const old = (st[i].info || {}).stats;
+    if (q && q.key === rangeKey() && q.error === "not readable") note = `<span class="warn">this Pi cannot read the query database yet, run the installer once more</span><br>`;
+    else if (q && q.key === rangeKey() && q.error === "unreachable") note = `<span class="warn">no live counts from this Pi</span><br>`;
+    if (!old || old.total == null) {
+      box("meta").innerHTML = note || `<span class="muted">counting…</span>`;
+      ["total", "blocked", "dom", "dev"].forEach(id => box(id).innerHTML = "–");
+      return;
+    }
+    q = old;
+    note += `<span class="muted">showing today since midnight, as counted at ${fmtClock((st[i].info || {}).generated || 0)}</span>`;
+  }
+  const pre = `${i}|`;
+  box("meta").innerHTML = fresh
+    ? `<span class="pulse"></span>${fmtClock(q.counted)}, refreshes every 15 seconds` + (q.oldest && q.oldest > q.from + 3600 ? `<br><span class="muted">Pi-hole keeps queries since ${fmtTime(q.oldest)}, so the count starts there</span>` : "")
+    : note;
+  box("total").innerHTML = liveNum(pre + "total", q.total || 0);
+  box("blocked").innerHTML = q.total ? `${liveNum(pre + "blocked", q.blocked || 0, "blk")} <span class="muted">(${(100 * (q.blocked || 0) / q.total).toFixed(1)}%)</span>` : "–";
+  const dom = q.top_blocked || [], dev = q.top_clients || [];
+  box("dom").innerHTML = dom.length ? dom.map(([d, n]) => `${esc(d)} ${liveNum(pre + "d|" + d, n, "blk")}`).join("<br>") : "–";
+  box("dev").innerHTML = dev.length ? dev.map(([name, ip, n]) => `${esc(name)}${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} ${liveNum(pre + "c|" + ip, n)}`).join("<br>") : "–";
+  rollNumbers(i);
+}
+// a count that changed rolls from the old number to the new one and lights up for a moment
+function rollNumbers(i) {
+  document.querySelectorAll(`#cards [id^="sq-${i}-"] .live`).forEach(el => {
+    const k = el.dataset.k, to = +el.dataset.v, from = shown[k];
+    shown[k] = to;
+    if (from == null || from === to) { el.textContent = nf(to); return; }
+    el.classList.remove("flash"); void el.offsetWidth; el.classList.add("flash");
+    const t0 = performance.now(), dur = 900;
+    const step = t => {
+      if (!el.isConnected) return;
+      const f = Math.min(1, (t - t0) / dur), e = 1 - Math.pow(1 - f, 3);
+      el.textContent = nf(from + (to - from) * e);
+      if (f < 1) requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  });
+}
+let statsBusy = false;
+async function statsTick() {
+  if (statsBusy || document.hidden) return;
+  statsBusy = true;
+  try { await Promise.all(PIS.map((p, i) => loadStats(i))); PIS.forEach((p, i) => paintStats(i)); }
+  finally { statsBusy = false; }
 }
 
 function niceStep(raw) { const p = Math.pow(10, Math.floor(Math.log10(raw || 1))); for (const m of [1, 2, 5, 10]) if (m * p >= raw) return m * p; return 10 * p; }
@@ -1134,6 +1221,8 @@ setInterval(tick, 1000);
   checkRelease().then(() => render());
   await load();
   setInterval(load, 60000);
+  setInterval(statsTick, 15000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) statsTick(); });
 })();
 </script>
 </body>

@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "20", "2026-12-13"
+VERSION, DATE = "21", "2026-12-13"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 
@@ -94,6 +94,7 @@ if [ -n "$DPW_PIN" ] && [ ${{#DPW_PIN}} -lt 6 ]; then echo "The PIN must have at
 command -v apt-get >/dev/null 2>&1 || {{ echo "DNS Pair Watch needs a Debian based system (Raspberry Pi OS, Debian or Ubuntu)"; exit 1; }}
 command -v python3 >/dev/null 2>&1 || {{ echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }}
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
+command -v setfacl >/dev/null 2>&1 || apt-get install -y acl >/dev/null 2>&1 || echo "Note: could not install acl, the live query counts may stay empty"
 # where Pi-hole runs: installed directly, or in a Docker container
 PHC=${{DPW_PIHOLE_CONTAINER:-}}
 if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then

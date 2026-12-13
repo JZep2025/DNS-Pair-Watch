@@ -331,6 +331,23 @@ if nvme:
     else:
         info["ssd_health"] = {"missing_tool": True}
 
+# ---- the web service runs as nobody and counts queries for any period straight from the query
+# database. Say where that database is, and give nobody read access to that one file only.
+FTLDB = os.path.join(PIHOLE_DIR, "pihole-FTL.db")
+try:
+    with open(os.path.join(BASE, "ftl_db"), "w") as f:
+        f.write(FTLDB + "\n")
+    os.chmod(os.path.join(BASE, "ftl_db"), 0o644)
+except OSError:
+    pass
+if os.path.exists(FTLDB) and shutil.which("setfacl"):
+    dmode = os.stat(PIHOLE_DIR).st_mode
+    if not dmode & 0o001:
+        sh(f"setfacl -m u:nobody:x {shlex.quote(PIHOLE_DIR)}")
+    for f in (FTLDB, FTLDB + "-wal", FTLDB + "-shm"):
+        if os.path.exists(f) and not os.stat(f).st_mode & 0o004 and "user:nobody:r" not in sh(f"getfacl -p {shlex.quote(f)}"):
+            sh(f"setfacl -m u:nobody:r {shlex.quote(f)}")
+
 # ---- what Pi-hole did today, read from its own query database
 BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
 lt = time.localtime(NOW)
