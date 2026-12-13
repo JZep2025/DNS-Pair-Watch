@@ -18,7 +18,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - name: Free port 53
@@ -37,7 +37,7 @@ jobs:
           sudo PIHOLE_SKIP_OS_CHECK=true bash /tmp/pihole-install.sh --unattended
           pihole -v
           sudo pihole allow --help | head -20
-          echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
+          printf "nameserver 127.0.0.1\nnameserver 1.1.1.1\n" | sudo tee /etc/resolv.conf   # the runner keeps reaching GitHub while the test stops Pi-hole
       - name: Build the installer
         run: python3 build.py
       - name: Install DNS Pair Watch and check every part

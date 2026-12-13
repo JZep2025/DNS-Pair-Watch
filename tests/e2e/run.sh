@@ -12,7 +12,7 @@ check() {  # runs a check quietly, and shows what it said only when it fails
   local what=$1; shift
   if "$@" > /tmp/check.out 2>&1; then ok "$what"; else bad "$what"; sed 's/^/        /' /tmp/check.out | tail -15; fi
 }
-step() { echo; echo "== $1"; }
+step() { echo; echo "== $1 ($(date +%T))"; }
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {'d': d}))" "$1"; }
 ME=$(hostname -I | awk '{print $1}')
 PW='E2e-Admin-Pass-2026'
@@ -28,7 +28,7 @@ check "the test name is blocked" sh -c "dig +time=3 @127.0.0.1 $DOM | grep -qE '
 
 step "Install DNS Pair Watch"
 if DPW_PASSWORD="$PW" DPW_PI1_NAME=e2e DPW_PI1_ROLE=Master DPW_PI1_IP="$ME" DPW_PI2_NAME=loop DPW_PI2_ROLE=Backup DPW_PI2_IP=127.0.0.2 \
-   bash install.sh > /tmp/install1.log 2>&1; then ok "install.sh finishes"; else bad "install.sh finishes"; cat /tmp/install1.log; fi
+   timeout 900 bash install.sh > /tmp/install1.log 2>&1; then ok "install.sh finishes"; else bad "install.sh finishes"; cat /tmp/install1.log; fi
 tail -5 /tmp/install1.log
 sleep 5
 check "the web service runs" systemctl is-active --quiet dnspairwatch-web
@@ -40,7 +40,7 @@ check "the details were collected" sh -c "python3 -c 'import json; d=json.load(o
 check "a first configuration backup exists" sh -c "ls /var/lib/dnspairwatch/backups/ | grep -q ."
 
 step "Self check"
-dnspairwatch-doctor > /tmp/doctor.txt; code=$?
+timeout 300 dnspairwatch-doctor > /tmp/doctor.txt; code=$?
 cat /tmp/doctor.txt
 if [ $code -eq 0 ]; then ok "the self check finds nothing broken"; else bad "the self check finds nothing broken"; fi
 
@@ -86,7 +86,7 @@ check "Prometheus metrics" sh -c "curl -fsS $URL/metrics | grep -q '^dpw_dns_up'
 
 step "Install again: everything stays"
 users_before=$(md5sum < /var/lib/dnspairwatch/auth/users.json)
-DPW_PI1_IP="$ME" bash install.sh > /tmp/install2.log 2>&1 && ok "the second install finishes" || { bad "the second install finishes"; tail -20 /tmp/install2.log; }
+DPW_PI1_IP="$ME" timeout 900 bash install.sh > /tmp/install2.log 2>&1 && ok "the second install finishes" || { bad "the second install finishes"; tail -20 /tmp/install2.log; }
 check "users kept" sh -c "[ \"\$(md5sum < /var/lib/dnspairwatch/auth/users.json)\" = '$users_before' ]"
 check "the audit chain is still intact" sh -c "python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify 2>/dev/null | grep -q '\"ok\": true' || python3 -c 'import sys; sys.path.insert(0,\"/usr/local/lib/dnspairwatch\"); import dpw_sec; assert dpw_sec.audit_verify()[\"ok\"]'"
 
@@ -100,9 +100,9 @@ c["sites"] = [{"name": "Home", "shared_ip": sys.argv[1]}]
 c["shared_ip"] = sys.argv[1]
 json.dump(c, open(p, "w"))
 PY
-apt-get install -y keepalived >/dev/null 2>&1
+DEBIAN_FRONTEND=noninteractive timeout 600 apt-get install -y keepalived >/dev/null 2>&1 || echo "  note: keepalived did not install"
 check "the failover plan" sh -c "python3 /usr/local/lib/dnspairwatch/dpw_failover.py check | tee /dev/stderr | grep -q 'would be the main Pi for $VIP'"
-python3 /usr/local/lib/dnspairwatch/dpw_failover.py setup; code=$?
+timeout 300 python3 /usr/local/lib/dnspairwatch/dpw_failover.py setup; code=$?
 [ $code -eq 0 ] && ok "keepalived is set up" || bad "keepalived is set up"
 sleep 12
 check "keepalived runs" systemctl is-active --quiet keepalived
@@ -117,7 +117,7 @@ systemctl start pihole-FTL; sleep 75
 check "Pi-hole back, the main Pi takes the address back after its delay" sh -c "ip -o addr show | grep -qF ' $VIP/'"
 
 step "Uninstall"
-bash install.sh --uninstall > /tmp/uninstall.log 2>&1 && ok "uninstall finishes" || bad "uninstall finishes"
+timeout 300 bash install.sh --uninstall > /tmp/uninstall.log 2>&1 && ok "uninstall finishes" || bad "uninstall finishes"
 check "the web service is gone" sh -c "! systemctl is-active --quiet dnspairwatch-web"
 check "the keepalived setup it wrote is gone" test ! -f /etc/keepalived/keepalived.conf
 check "the history stays" test -s /var/lib/dnspairwatch/www/data.csv
