@@ -27,7 +27,7 @@ def block(path, content, tag):
 
 
 BINS = {"collect": "collect.sh", "web": "server.py", "info": "info.py", "gravity": "gravity.sh",
-        "refresh": "refresh.sh", "action": "action.sh", "backup": "backup.sh"}
+        "refresh": "refresh.sh", "action": "action.sh", "backup": "backup.sh", "doctor": "doctor.py"}
 UNITS = ["dnspairwatch-web.service", "dnspairwatch-gravity.path", "dnspairwatch-gravity.service",
          "dnspairwatch-refresh.path", "dnspairwatch-refresh.service", "dnspairwatch-action.path",
          "dnspairwatch-action.service"]
@@ -82,6 +82,8 @@ remove_old_dashboard() {{
 }}
 
 if [ "$1" = "--uninstall" ]; then
+  # a keepalived setup this installer wrote goes; one it did not write stays untouched
+  [ -f /usr/local/lib/dnspairwatch/dpw_failover.py ] && python3 /usr/local/lib/dnspairwatch/dpw_failover.py remove
   for u in $PATHS dnspairwatch-web.service; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
@@ -167,10 +169,16 @@ files += block("/usr/local/lib/dnspairwatch/dpw_qr.py", src("bin/dpw_qr.py"), "D
 files += block("/usr/local/lib/dnspairwatch/dpw_pdf.py", src("bin/dpw_pdf.py"), "DPW_PDF")
 files += block("/usr/local/lib/dnspairwatch/dpw_report.py", src("bin/dpw_report.py"), "DPW_REPORT")
 files += block("/usr/local/lib/dnspairwatch/dpw_maint.py", src("bin/dpw_maint.py"), "DPW_MAINT")
+files += block("/usr/local/lib/dnspairwatch/dpw_cfg.py", src("bin/dpw_cfg.py"), "DPW_CFG")
+files += block("/usr/local/lib/dnspairwatch/dpw_failover.py", src("bin/dpw_failover.py"), "DPW_FAILOVER_PY_EOF")
+files += block("/usr/local/lib/dnspairwatch/keepalived-check.sh", src("bin/keepalived-check.sh"), "DPW_KACHECK")
+files += block("/usr/local/lib/dnspairwatch/keepalived-notify.sh", src("bin/keepalived-notify.sh"), "DPW_KANOTIFY")
+files += "chown root:root /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh\n"
+files += "chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh\n"
 # the release key: the Update dashboard button installs only what this key signed
 pub = open(os.path.join(HERE, "keys", "release-signing.pub")).read().split()
 files += f"echo 'dpw-release namespaces=\"dpw-release\" {pub[0]} {pub[1]}' > /usr/local/lib/dnspairwatch/allowed_signers\n"
-files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/allowed_signers\n"
+files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/dpw_cfg.py /usr/local/lib/dnspairwatch/dpw_failover.py /usr/local/lib/dnspairwatch/allowed_signers\n"
 for name, f in BINS.items():
     files += block(f"/usr/local/bin/dnspairwatch-{name}", src("bin/" + f), "DPW_" + name.upper())
 files += "chmod 755 " + " ".join(f"/usr/local/bin/dnspairwatch-{b}" for b in BINS) + "\n\n"
@@ -190,7 +198,7 @@ CFG="$D/conf/config.json"
 ME=$(hostname -I 2>/dev/null | awk '{print $1}')
 TTY=
 if [ ! -s "$CFG" ] && [ -z "$DPW_PI1_IP$DPW_PI2_IP" ] && ( : </dev/tty ) 2>/dev/null; then exec 3</dev/tty; TTY=1; fi
-valid_ip() { [ -z "$1" ] || python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$1" 2>/dev/null; }
+valid_ip() { [ -z "$1" ] || python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1].strip("[]"))' "$1" 2>/dev/null; }
 ask() {
   # ask "question" default [ip]: prints the answer, or the default when Enter is pressed
   local a
@@ -200,7 +208,7 @@ ask() {
     a=${a:-$2}
     if [ "$3" = ip ] && [ "$a" = - ]; then a=; fi
     if [ "$3" != ip ] || valid_ip "$a"; then echo "$a"; return; fi
-    echo "  That is not an IPv4 address like 192.168.1.10" > /dev/tty
+    echo "  That is not an IP address like 192.168.1.10 or fd00::10" > /dev/tty
   done
 }
 if [ -n "$TTY" ]; then
@@ -232,6 +240,8 @@ try:
 except (OSError, ValueError):
     c = json.loads(json.dumps(web.DEFAULTS))
 e = os.environ.get
+while len(c.get("pis", [])) < 2:
+    c.setdefault("pis", []).append({"name": f"Pi {len(c['pis']) + 1}", "role": "", "ip": ""})
 for i in (0, 1):
     for k in ("name", "role", "ip"):
         v = e(f"DPW_PI{i + 1}_{k.upper()}")
@@ -239,6 +249,8 @@ for i in (0, 1):
             c["pis"][i][k] = v
 if e("DPW_SHARED_IP"):
     c["shared_ip"] = "" if e("DPW_SHARED_IP") == "-" else e("DPW_SHARED_IP")
+    if c.get("sites"):
+        c["sites"][0]["shared_ip"] = c["shared_ip"]
 if e("DPW_PORT"):
     c["port"] = int(e("DPW_PORT"))
 if e("DPW_HTTPS") in ("0", "1"):
@@ -249,8 +261,9 @@ except (ValueError, TypeError) as err:
     sys.exit(f"The settings are not valid: {err}")
 web.CONFIG = path
 web.save_config(c)
+vips = [f"{x['name']} {x['shared_ip']}" for x in c["sites"] if x["shared_ip"]]
 print("Settings: " + ", ".join(f"{p['name']} {p['ip'] or '(no address yet)'}" for p in c["pis"]) +
-      (f", shared address {c['shared_ip']}" if c["shared_ip"] else ", no shared address") +
+      (f", shared address {', '.join(vips)}" if vips else ", no shared address") +
       f", port {c['port']}, " + ("HTTPS" if c["https"] else "HTTP"))
 DPW_PY
 chown nobody:nogroup "$CFG"
@@ -324,6 +337,11 @@ echo "DNS Pair Watch version $VERSION is installed."
 echo "Latest reading: $(tail -1 "$D/www/data.csv" 2>/dev/null)"
 echo "Open the dashboard at $url"
 echo "Run this installer on the other Pi as well, with the same answers and the same admin password."
+if [ "$DPW_FAILOVER" = 1 ]; then
+  echo
+  echo "Setting up failover with keepalived..."
+  python3 /usr/local/lib/dnspairwatch/dpw_failover.py setup || echo "The dashboard is installed, failover was left as it was."
+fi
 '''
 
 out = head + files + config + tail

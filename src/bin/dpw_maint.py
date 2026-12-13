@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
-# Maintenance window with rolling updates. Every 5 minutes cron calls this as root on both Pis. In the window,
-# the Pi that does not serve the network goes first: backup, then the chosen updates, then a restart when one
-# is needed. The Pi that serves the network starts later, and only when the first came back healthy.
+# Maintenance window with rolling updates. Every 5 minutes cron calls this as root on every Pi. Within a site the
+# Pis go one after the other: those that do not serve the network first, the one holding the site's shared
+# address last. Each run is a backup, then the chosen updates, then a restart when one is needed. A Pi starts
+# only when every Pi before it at the site finished in good health and answers DNS, otherwise it skips.
 import datetime
 import json
 import os
@@ -15,6 +16,9 @@ import sys
 import time
 import random
 import urllib.request
+
+sys.path.insert(0, os.environ.get("DPW_LIB") or os.path.dirname(os.path.abspath(__file__)))
+import dpw_cfg as cfgm  # noqa: E402
 
 BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
 CONF = os.path.join(BASE, "conf", "maintenance.json")
@@ -86,25 +90,29 @@ def window_start(c, now):
 
 
 def cfg():
-    return _load(os.path.join(BASE, "conf", "config.json"), {"pis": [{}, {}], "shared_ip": "", "port": 8099, "https": False})
+    return cfgm.load()
 
 
 def holds_vip(vip):
     if not vip:
         return None
-    out = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True).stdout
-    return re.search(r"inet " + re.escape(vip) + r"/", out) is not None
+    return vip in cfgm.local_addrs()
 
 
-def me_and_peer(c):
-    mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split())
-    me = next((i for i, p in enumerate(c["pis"]) if p.get("ip") in mine), 0)
-    return me, c["pis"][1 - me]
+def order(c, me, serving_of):
+    """The order of the Pis of this Pi's site in the window. serving_of(j) says whether Pi j holds the shared
+    address (None when unknown). Pis that do not serve go first, latest in the list first, so the first Pi in
+    the list, usually the main one, comes last, as does the one serving the network."""
+    site = [me] + cfgm.mates(c, me)
+    site.sort()
+    serving = [j for j in site if serving_of(j)]
+    rest = [j for j in reversed(site) if j not in serving]
+    return rest + serving
 
 
 def dns_alive(ip):
     q = struct.pack(">HHHHHH", random.randint(0, 65535), 0x0100, 1, 0, 0, 0) + b"\x02pi\x04hole\x00" + struct.pack(">HH", 1, 1)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(3)
         for _ in range(3):
             try:
@@ -116,9 +124,9 @@ def dns_alive(ip):
     return False
 
 
-def peer_state(c, peer):
+def peer_state(c, j):
     import ssl
-    url = f"{'https' if c['https'] else 'http'}://{peer['ip']}:{peer.get('port') or c['port']}/maint.json"
+    url = cfgm.url(c, j, "/maint.json")
     ctx = None
     if c["https"]:
         ctx = ssl.create_default_context()
@@ -200,25 +208,36 @@ def tick(now=None):
     if start is None or state.get("window") == start:
         return
     g = cfg()
-    me, peer = me_and_peer(g)
-    serving = holds_vip(g.get("shared_ip"))
-    first = (not serving) if serving is not None else me == 1
-    if first:
-        return run(c, start, peer.get("ip", ""), state)
-    # the Pi that serves the network waits, then goes only when the first one is healthy again
-    if now < start + c["offset_min"] * 60:
+    me = cfgm.whoami(g)
+    mates = cfgm.mates(g, me)
+    peer_ips = ",".join(g["pis"][j]["ip"] for j in mates)
+    vip = cfgm.shared_of(g, me)
+    states = {j: peer_state(g, j) for j in mates}
+    mine = holds_vip(vip)
+    # each Pi writes whether it serves the network into its maint.json, so the others know the order
+    if state.get("serving") != mine:
+        state["serving"] = mine
+        _save(STATE, state)
+    seq = order(g, me, lambda j: mine if j == me else (states.get(j) or {}).get("serving"))
+    pos = seq.index(me)
+    if pos == 0:
+        return run(c, start, peer_ips, state)
+    # a later Pi waits its turn, then goes only when every Pi before it is healthy again
+    if now < start + pos * c["offset_min"] * 60:
         return
-    ps = peer_state(g, peer) if peer.get("ip") else None
-    ok = ps and ps.get("window") == start and ps.get("state") == "done" and dns_alive(peer["ip"])
-    if not ok:
-        if now < start + c["offset_min"] * 60 + 3600 and (ps or {}).get("state") in ("running", "restarting", None):
+    for j in seq[:pos]:
+        ps = states.get(j)
+        if ps and ps.get("window") == start and ps.get("state") == "done" and dns_alive(g["pis"][j]["ip"]):
+            continue
+        if now < start + pos * c["offset_min"] * 60 + 3600 and (ps or {}).get("state") in ("running", "restarting", None):
             return
-        why = "the other Pi did not finish its maintenance in good health" if ps else "the other Pi could not be asked"
+        name = g["pis"][j]["name"]
+        why = f"{name} did not finish its maintenance in good health" if ps else f"{name} could not be asked"
         state.update(window=start, state="skipped", finished=int(now), note=why, steps=[])
         _save(STATE, state)
         audit("maint.end", "skipped", why)
         return
-    run(c, start, peer["ip"], state)
+    run(c, start, peer_ips, state)
 
 
 if __name__ == "__main__":

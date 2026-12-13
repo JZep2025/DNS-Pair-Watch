@@ -19,10 +19,21 @@ def month_range(month):
     return start, end
 
 
-def build(month, pis, rows, drills, audits, chains, shared_ip, who):
-    """pis: names. rows: per Pi a list of (ts, dns_ok, vip). drills, audits: per Pi lists. chains: per Pi verify result."""
+def _site_state(s, members):
+    """For one slot and one site: True when a Pi of the site answered, False when every Pi that reported could
+    not answer, None when none of them reported."""
+    vals = [s[i] for i in members if s[i] is not None]
+    return None if not vals else any(vals)
+
+
+def build(month, pis, rows, drills, audits, chains, shared_ip, who, sites=None):
+    """pis: names. rows: per Pi a list of (ts, dns_ok, vip). drills, audits: per Pi lists. chains: per Pi verify result.
+    sites: per Pi the name of its site. A slot counts as up when every site that reported had a Pi answering."""
     start, end = month_range(month)
     upto = min(end, int(time.time()))
+    sites = sites or ["Home"] * len(pis)
+    names = list(dict.fromkeys(sites))
+    members = {n: [i for i, x in enumerate(sites) if x == n] for n in names}
     slots = {}
     for i, rs in enumerate(rows):
         for ts, ok, vip in rs:
@@ -30,9 +41,16 @@ def build(month, pis, rows, drills, audits, chains, shared_ip, who):
                 s = slots.setdefault(int((ts - start) // SLOT), [None] * len(pis))
                 s[i] = bool(ok) or bool(s[i])
     total = max(0, (upto - start) // SLOT)
-    up = sum(1 for s in slots.values() if any(s))
-    down_slots = sorted(k for k, s in slots.items() if not any(s) and any(x is not None for x in s))
+    state = {k: [_site_state(s, members[n]) for n in names] for k, s in slots.items()}
+    up = sum(1 for v in state.values() if any(x is not None for x in v) and all(x is not False for x in v))
+    down_slots = sorted(k for k, v in state.items() if any(x is False for x in v))
     measured = up + len(down_slots)
+    per_site = []
+    for n_, n in enumerate(names):
+        u = sum(1 for v in state.values() if v[n_] is True)
+        d = sum(1 for v in state.values() if v[n_] is False)
+        per_site.append({"name": n, "pis": [pis[i] for i in members[n]], "up": u, "down": d,
+                         "pct": round(100 * u / (u + d), 4) if u + d else None})
     outages, cur = [], None
     for k in down_slots:
         if cur and k == cur[1] + 1:
@@ -71,7 +89,7 @@ def build(month, pis, rows, drills, audits, chains, shared_ip, who):
         "slots": total, "measured": measured, "up": up, "availability": round(100 * up / measured, 4) if measured else None,
         "coverage": min(100.0, round(100 * measured / total, 2)) if total else None, "downtime_min": mins, "outages": out,
         "longest_min": max((o["minutes"] for o in out), default=0),
-        "mttr_min": round(mins / len(out), 1) if out else 0, "per_pi": per_pi, "failovers": moves, "drills": dr,
+        "mttr_min": round(mins / len(out), 1) if out else 0, "per_pi": per_pi, "per_site": per_site, "failovers": moves, "drills": dr,
         "drill_avg_s": round(sum(hand) / len(hand) / 1000, 1) if hand else None, "tasks": tasks, "chains": chains,
         "generated": int(time.time()), "by": who,
     }
@@ -89,7 +107,10 @@ def pdf(rep):
     title = f"DNS availability report, {calendar.month_name[m]} {y}"
     d = Pdf("DNS Pair Watch for Pi-hole", title)
     d.h1(title)
-    d.p(f"The DNS service of {' and '.join(rep['pis'])}" + (f", reached on the shared address {rep['shared_ip']}" if rep["shared_ip"] else "")
+    who = ", ".join(rep["pis"][:-1]) + " and " + rep["pis"][-1] if len(rep["pis"]) > 1 else rep["pis"][0]
+    multi = len(rep.get("per_site") or []) > 1
+    d.p(f"The DNS service of {who}" + (f" at {len(rep['per_site'])} sites" if multi else "")
+        + (f", reached on the shared address{'es' if ', ' in rep['shared_ip'] else ''} {rep['shared_ip']}" if rep["shared_ip"] else "")
         + f". Period {_t(rep['from'])} to {_t(rep['to'])}" + ("" if rep["complete"] else ", the month is not over yet") + ".", 10, 0.25)
     d.h2("Summary")
     av = rep["availability"]
@@ -104,7 +125,12 @@ def pdf(rep):
     d.h2("How it is measured")
     d.p("Each Pi asks itself a fresh DNS question every 2 minutes and records whether it was answered. The service counts as up in a "
         "2 minute slot when at least one Pi answered, because the network can always use the other one. A slot counts as down when every "
-        "Pi that reported in that slot could not answer. Slots without any reading are left out of the availability and shown as coverage.", 9, 0.25)
+        "Pi that reported in that slot could not answer. Slots without any reading are left out of the availability and shown as coverage."
+        + (" With more than one site, a slot counts as up only when every site that reported had a Pi answering." if multi else ""), 9, 0.25)
+    if multi:
+        d.h2("Per site")
+        d.table(["Site", "Pis", "Availability"], [[x["name"], ", ".join(x["pis"]), f"{x['pct']:.3f}%" if x["pct"] is not None else "no data"]
+                                                 for x in rep["per_site"]], [2, 5, 2])
     d.h2("Per Pi")
     d.table(["Pi", "Readings", "Answered", "Availability"],
             [[p["name"], p["samples"], p["ok"], f"{p['pct']:.3f}%" if p["pct"] is not None else "no data"] for p in rep["per_pi"]], [3, 2, 2, 2])

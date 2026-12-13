@@ -713,6 +713,22 @@ if neb:
             pass
 info["nebula"] = neb
 
+# ---- keepalived: running or not, and the state it reported last (main, backup or fault)
+if shutil.which("keepalived") or os.path.exists("/etc/keepalived/keepalived.conf"):
+    ka = {"active": sh("systemctl is-active keepalived") == "active", "ours": False, "state": None, "since": None}
+    try:
+        ka["ours"] = "# Written by DNS Pair Watch." in open("/etc/keepalived/keepalived.conf").read(4000)
+    except OSError:
+        pass
+    try:
+        k = json.load(open(os.path.join(WWW, "keepalived.json")))
+        ka["state"], ka["since"] = k.get("state"), k.get("since")
+    except (OSError, ValueError):
+        pass
+    info["keepalived"] = ka
+else:
+    info["keepalived"] = None
+
 # ---- backup destinations: the public half of the key rsync uses, and the cloud remotes rclone knows
 try:
     targets = json.load(open(os.path.join(BASE, "conf", "backup_targets.json"))).get("targets", [])

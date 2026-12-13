@@ -8,19 +8,21 @@ import sys
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from strings import S, UNITS  # noqa: E402
+from es import ES  # noqa: E402
 
-data = {lang: {} for lang in ("de", "fr", "it")}
+data = {lang: {} for lang in ("de", "fr", "it", "es")}
 for row in S:
     en, de, fr, it = row
     for lang, t in zip(("de", "fr", "it"), (de, fr, it)):
         data[lang][en] = t
+    data["es"][en] = ES[en]
 
 ENGINE = r"""
 // The page is written in English. This engine shows it in German, French or Italian: every text the page puts on
 // screen is matched against the list above, exactly or as a template where {0}, {1} stand for names, times and
 // numbers. Anything not in the list stays in English. Dates and numbers follow the chosen language.
 (function () {
-  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT" };
+  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT", es: "es-ES" };
   let lang = "en", exact = new Map(), temps = [];
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   function compile() {
@@ -136,4 +138,4 @@ out = ("// DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licen
        "const I18N_DATA = " + json.dumps(data, ensure_ascii=False, indent=0, sort_keys=True) + ";\n" + ENGINE)
 with open(os.path.join(HERE, "..", "src", "www", "i18n.js"), "w", encoding="utf-8") as f:
     f.write(out)
-print(f"i18n.js: {len(S)} texts in German, French and Italian")
+print(f"i18n.js: {len(data['de'])} texts in German, French, Italian and Spanish")

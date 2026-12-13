@@ -184,5 +184,36 @@ class Server(unittest.TestCase):
         self.assertEqual(self.call("/metrics")[0], 200)
 
 
+    def test_7_sites_decide_who_covers(self):
+        tok = self.signin("admin", "oldpin1")
+        spool = os.path.join(self.dir, "spool")
+        for n in os.listdir(spool):
+            os.remove(os.path.join(spool, n))
+        cfg = self.call("/api/config")[1]
+        keep = {k: cfg[k] for k in ("port", "https", "hot", "alert")}
+        alone = dict(keep, pis=[{"name": "one", "ip": "127.0.0.1", "site": "Lab"}, {"name": "two", "ip": "127.0.0.2", "site": "Home"},
+                                {"name": "three", "ip": "fd00::3", "site": "Home"}],
+                     sites=[{"name": "Lab", "shared_ip": ""}, {"name": "Home", "shared_ip": "fd00::53"}])
+        self.assertEqual(self.call("/api/config", alone, tok)[0], 200)
+        got = self.call("/api/config")[1]
+        self.assertEqual([x["name"] for x in got["sites"]], ["Lab", "Home"])
+        self.assertEqual(got["pis"][2]["ip"], "fd00::3")
+        # alone at its site: a task that interrupts DNS is refused, whatever address the page sends
+        code, b, _ = self.call("/api/action", {"action": "reboot", "peer": "127.0.0.2"}, tok)
+        self.assertEqual(code, 400, b)
+        self.assertIn("No other Pi at this site", b["error"])
+        with_mates = dict(alone, pis=[dict(p, site="Home") for p in alone["pis"]], sites=[{"name": "Home", "shared_ip": "fd00::53"}])
+        self.assertEqual(self.call("/api/config", with_mates, tok)[0], 200)
+        code, b, _ = self.call("/api/action", {"action": "reboot", "peer": "6.6.6.6"}, tok)
+        self.assertEqual(code, 202, b)
+        req = json.load(open(os.path.join(spool, "action.request")))
+        self.assertEqual(req["peer"], "127.0.0.2,fd00::3", "the covering Pis come from the settings, not the page")
+        self.assertEqual(req["shared_ip"], "fd00::53")
+        os.remove(os.path.join(spool, "action.request"))
+        # the page may connect to every Pi, IPv6 ones in brackets
+        self.assertIn("http://[fd00::3]:", self.call("/index.html")[2]["Content-Security-Policy"])
+        self.assertEqual(self.call("/api/config", dict(with_mates, pis=with_mates["pis"][:1] * 2), tok)[0], 400, "the same Pi twice")
+
+
 if __name__ == "__main__":
     unittest.main()

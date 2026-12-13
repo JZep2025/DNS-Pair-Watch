@@ -353,8 +353,9 @@ def forward(e):
                 data = msg.encode()
                 s.sendall(str(len(data)).encode() + b" " + data)
         else:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.sendto(msg.encode()[:8000], (sl["host"], int(sl.get("port", 514))))
+            fam, _, _, _, addr = socket.getaddrinfo(sl["host"], int(sl.get("port", 514)), type=socket.SOCK_DGRAM)[0]
+            with socket.socket(fam, socket.SOCK_DGRAM) as s:
+                s.sendto(msg.encode()[:8000], addr)
     except (OSError, ValueError):
         pass
 
@@ -427,11 +428,15 @@ def _nets(addrs):
             ip = ipaddress.ip_address(a)
         except ValueError:
             continue
-        if ip.version == 4 and ip.is_private:
+        if ip.is_loopback:
+            nets.add("IP:127.0.0.0/255.0.0.0" if ip.version == 4 else "IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+        elif ip.version == 4 and ip.is_private:
             n = ipaddress.ip_network(f"{a}/24", strict=False)
             nets.add(f"IP:{n.network_address}/{n.netmask}")
-        elif ip.is_loopback:
-            nets.add("IP:127.0.0.0/255.0.0.0")
+        elif ip.version == 6 and not ip.is_link_local and not ip.is_multicast:
+            # the /64 of the home network: a unique local fd00::/8 prefix, or the one the provider hands out
+            n = ipaddress.ip_network(f"{a}/64", strict=False)
+            nets.add(f"IP:{n.network_address}/{n.netmask}")
     return sorted(nets)
 
 
@@ -443,7 +448,7 @@ def ensure_ca(addrs):
     if os.path.isfile(ca) and os.path.isfile(key):
         return False
     host = socket.gethostname()
-    perm = _nets(list(addrs) + ["127.0.0.1"])
+    perm = _nets(list(addrs) + ["127.0.0.1", "::1"])
     if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
         perm += [f"DNS:{host}", f"DNS:{host}.local", f"DNS:{host}.lan"]
     cons = "critical," + ",".join("permitted;" + p for p in perm)
@@ -459,17 +464,38 @@ def ensure_ca(addrs):
     return True
 
 
+def ca_permitted():
+    """The address ranges this Pi's CA may vouch for, read from the CA itself. None when it has no limits."""
+    ca, _ = ca_paths()
+    try:
+        out = subprocess.run(["openssl", "x509", "-in", ca, "-noout", "-ext", "nameConstraints"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    nets = []
+    for a, m in re.findall(r"IP:([0-9A-Fa-f.:]+)/([0-9A-Fa-f.:]+)", out):
+        try:
+            nets.append(ipaddress.ip_network(f"{a}/{m}", strict=False))
+        except ValueError:
+            continue
+    return nets if "Permitted" in out else None
+
+
 def issue_cert(addrs, cert, key, days=397):
-    """A server certificate signed by this Pi's CA. 397 days is the longest browsers accept."""
+    """A server certificate signed by this Pi's CA. 397 days is the longest browsers accept. An address the CA
+    may not vouch for is left out, because one such name would make browsers reject the whole certificate."""
     ca, cakey = ca_paths()
     host = socket.gethostname()
+    allowed = ca_permitted()
     san = []
     for a in sorted(set(addrs) | {"127.0.0.1"}):
         try:
-            ipaddress.ip_address(a)
-            san.append("IP:" + a)
+            ip = ipaddress.ip_address(a)
         except ValueError:
-            pass
+            continue
+        if allowed is not None and not any(ip.version == n.version and ip in n for n in allowed):
+            continue
+        san.append("IP:" + str(ip))
     if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
         san += [f"DNS:{host}", f"DNS:{host}.local", f"DNS:{host}.lan"]
     csr = key + ".csr"

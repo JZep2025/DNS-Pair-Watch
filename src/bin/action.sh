@@ -3,7 +3,8 @@
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a maintenance task the dashboard asked for (started by dnspairwatch-action.path as root):
 # pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, nebula-sync, reboot or backup.
-# Every task that can interrupt DNS only starts when the other Pi answers DNS, so the network is never left without one.
+# Every task that can interrupt DNS only starts when another Pi of the same site answers DNS, so the network is never
+# left without one. The server fills in those Pis from the settings, as a comma separated list.
 . /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
 S=$D/www/action.json
@@ -13,7 +14,8 @@ req=$(cat "$R" 2>/dev/null)
 rm -f "$R"
 field() { echo "$req" | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
 action=$(field action)
-peer=$(field peer | tr -dc '0-9.')
+peer=$(field peer | tr -dc '0-9a-fA-F.:,')
+shared=$(field shared_ip | tr -dc '0-9a-fA-F.:')
 user=$(field user | tr -dc 'a-z0-9._-')
 SEC=/usr/local/lib/dnspairwatch/dpw_sec.py
 # every task ends with its result in the audit trail, whichever way the script leaves
@@ -45,12 +47,16 @@ os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
+# true when at least one of the Pis in the comma separated list answers DNS
+probe_any() { local a; for a in ${1//,/ }; do probe "$a" && return 0; done; return 1; }
+# true when every Pi in the list answers DNS
+probe_all() { local a; for a in ${1//,/ }; do probe "$a" || return 1; done; return 0; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
 case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
-  state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
+if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
+  state action=$action state=refused started=$start finished=$(date +%s) "note=no other Pi at this site (${peer:-none set up}) is answering DNS, so nothing was changed"
   exit 0
 fi
 if [ "$action" = pihole-up ] && [ -n "$PH_CONTAINER" ]; then
@@ -166,8 +172,9 @@ case "$action" in
   failover-drill)
     # proves the handover: pause keepalived here, time how long until the other Pi answers on the shared
     # address, then resume keepalived and time the way back. keepalived is always resumed, whatever happens.
-    VIP=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("shared_ip") or "")' "$D/conf/config.json" 2>/dev/null)
-    has_vip() { ip -o -4 addr show 2>/dev/null | grep -qw "$VIP"; }
+    VIP=$shared
+    [ -n "$VIP" ] || VIP=$(python3 /usr/local/lib/dnspairwatch/dpw_cfg.py me 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("shared_ip") or "")' 2>/dev/null)
+    has_vip() { ip -o addr show 2>/dev/null | grep -qF " $VIP/"; }
     answers() { dig +time=1 +tries=1 @"$VIP" pi.hole A 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)'; }
     ms() { date +%s%3N; }
     : > "$LOG"
@@ -240,8 +247,8 @@ PY
       if [ "$st" = done ] && [ -n "$peer" ]; then
         # a full sync restarts Pi-hole on the replica, so wait until it answers again
         ok=
-        for k in $(seq 1 15); do probe "$peer" && { ok=1; break; }; sleep 2; done
-        [ -n "$ok" ] || { st=failed; note="the sync completed, but the other Pi ($peer) is not answering DNS 30 seconds later"; }
+        for k in $(seq 1 15); do probe_all "$peer" && { ok=1; break; }; sleep 2; done
+        [ -n "$ok" ] || { st=failed; note="the sync completed, but not every other Pi of this site ($peer) is answering DNS 30 seconds later"; }
       fi
     fi
     ;;

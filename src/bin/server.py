@@ -34,6 +34,7 @@ import dpw_backup as bkp  # noqa: E402  backup destinations
 import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 import dpw_report  # noqa: E402  the monthly availability report
 import dpw_maint  # noqa: E402  the maintenance window
+import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -53,77 +54,9 @@ NO_PEER = {"backup", "backup-test", "dpw-update"}      # tasks that cannot inter
 _last_refresh = [0.0]
 
 
-DEFAULTS = {
-    "pis": [{"name": "Pi 1", "role": "Primary", "ip": "", "ssh_user": ""}, {"name": "Pi 2", "role": "Secondary", "ip": "", "ssh_user": ""}],
-    "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80, "login_to_view": False,
-}
-
-
-def _ip(v, empty_ok=True):
-    v = (v or "").strip() if isinstance(v, str) else None
-    if v is None:
-        raise ValueError("an address must be text")
-    if not v:
-        if empty_ok:
-            return ""
-        raise ValueError("an address is missing")
-    try:
-        return str(ipaddress.IPv4Address(v))
-    except ValueError:
-        raise ValueError(f"{v} is not an IPv4 address like 192.168.1.10") from None
-
-
-def _text(v, most, what):
-    if not isinstance(v, str) or any(ord(c) < 32 for c in v) or len(v.strip()) > most:
-        raise ValueError(f"{what} must be plain text of at most {most} characters")
-    return v.strip()
-
-
-def _int(v, what):
-    try:
-        return int(v)
-    except (ValueError, TypeError):
-        raise ValueError(f"{what} must be a whole number") from None
-
-
-def clean_config(c):
-    """Checks a settings object field by field and returns a clean copy, or raises ValueError with the reason."""
-    if not isinstance(c, dict):
-        raise ValueError("settings must be an object")
-    pis = c.get("pis")
-    if not isinstance(pis, list) or len(pis) != 2 or not all(isinstance(p, dict) for p in pis):
-        raise ValueError("there must be exactly two Pis")
-    out_pis = []
-    for n, p in enumerate(pis, 1):
-        q = {"name": _text(p.get("name", ""), 40, f"the name of Pi {n}") or f"Pi {n}",
-             "role": _text(p.get("role", ""), 20, f"the role of Pi {n}"),
-             "ip": _ip(p.get("ip", "")),
-             "ssh_user": _text(p.get("ssh_user", ""), 32, f"the SSH user of Pi {n}")}
-        if q["ssh_user"] and not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", q["ssh_user"]):
-            raise ValueError(f"the SSH user of Pi {n} must be a Linux user name such as pi")
-        if p.get("port") not in (None, ""):
-            q["port"] = _int(p["port"], f"the port of Pi {n}")
-            if not 1024 <= q["port"] <= 65535:
-                raise ValueError(f"the port of Pi {n} must be between 1024 and 65535")
-        out_pis.append(q)
-    if out_pis[0]["ip"] and out_pis[0]["ip"] == out_pis[1]["ip"] and out_pis[0].get("port") == out_pis[1].get("port"):
-        raise ValueError("the two Pis cannot have the same address")
-    shared = _ip(c.get("shared_ip", ""))
-    if shared and shared in (out_pis[0]["ip"], out_pis[1]["ip"]):
-        raise ValueError("the shared address must differ from the addresses of the Pis")
-    port = _int(c.get("port", 8099), "the port")
-    if not 1024 <= port <= 65535:
-        raise ValueError("the port must be between 1024 and 65535")
-    https = c.get("https", False)
-    if not isinstance(https, bool):
-        raise ValueError("HTTPS must be on or off")
-    hot, alert = _int(c.get("hot", 70), "the warning temperature"), _int(c.get("alert", 80), "the alarm temperature")
-    if not 40 <= hot <= 95 or not hot < alert <= 100:
-        raise ValueError("the warning temperature must be 40 to 95 and the alarm higher, at most 100")
-    view = c.get("login_to_view", False)
-    if not isinstance(view, bool):
-        raise ValueError("sign in to view must be on or off")
-    return {"pis": out_pis, "shared_ip": shared, "port": port, "https": https, "hot": hot, "alert": alert, "login_to_view": view}
+DEFAULTS = cfgm.DEFAULTS
+_ip = cfgm.ip
+clean_config = cfgm.clean
 
 
 def load_config():
@@ -167,13 +100,12 @@ def cert_info():
 
 
 def pair_addresses(c):
-    names = set()
-    try:
-        names.update(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    names.update(x for x in [c["shared_ip"], c["pis"][0]["ip"], c["pis"][1]["ip"], "127.0.0.1"] if x)
-    return sorted(n for n in names if ":" not in n)
+    """This Pi's own addresses, its own entry in the settings and its site's shared address: the names its
+    certificate covers. Link local IPv6 addresses are left out, browsers cannot use them in a URL."""
+    me = whoami(c)
+    names = {a for a in cfgm.local_addrs() if not ipaddress.ip_address(a).is_link_local}
+    names.update(x for x in [cfgm.shared_of(c, me), c["pis"][me]["ip"], "127.0.0.1"] if x)
+    return sorted(names)
 
 
 def make_cert(c):
@@ -409,31 +341,43 @@ def cached(key, ttl, fn):
 PEER_CA = os.path.join(BASE, "conf", "peer_ca.pem")
 
 
-def peer_get(c, me, path, token):
-    p = c["pis"][1 - me]
+def peer_get(c, j, path, token):
+    p = c["pis"][j]
     if not p["ip"]:
         return None
     scheme = "https" if c["https"] else "http"
-    url = f"{scheme}://{p['ip']}:{p.get('port') or c['port']}{path}"
+    url = cfgm.url(c, j, path)
     ctx = None
     if scheme == "https":
-        if not os.path.exists(PEER_CA):
+        pin = PEER_CA if j == _first_peer(c) else os.path.join(os.path.dirname(PEER_CA), f"peer_ca_{re.sub(r'[^0-9a-f.]', '_', p['ip'].lower())}.pem")
+        if not os.path.exists(pin):
             raw = _ssl.create_default_context()
             raw.check_hostname, raw.verify_mode = False, _ssl.CERT_NONE
-            with urllib.request.urlopen(url.split(path)[0] + "/api/ca", timeout=10, context=raw) as r:
-                open(PEER_CA, "wb").write(r.read())
+            with urllib.request.urlopen(cfgm.url(c, j, "/api/ca"), timeout=10, context=raw) as r:
+                open(pin, "wb").write(r.read())
+        if not os.path.exists(PEER_CA):
+            open(PEER_CA, "wb").write(open(pin, "rb").read())
         ctx = _ssl.create_default_context(cafile=PEER_CA)
+        for extra in sorted(f for f in os.listdir(os.path.dirname(PEER_CA)) if f.startswith("peer_ca_")):
+            ctx.load_verify_locations(os.path.join(os.path.dirname(PEER_CA), extra))
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token} if token else {})
     with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
         return r.read()
 
 
-def report(month, token, peer_token, user):
+def _first_peer(c):
+    o = cfgm.others(c, whoami(c))
+    return o[0] if o else None
+
+
+def report(month, token, peer_tokens, user):
+    """peer_tokens: index of a Pi -> the session token this browser holds for it."""
     c = load_config()
     me = whoami(c)
     frm, to = dpw_report.month_range(month)
-    names = [c["pis"][0]["name"], c["pis"][1]["name"]]
-    rows, drills, audits, chains = [[], []], [[], []], [[], []], [{}, {}]
+    n = len(c["pis"])
+    names = [p["name"] for p in c["pis"]]
+    rows, drills, audits, chains = [[] for _ in range(n)], [[] for _ in range(n)], [[] for _ in range(n)], [{} for _ in range(n)]
     rows[me] = [(r[0], r[2], r[12]) for r in DATA.window(frm, to)]
     try:
         drills[me] = json.load(open(os.path.join(WWW, "drills.json")))
@@ -441,21 +385,23 @@ def report(month, token, peer_token, user):
         pass
     audits[me] = sec.audit_read(frm, to)
     chains[me] = sec.audit_verify()
-    other = 1 - me
-    if c["pis"][other]["ip"]:
+    for other in cfgm.others(c, me):
+        peer_token = peer_tokens.get(other, "")
         try:
-            for line in peer_get(c, me, f"/api/raw?from={frm}&to={to}", peer_token).decode().splitlines()[1:]:
+            for line in peer_get(c, other, f"/api/raw?from={frm}&to={to}", peer_token).decode().splitlines()[1:]:
                 v = dict(zip(COLS, line.split(",")))
                 rows[other].append((int(v["ts"]), v.get("dns_ok") == "1", int(v["vip"]) if v.get("vip") not in (None, "") else None))
             try:
-                drills[other] = json.loads(peer_get(c, me, "/drills.json", peer_token))
+                drills[other] = json.loads(peer_get(c, other, "/drills.json", peer_token))
             except Exception:
                 pass
-            a = json.loads(peer_get(c, me, f"/api/audit?from={frm}&to={to}&limit=5000", peer_token))
+            a = json.loads(peer_get(c, other, f"/api/audit?from={frm}&to={to}&limit=5000", peer_token))
             audits[other], chains[other] = a.get("entries", []), a.get("verify", {})
         except Exception as e:
             chains[other] = {"ok": False, "entries": 0, "broken_at": 0, "why": f"not reachable: {str(e)[:80]}"}
-    return dpw_report.build(month, names, rows, drills, audits, chains, c["shared_ip"], user)
+    sites = [cfgm.site_of(c, i) for i in range(n)]
+    return dpw_report.build(month, names, rows, drills, audits, chains, ", ".join(s["shared_ip"] for s in c["sites"] if s["shared_ip"]), user,
+                            sites=sites)
 
 
 def metrics():
@@ -592,30 +538,35 @@ def qseries(frm, to, step):
         con.close()
 
 
+_who = [0.0, None, 0]
+
+
 def whoami(c):
-    """Which of the two Pis this is, found from this machine's own addresses."""
-    try:
-        mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
-    except (OSError, subprocess.SubprocessError):
-        mine = set()
-    for i, p in enumerate(c["pis"]):
-        if p["ip"] and p["ip"] in mine:
-            return i
-    return 0
+    """Which Pi in the list this is, found from this machine's own addresses (asked at most once a minute)."""
+    key = json.dumps([p["ip"] for p in c["pis"]])
+    if time.time() - _who[0] > 60 or _who[1] != key:
+        _who[:] = [time.time(), key, cfgm.whoami(c)]
+    return _who[2]
 
 
 def alert_loop():
     """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
     did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
-    peer_down = 0
+    down = {}
     while True:
         time.sleep(60)
         try:
             c = load_config()
             me = whoami(c)
-            other = c["pis"][1 - me]
-            if other["ip"]:
-                peer_down = 0 if watch.dns_alive(other["ip"]) else peer_down + 1
+            alive = {me: True}
+            for j in cfgm.others(c, me):
+                ok = watch.dns_alive(c["pis"][j]["ip"])
+                alive[j] = ok
+                down[c["pis"][j]["ip"]] = 0 if ok else down.get(c["pis"][j]["ip"], 0) + 1
+            # every Pi watches every other one, and only the first Pi in the list that still answers reports
+            # a Pi that went down, so one outage gives one message, not one from each Pi
+            peers = [{"ip": c["pis"][j]["ip"], "name": c["pis"][j]["name"], "down": down.get(c["pis"][j]["ip"], 0),
+                      "quiet": cfgm.reporter(c, j, alive) != me} for j in cfgm.others(c, me)]
             try:
                 info = json.load(open(os.path.join(WWW, "info.json")))
             except (OSError, ValueError):
@@ -626,8 +577,8 @@ def alert_loop():
                 pass
             if SERVING_HTTPS:
                 info["cert"] = cert_info() or {}
-            watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
-                           {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
+            mine = dict(c, shared_ip=cfgm.shared_of(c, me))
+            watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
         except Exception as e:
             try:
                 sec.audit("alert.check", "failed", "system", "", str(e)[:200])
@@ -744,9 +695,11 @@ def csp():
         for i, p in enumerate(c["pis"]):
             if p["ip"]:
                 port = p.get("port") or c["port"]
-                hosts += [f"http://{p['ip']}:{port}", f"https://{p['ip']}:{port}"]
-        if c["shared_ip"]:
-            hosts += [f"http://{c['shared_ip']}:{c['port']}", f"https://{c['shared_ip']}:{c['port']}"]
+                hosts += [f"http://{cfgm.host(p['ip'])}:{port}", f"https://{cfgm.host(p['ip'])}:{port}"]
+        for site in c["sites"]:
+            if site["shared_ip"]:
+                h = cfgm.host(site["shared_ip"])
+                hosts += [f"http://{h}:{c['port']}", f"https://{h}:{c['port']}"]
         _csp[0] = ("default-src 'self'; script-src 'self' " + " ".join(sorted(hashes)) + "; style-src 'self' 'unsafe-inline'; "
                    "img-src 'self' data: blob:; connect-src 'self' https://api.github.com " + " ".join(hosts) + "; "
                    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
@@ -773,7 +726,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def _ip(self):
-        return self.client_address[0]
+        a = self.client_address[0]
+        return a[7:] if a.startswith("::ffff:") else a
+
+    def _peer_tokens(self):
+        """X-DPW-Peers: JSON {index: token} for every other Pi. X-DPW-Peer, from version 28, is the token
+        for the other Pi of a pair."""
+        out = {}
+        try:
+            for k, v in json.loads(self.headers.get("X-DPW-Peers") or "{}").items():
+                if str(k).isdigit() and isinstance(v, str) and len(v) < 200:
+                    out[int(k)] = v
+        except ValueError:
+            pass
+        old = self.headers.get("X-DPW-Peer", "")
+        if old and not out:
+            c = load_config()
+            o = cfgm.others(c, whoami(c))
+            if o:
+                out[o[0]] = old
+        return out
 
     def _token(self):
         h = self.headers.get("Authorization", "")
@@ -870,7 +842,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 month = q.get("month", [time.strftime("%Y-%m")])[0]
                 if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", month):
                     return self._json(400, {"error": "Give the month as YYYY-MM"})
-                rep = report(month, self._token(), self.headers.get("X-DPW-Peer", ""), s["user"])
+                rep = report(month, self._token(), self._peer_tokens(), s["user"])
                 if u.path == "/api/report":
                     return self._json(200, rep)
                 data = dpw_report.pdf(rep)
@@ -978,7 +950,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-DPW-Peer")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-DPW-Peer, X-DPW-Peers")
         self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
@@ -1073,13 +1045,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return self._json(200, {"saved": True, "restart": restart})
 
     def _action(self, body, now):
-        action, peer = body.get("action"), body.get("peer", "")
+        action = body.get("action")
         if action not in ACTIONS:
             return self._json(400, {"error": "Unknown action"})
-        parts = peer.split(".") if isinstance(peer, str) else []
-        if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
-            return self._json(400, {"error": "Bad address for the other Pi"})
-        req = {"action": action, "peer": peer, "user": self._user}
+        # the Pis that keep DNS going meanwhile are the other Pis of this site, taken from the settings,
+        # so a page cannot point the safety check at an address of its own choosing
+        c = load_config()
+        me = whoami(c)
+        peer = ",".join(c["pis"][j]["ip"] for j in cfgm.mates(c, me))
+        if action not in NO_PEER and not peer:
+            return self._json(400, {"error": "No other Pi at this site is set up to answer DNS meanwhile"})
+        req = {"action": action, "peer": peer, "user": self._user, "shared_ip": cfgm.shared_of(c, me)}
         if action == "backup-test":
             dest = body.get("dest", "")
             if not isinstance(dest, str) or not re.fullmatch(r"[a-z0-9]{8}", dest):
@@ -1291,11 +1267,24 @@ class Server(http.server.ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
 
+class Server6(Server):
+    """Listens on IPv6 and IPv4 at once, so a Pi is reachable on either kind of address."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
 def main():
     global SERVING_HTTPS
     c = load_config()
     port = int(os.environ.get("DPW_PORT") or os.environ.get("PIWATCH_PORT") or c["port"])
-    srv = Server(("0.0.0.0", port), functools.partial(Handler, directory=WWW))
+    handler = functools.partial(Handler, directory=WWW)
+    try:
+        srv = Server6(("::", port), handler)
+    except OSError:
+        srv = Server(("0.0.0.0", port), handler)          # IPv6 switched off on this machine
     srv.tls = None
     if c["https"]:
         cert, key = cert_paths()

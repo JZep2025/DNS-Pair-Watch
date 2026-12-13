@@ -30,5 +30,11 @@ jobs:
         run: python -m unittest tests/test_maint.py -v
       - name: Web service end to end
         run: python -m unittest tests/test_server.py -v
+      - name: Settings, sites and IPv6
+        run: python -m unittest tests/test_cfg.py -v
+      - name: Failover setup
+        run: python -m unittest tests/test_failover.py -v
+      - name: Self check
+        run: python -m unittest tests/test_doctor.py -v
       - name: Translations
         run: python -m unittest tests/test_i18n.py -v

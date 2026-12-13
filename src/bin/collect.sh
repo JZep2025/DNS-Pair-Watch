@@ -6,12 +6,8 @@
 D=/var/lib/dnspairwatch
 F=$D/www/data.csv
 # the shared address that moves between the Pis on failover (keepalived), from the settings file
-SHARED=$(python3 -c 'import json, ipaddress, sys
-try:
-    v = json.load(open(sys.argv[1])).get("shared_ip") or ""
-    print(ipaddress.IPv4Address(v) if v else "")
-except Exception:
-    pass' "$D/conf/config.json" 2>/dev/null)
+# every site's shared address: a Pi serves the network when it holds its own site's one
+SHARED=$(python3 /usr/local/lib/dnspairwatch/dpw_cfg.py shared 2>/dev/null)
 H="ts,temp,dns_ok,dns_ms,throttled,ph_updates,os_updates,uptime,fan_rpm,volts,watts,nvme_temp,vip"
 if [ -s "$F" ]; then
   cur=$(head -1 "$F")
@@ -70,7 +66,10 @@ for h in /sys/class/hwmon/hwmon*; do
 done
 # does this Pi hold the shared address right now
 vip=
-[ -n "$SHARED" ] && vip=$(ip -4 -o addr show 2>/dev/null | grep -cF " $SHARED/")
+if [ -n "$SHARED" ]; then
+  vip=0
+  for v in $SHARED; do ip -o addr show 2>/dev/null | grep -qF " $v/" && vip=1; done
+fi
 echo "$ts,$temp,$ok,$ms,$thr,$ph,${os:-0},$up,$fan,$volts,$watts,$nvt,$vip" >> "$F"
 # keep about 400 days (720 samples a day), trimmed in one go when it grows past that
 if [ "$(wc -l < "$F")" -gt 295000 ]; then

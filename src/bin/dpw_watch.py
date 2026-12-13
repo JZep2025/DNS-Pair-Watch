@@ -200,7 +200,7 @@ def send_all(a, title, text, urgent=True, only=None):
 def dns_alive(ip, timeout=3):
     qid = random.randint(0, 65535)
     q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0) + b"\x02pi\x04hole\x00" + struct.pack(">HH", 1, 1)
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s = socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
     try:
         for _ in range(2):
@@ -219,8 +219,9 @@ def dns_alive(ip, timeout=3):
 # ---- the alert engine: called once a minute by the web service
 
 def evaluate(name, rows, info, cfg, peer, now=None):
-    """Works out which conditions hold now. Returns a dict condition -> (bad, text) for the stateful
-    ones and a list of one off events."""
+    """Works out which conditions hold now. Returns a dict condition -> (bad, text, quiet) for the stateful
+    ones and a list of one off events. peer is one Pi or a list of the other Pis, each {ip, name, down, quiet},
+    where quiet means another Pi reports that one, so this Pi only keeps track."""
     now = now or time.time()
     cond, events = {}, []
     fresh = [r for r in rows[-3:] if now - r[0] < 600]
@@ -230,8 +231,11 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         if temps:
             cond["hot"] = (min(temps) >= cfg["alert"] or (temps[-1] >= cfg["hot"] and _was_bad("hot")),
                            f"{name}: processor at {temps[-1]:.0f} °C, the alarm line is {cfg['alert']} °C")
-    if peer.get("ip"):
-        cond["peer"] = (peer.get("down", 0) >= 3, f"{peer['name']} ({peer['ip']}) does not answer DNS, checked from {name}")
+    peers = [peer] if isinstance(peer, dict) else list(peer or [])
+    for p in peers:
+        if p.get("ip"):
+            k = "peer" if len(peers) == 1 and isinstance(peer, dict) else "peer:" + p["ip"]
+            cond[k] = (p.get("down", 0) >= 3, f"{p['name']} ({p['ip']}) does not answer DNS, checked from {name}", bool(p.get("quiet")))
     if rows and len(rows) >= 2 and rows[-1][12] == 1 and rows[-2][12] == 0 and now - rows[-1][0] < 600:
         events.append(("vip", f"{name} took over the shared address {cfg.get('shared_ip') or ''} and now serves the network"))
     neb = info.get("nebula") or {}
@@ -294,20 +298,24 @@ def run_once(name, rows, info, cfg, peer, audit, now=None):
               text[:150] + " | " + ", ".join(f"{k} {v}" for k, v in res.items()), kind)
         out.append((kind, text, res))
 
-    for k, (bad, text) in cond.items():
-        if not a["events"].get(k, True):
+    for k, v in cond.items():
+        bad, text = v[0], v[1]
+        quiet = len(v) > 2 and v[2]
+        kind = k.split(":")[0]
+        if not a["events"].get(kind, True):
             continue
+        say = (lambda *x: None) if quiet else (lambda title, t, urgent: send(kind, title, t, urgent))
         s = st["cond"].get(k, {"bad": False})
         if bad and not s["bad"]:
             s = {"bad": True, "since": now, "last": now}
-            send(k, "DNS Pair Watch: problem", text, True)
+            say("DNS Pair Watch: problem", text, True)
         elif bad and now - s.get("last", 0) > a["reminder_h"] * 3600:
             s["last"] = now
-            send(k, "DNS Pair Watch: still a problem", text + f", since {time.strftime('%H:%M', time.localtime(s['since']))}", True)
+            say("DNS Pair Watch: still a problem", text + f", since {time.strftime('%H:%M', time.localtime(s['since']))}", True)
         elif not bad and s["bad"]:
             mins = int((now - s.get("since", now)) / 60)
-            send(k, "DNS Pair Watch: back to normal", re.sub(r" (is not answering|does not answer DNS).*", " answers DNS again", text)
-                 .replace(" processor at", " processor back down from") + f", after {mins} min", False)
+            say("DNS Pair Watch: back to normal", re.sub(r" (is not answering|does not answer DNS).*", " answers DNS again", text)
+                .replace(" processor at", " processor back down from") + f", after {mins} min", False)
             s = {"bad": False}
         st["cond"][k] = s
     for ev in events:

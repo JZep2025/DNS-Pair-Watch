@@ -25,7 +25,7 @@ if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
 VERSION=29
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
-BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
+BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup dnspairwatch-doctor"
 UNITS="dnspairwatch-web.service dnspairwatch-gravity.path dnspairwatch-gravity.service dnspairwatch-refresh.path dnspairwatch-refresh.service dnspairwatch-action.path dnspairwatch-action.service"
 PATHS="dnspairwatch-gravity.path dnspairwatch-refresh.path dnspairwatch-action.path"
 
@@ -46,6 +46,8 @@ remove_old_dashboard() {
 }
 
 if [ "$1" = "--uninstall" ]; then
+  # a keepalived setup this installer wrote goes; one it did not write stays untouched
+  [ -f /usr/local/lib/dnspairwatch/dpw_failover.py ] && python3 /usr/local/lib/dnspairwatch/dpw_failover.py remove
   for u in $PATHS dnspairwatch-web.service; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
@@ -493,8 +495,9 @@ def forward(e):
                 data = msg.encode()
                 s.sendall(str(len(data)).encode() + b" " + data)
         else:
-            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
-                s.sendto(msg.encode()[:8000], (sl["host"], int(sl.get("port", 514))))
+            fam, _, _, _, addr = socket.getaddrinfo(sl["host"], int(sl.get("port", 514)), type=socket.SOCK_DGRAM)[0]
+            with socket.socket(fam, socket.SOCK_DGRAM) as s:
+                s.sendto(msg.encode()[:8000], addr)
     except (OSError, ValueError):
         pass
 
@@ -567,11 +570,15 @@ def _nets(addrs):
             ip = ipaddress.ip_address(a)
         except ValueError:
             continue
-        if ip.version == 4 and ip.is_private:
+        if ip.is_loopback:
+            nets.add("IP:127.0.0.0/255.0.0.0" if ip.version == 4 else "IP:::1/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff")
+        elif ip.version == 4 and ip.is_private:
             n = ipaddress.ip_network(f"{a}/24", strict=False)
             nets.add(f"IP:{n.network_address}/{n.netmask}")
-        elif ip.is_loopback:
-            nets.add("IP:127.0.0.0/255.0.0.0")
+        elif ip.version == 6 and not ip.is_link_local and not ip.is_multicast:
+            # the /64 of the home network: a unique local fd00::/8 prefix, or the one the provider hands out
+            n = ipaddress.ip_network(f"{a}/64", strict=False)
+            nets.add(f"IP:{n.network_address}/{n.netmask}")
     return sorted(nets)
 
 
@@ -583,7 +590,7 @@ def ensure_ca(addrs):
     if os.path.isfile(ca) and os.path.isfile(key):
         return False
     host = socket.gethostname()
-    perm = _nets(list(addrs) + ["127.0.0.1"])
+    perm = _nets(list(addrs) + ["127.0.0.1", "::1"])
     if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
         perm += [f"DNS:{host}", f"DNS:{host}.local", f"DNS:{host}.lan"]
     cons = "critical," + ",".join("permitted;" + p for p in perm)
@@ -599,17 +606,38 @@ def ensure_ca(addrs):
     return True
 
 
+def ca_permitted():
+    """The address ranges this Pi's CA may vouch for, read from the CA itself. None when it has no limits."""
+    ca, _ = ca_paths()
+    try:
+        out = subprocess.run(["openssl", "x509", "-in", ca, "-noout", "-ext", "nameConstraints"],
+                             capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.SubprocessError):
+        return None
+    nets = []
+    for a, m in re.findall(r"IP:([0-9A-Fa-f.:]+)/([0-9A-Fa-f.:]+)", out):
+        try:
+            nets.append(ipaddress.ip_network(f"{a}/{m}", strict=False))
+        except ValueError:
+            continue
+    return nets if "Permitted" in out else None
+
+
 def issue_cert(addrs, cert, key, days=397):
-    """A server certificate signed by this Pi's CA. 397 days is the longest browsers accept."""
+    """A server certificate signed by this Pi's CA. 397 days is the longest browsers accept. An address the CA
+    may not vouch for is left out, because one such name would make browsers reject the whole certificate."""
     ca, cakey = ca_paths()
     host = socket.gethostname()
+    allowed = ca_permitted()
     san = []
     for a in sorted(set(addrs) | {"127.0.0.1"}):
         try:
-            ipaddress.ip_address(a)
-            san.append("IP:" + a)
+            ip = ipaddress.ip_address(a)
         except ValueError:
-            pass
+            continue
+        if allowed is not None and not any(ip.version == n.version and ip in n for n in allowed):
+            continue
+        san.append("IP:" + str(ip))
     if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
         san += [f"DNS:{host}", f"DNS:{host}.local", f"DNS:{host}.lan"]
     csr = key + ".csr"
@@ -891,7 +919,7 @@ def send_all(a, title, text, urgent=True, only=None):
 def dns_alive(ip, timeout=3):
     qid = random.randint(0, 65535)
     q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0) + b"\x02pi\x04hole\x00" + struct.pack(">HH", 1, 1)
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s = socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM)
     s.settimeout(timeout)
     try:
         for _ in range(2):
@@ -910,8 +938,9 @@ def dns_alive(ip, timeout=3):
 # ---- the alert engine: called once a minute by the web service
 
 def evaluate(name, rows, info, cfg, peer, now=None):
-    """Works out which conditions hold now. Returns a dict condition -> (bad, text) for the stateful
-    ones and a list of one off events."""
+    """Works out which conditions hold now. Returns a dict condition -> (bad, text, quiet) for the stateful
+    ones and a list of one off events. peer is one Pi or a list of the other Pis, each {ip, name, down, quiet},
+    where quiet means another Pi reports that one, so this Pi only keeps track."""
     now = now or time.time()
     cond, events = {}, []
     fresh = [r for r in rows[-3:] if now - r[0] < 600]
@@ -921,8 +950,11 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         if temps:
             cond["hot"] = (min(temps) >= cfg["alert"] or (temps[-1] >= cfg["hot"] and _was_bad("hot")),
                            f"{name}: processor at {temps[-1]:.0f} °C, the alarm line is {cfg['alert']} °C")
-    if peer.get("ip"):
-        cond["peer"] = (peer.get("down", 0) >= 3, f"{peer['name']} ({peer['ip']}) does not answer DNS, checked from {name}")
+    peers = [peer] if isinstance(peer, dict) else list(peer or [])
+    for p in peers:
+        if p.get("ip"):
+            k = "peer" if len(peers) == 1 and isinstance(peer, dict) else "peer:" + p["ip"]
+            cond[k] = (p.get("down", 0) >= 3, f"{p['name']} ({p['ip']}) does not answer DNS, checked from {name}", bool(p.get("quiet")))
     if rows and len(rows) >= 2 and rows[-1][12] == 1 and rows[-2][12] == 0 and now - rows[-1][0] < 600:
         events.append(("vip", f"{name} took over the shared address {cfg.get('shared_ip') or ''} and now serves the network"))
     neb = info.get("nebula") or {}
@@ -985,20 +1017,24 @@ def run_once(name, rows, info, cfg, peer, audit, now=None):
               text[:150] + " | " + ", ".join(f"{k} {v}" for k, v in res.items()), kind)
         out.append((kind, text, res))
 
-    for k, (bad, text) in cond.items():
-        if not a["events"].get(k, True):
+    for k, v in cond.items():
+        bad, text = v[0], v[1]
+        quiet = len(v) > 2 and v[2]
+        kind = k.split(":")[0]
+        if not a["events"].get(kind, True):
             continue
+        say = (lambda *x: None) if quiet else (lambda title, t, urgent: send(kind, title, t, urgent))
         s = st["cond"].get(k, {"bad": False})
         if bad and not s["bad"]:
             s = {"bad": True, "since": now, "last": now}
-            send(k, "DNS Pair Watch: problem", text, True)
+            say("DNS Pair Watch: problem", text, True)
         elif bad and now - s.get("last", 0) > a["reminder_h"] * 3600:
             s["last"] = now
-            send(k, "DNS Pair Watch: still a problem", text + f", since {time.strftime('%H:%M', time.localtime(s['since']))}", True)
+            say("DNS Pair Watch: still a problem", text + f", since {time.strftime('%H:%M', time.localtime(s['since']))}", True)
         elif not bad and s["bad"]:
             mins = int((now - s.get("since", now)) / 60)
-            send(k, "DNS Pair Watch: back to normal", re.sub(r" (is not answering|does not answer DNS).*", " answers DNS again", text)
-                 .replace(" processor at", " processor back down from") + f", after {mins} min", False)
+            say("DNS Pair Watch: back to normal", re.sub(r" (is not answering|does not answer DNS).*", " answers DNS again", text)
+                .replace(" processor at", " processor back down from") + f", after {mins} min", False)
             s = {"bad": False}
         st["cond"][k] = s
     for ev in events:
@@ -1791,10 +1827,21 @@ def month_range(month):
     return start, end
 
 
-def build(month, pis, rows, drills, audits, chains, shared_ip, who):
-    """pis: names. rows: per Pi a list of (ts, dns_ok, vip). drills, audits: per Pi lists. chains: per Pi verify result."""
+def _site_state(s, members):
+    """For one slot and one site: True when a Pi of the site answered, False when every Pi that reported could
+    not answer, None when none of them reported."""
+    vals = [s[i] for i in members if s[i] is not None]
+    return None if not vals else any(vals)
+
+
+def build(month, pis, rows, drills, audits, chains, shared_ip, who, sites=None):
+    """pis: names. rows: per Pi a list of (ts, dns_ok, vip). drills, audits: per Pi lists. chains: per Pi verify result.
+    sites: per Pi the name of its site. A slot counts as up when every site that reported had a Pi answering."""
     start, end = month_range(month)
     upto = min(end, int(time.time()))
+    sites = sites or ["Home"] * len(pis)
+    names = list(dict.fromkeys(sites))
+    members = {n: [i for i, x in enumerate(sites) if x == n] for n in names}
     slots = {}
     for i, rs in enumerate(rows):
         for ts, ok, vip in rs:
@@ -1802,9 +1849,16 @@ def build(month, pis, rows, drills, audits, chains, shared_ip, who):
                 s = slots.setdefault(int((ts - start) // SLOT), [None] * len(pis))
                 s[i] = bool(ok) or bool(s[i])
     total = max(0, (upto - start) // SLOT)
-    up = sum(1 for s in slots.values() if any(s))
-    down_slots = sorted(k for k, s in slots.items() if not any(s) and any(x is not None for x in s))
+    state = {k: [_site_state(s, members[n]) for n in names] for k, s in slots.items()}
+    up = sum(1 for v in state.values() if any(x is not None for x in v) and all(x is not False for x in v))
+    down_slots = sorted(k for k, v in state.items() if any(x is False for x in v))
     measured = up + len(down_slots)
+    per_site = []
+    for n_, n in enumerate(names):
+        u = sum(1 for v in state.values() if v[n_] is True)
+        d = sum(1 for v in state.values() if v[n_] is False)
+        per_site.append({"name": n, "pis": [pis[i] for i in members[n]], "up": u, "down": d,
+                         "pct": round(100 * u / (u + d), 4) if u + d else None})
     outages, cur = [], None
     for k in down_slots:
         if cur and k == cur[1] + 1:
@@ -1843,7 +1897,7 @@ def build(month, pis, rows, drills, audits, chains, shared_ip, who):
         "slots": total, "measured": measured, "up": up, "availability": round(100 * up / measured, 4) if measured else None,
         "coverage": min(100.0, round(100 * measured / total, 2)) if total else None, "downtime_min": mins, "outages": out,
         "longest_min": max((o["minutes"] for o in out), default=0),
-        "mttr_min": round(mins / len(out), 1) if out else 0, "per_pi": per_pi, "failovers": moves, "drills": dr,
+        "mttr_min": round(mins / len(out), 1) if out else 0, "per_pi": per_pi, "per_site": per_site, "failovers": moves, "drills": dr,
         "drill_avg_s": round(sum(hand) / len(hand) / 1000, 1) if hand else None, "tasks": tasks, "chains": chains,
         "generated": int(time.time()), "by": who,
     }
@@ -1861,7 +1915,10 @@ def pdf(rep):
     title = f"DNS availability report, {calendar.month_name[m]} {y}"
     d = Pdf("DNS Pair Watch for Pi-hole", title)
     d.h1(title)
-    d.p(f"The DNS service of {' and '.join(rep['pis'])}" + (f", reached on the shared address {rep['shared_ip']}" if rep["shared_ip"] else "")
+    who = ", ".join(rep["pis"][:-1]) + " and " + rep["pis"][-1] if len(rep["pis"]) > 1 else rep["pis"][0]
+    multi = len(rep.get("per_site") or []) > 1
+    d.p(f"The DNS service of {who}" + (f" at {len(rep['per_site'])} sites" if multi else "")
+        + (f", reached on the shared address{'es' if ', ' in rep['shared_ip'] else ''} {rep['shared_ip']}" if rep["shared_ip"] else "")
         + f". Period {_t(rep['from'])} to {_t(rep['to'])}" + ("" if rep["complete"] else ", the month is not over yet") + ".", 10, 0.25)
     d.h2("Summary")
     av = rep["availability"]
@@ -1876,7 +1933,12 @@ def pdf(rep):
     d.h2("How it is measured")
     d.p("Each Pi asks itself a fresh DNS question every 2 minutes and records whether it was answered. The service counts as up in a "
         "2 minute slot when at least one Pi answered, because the network can always use the other one. A slot counts as down when every "
-        "Pi that reported in that slot could not answer. Slots without any reading are left out of the availability and shown as coverage.", 9, 0.25)
+        "Pi that reported in that slot could not answer. Slots without any reading are left out of the availability and shown as coverage."
+        + (" With more than one site, a slot counts as up only when every site that reported had a Pi answering." if multi else ""), 9, 0.25)
+    if multi:
+        d.h2("Per site")
+        d.table(["Site", "Pis", "Availability"], [[x["name"], ", ".join(x["pis"]), f"{x['pct']:.3f}%" if x["pct"] is not None else "no data"]
+                                                 for x in rep["per_site"]], [2, 5, 2])
     d.h2("Per Pi")
     d.table(["Pi", "Readings", "Answered", "Availability"],
             [[p["name"], p["samples"], p["ok"], f"{p['pct']:.3f}%" if p["pct"] is not None else "no data"] for p in rep["per_pi"]], [3, 2, 2, 2])
@@ -1916,9 +1978,10 @@ cat > /usr/local/lib/dnspairwatch/dpw_maint.py <<'DPW_MAINT'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
-# Maintenance window with rolling updates. Every 5 minutes cron calls this as root on both Pis. In the window,
-# the Pi that does not serve the network goes first: backup, then the chosen updates, then a restart when one
-# is needed. The Pi that serves the network starts later, and only when the first came back healthy.
+# Maintenance window with rolling updates. Every 5 minutes cron calls this as root on every Pi. Within a site the
+# Pis go one after the other: those that do not serve the network first, the one holding the site's shared
+# address last. Each run is a backup, then the chosen updates, then a restart when one is needed. A Pi starts
+# only when every Pi before it at the site finished in good health and answers DNS, otherwise it skips.
 import datetime
 import json
 import os
@@ -1930,6 +1993,9 @@ import sys
 import time
 import random
 import urllib.request
+
+sys.path.insert(0, os.environ.get("DPW_LIB") or os.path.dirname(os.path.abspath(__file__)))
+import dpw_cfg as cfgm  # noqa: E402
 
 BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
 CONF = os.path.join(BASE, "conf", "maintenance.json")
@@ -2001,25 +2067,29 @@ def window_start(c, now):
 
 
 def cfg():
-    return _load(os.path.join(BASE, "conf", "config.json"), {"pis": [{}, {}], "shared_ip": "", "port": 8099, "https": False})
+    return cfgm.load()
 
 
 def holds_vip(vip):
     if not vip:
         return None
-    out = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True).stdout
-    return re.search(r"inet " + re.escape(vip) + r"/", out) is not None
+    return vip in cfgm.local_addrs()
 
 
-def me_and_peer(c):
-    mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split())
-    me = next((i for i, p in enumerate(c["pis"]) if p.get("ip") in mine), 0)
-    return me, c["pis"][1 - me]
+def order(c, me, serving_of):
+    """The order of the Pis of this Pi's site in the window. serving_of(j) says whether Pi j holds the shared
+    address (None when unknown). Pis that do not serve go first, latest in the list first, so the first Pi in
+    the list, usually the main one, comes last, as does the one serving the network."""
+    site = [me] + cfgm.mates(c, me)
+    site.sort()
+    serving = [j for j in site if serving_of(j)]
+    rest = [j for j in reversed(site) if j not in serving]
+    return rest + serving
 
 
 def dns_alive(ip):
     q = struct.pack(">HHHHHH", random.randint(0, 65535), 0x0100, 1, 0, 0, 0) + b"\x02pi\x04hole\x00" + struct.pack(">HH", 1, 1)
-    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+    with socket.socket(socket.AF_INET6 if ":" in ip else socket.AF_INET, socket.SOCK_DGRAM) as s:
         s.settimeout(3)
         for _ in range(3):
             try:
@@ -2031,9 +2101,9 @@ def dns_alive(ip):
     return False
 
 
-def peer_state(c, peer):
+def peer_state(c, j):
     import ssl
-    url = f"{'https' if c['https'] else 'http'}://{peer['ip']}:{peer.get('port') or c['port']}/maint.json"
+    url = cfgm.url(c, j, "/maint.json")
     ctx = None
     if c["https"]:
         ctx = ssl.create_default_context()
@@ -2115,25 +2185,36 @@ def tick(now=None):
     if start is None or state.get("window") == start:
         return
     g = cfg()
-    me, peer = me_and_peer(g)
-    serving = holds_vip(g.get("shared_ip"))
-    first = (not serving) if serving is not None else me == 1
-    if first:
-        return run(c, start, peer.get("ip", ""), state)
-    # the Pi that serves the network waits, then goes only when the first one is healthy again
-    if now < start + c["offset_min"] * 60:
+    me = cfgm.whoami(g)
+    mates = cfgm.mates(g, me)
+    peer_ips = ",".join(g["pis"][j]["ip"] for j in mates)
+    vip = cfgm.shared_of(g, me)
+    states = {j: peer_state(g, j) for j in mates}
+    mine = holds_vip(vip)
+    # each Pi writes whether it serves the network into its maint.json, so the others know the order
+    if state.get("serving") != mine:
+        state["serving"] = mine
+        _save(STATE, state)
+    seq = order(g, me, lambda j: mine if j == me else (states.get(j) or {}).get("serving"))
+    pos = seq.index(me)
+    if pos == 0:
+        return run(c, start, peer_ips, state)
+    # a later Pi waits its turn, then goes only when every Pi before it is healthy again
+    if now < start + pos * c["offset_min"] * 60:
         return
-    ps = peer_state(g, peer) if peer.get("ip") else None
-    ok = ps and ps.get("window") == start and ps.get("state") == "done" and dns_alive(peer["ip"])
-    if not ok:
-        if now < start + c["offset_min"] * 60 + 3600 and (ps or {}).get("state") in ("running", "restarting", None):
+    for j in seq[:pos]:
+        ps = states.get(j)
+        if ps and ps.get("window") == start and ps.get("state") == "done" and dns_alive(g["pis"][j]["ip"]):
+            continue
+        if now < start + pos * c["offset_min"] * 60 + 3600 and (ps or {}).get("state") in ("running", "restarting", None):
             return
-        why = "the other Pi did not finish its maintenance in good health" if ps else "the other Pi could not be asked"
+        name = g["pis"][j]["name"]
+        why = f"{name} did not finish its maintenance in good health" if ps else f"{name} could not be asked"
         state.update(window=start, state="skipped", finished=int(now), note=why, steps=[])
         _save(STATE, state)
         audit("maint.end", "skipped", why)
         return
-    run(c, start, peer["ip"], state)
+    run(c, start, peer_ips, state)
 
 
 if __name__ == "__main__":
@@ -2142,8 +2223,466 @@ if __name__ == "__main__":
     else:
         print("usage: dpw_maint.py tick")
 DPW_MAINT
+cat > /usr/local/lib/dnspairwatch/dpw_cfg.py <<'DPW_CFG'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# The settings shared by every part: the Pis, the sites they belong to and each site's shared address.
+# A site is a place whose Pis serve the same clients, usually one home or one office. Pis at the same site
+# cover for each other, so a task that interrupts DNS on one Pi only starts when another Pi of that site answers.
+import ipaddress
+import json
+import os
+import re
+import socket
+import subprocess
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+CONFIG = os.path.join(BASE, "conf", "config.json")
+MAX_PIS = 8
+DEFAULT_SITE = "Home"
+
+DEFAULTS = {
+    "pis": [{"name": "Pi 1", "role": "Primary", "ip": "", "ssh_user": "", "site": DEFAULT_SITE},
+            {"name": "Pi 2", "role": "Secondary", "ip": "", "ssh_user": "", "site": DEFAULT_SITE}],
+    "sites": [{"name": DEFAULT_SITE, "shared_ip": ""}],
+    "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80, "login_to_view": False,
+}
+
+
+def ip(v, empty_ok=True):
+    """An IPv4 or IPv6 address in its normal written form, or '' when empty is allowed."""
+    v = (v or "").strip() if isinstance(v, str) else None
+    if v is None:
+        raise ValueError("an address must be text")
+    v = v.strip("[]")
+    if not v:
+        if empty_ok:
+            return ""
+        raise ValueError("an address is missing")
+    try:
+        a = ipaddress.ip_address(v.split("%")[0])
+    except ValueError:
+        raise ValueError(f"{v} is not an IP address like 192.168.1.10 or fd00::10") from None
+    return str(a)
+
+
+def host(a):
+    """The address as it goes into a URL: IPv6 in square brackets."""
+    return f"[{a}]" if ":" in a else a
+
+
+def family(a):
+    return socket.AF_INET6 if ":" in a else socket.AF_INET
+
+
+def _text(v, most, what):
+    if not isinstance(v, str) or any(ord(c) < 32 for c in v) or len(v.strip()) > most:
+        raise ValueError(f"{what} must be plain text of at most {most} characters")
+    return v.strip()
+
+
+def _int(v, what):
+    try:
+        return int(v)
+    except (ValueError, TypeError):
+        raise ValueError(f"{what} must be a whole number") from None
+
+
+def clean(c):
+    """Checks a settings object field by field and returns a clean copy, or raises ValueError with the reason.
+    Settings from version 29 and earlier, with exactly two Pis and one shared_ip, are read as one site."""
+    if not isinstance(c, dict):
+        raise ValueError("settings must be an object")
+    pis = c.get("pis")
+    if not isinstance(pis, list) or not 1 <= len(pis) <= MAX_PIS or not all(isinstance(p, dict) for p in pis):
+        raise ValueError(f"there must be between 1 and {MAX_PIS} Pis")
+    raw_sites = c.get("sites")
+    if raw_sites is None:
+        raw_sites = [{"name": DEFAULT_SITE, "shared_ip": c.get("shared_ip", "")}]
+    if not isinstance(raw_sites, list) or not all(isinstance(s, dict) for s in raw_sites):
+        raise ValueError("the sites must be a list")
+    shared_by = {}
+    for s in raw_sites:
+        name = _text(s.get("name", ""), 30, "a site name") or DEFAULT_SITE
+        shared_by[name] = ip(s.get("shared_ip", ""))
+    first_site = _text(raw_sites[0].get("name", ""), 30, "a site name") or DEFAULT_SITE if raw_sites else DEFAULT_SITE
+    out_pis, seen = [], set()
+    for n, p in enumerate(pis, 1):
+        q = {"name": _text(p.get("name", ""), 40, f"the name of Pi {n}") or f"Pi {n}",
+             "role": _text(p.get("role", ""), 20, f"the role of Pi {n}"),
+             "ip": ip(p.get("ip", "")),
+             "ssh_user": _text(p.get("ssh_user", ""), 32, f"the SSH user of Pi {n}"),
+             "site": _text(p.get("site", "") or first_site, 30, f"the site of Pi {n}") or first_site}
+        if q["ssh_user"] and not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", q["ssh_user"]):
+            raise ValueError(f"the SSH user of Pi {n} must be a Linux user name such as pi")
+        if p.get("port") not in (None, ""):
+            q["port"] = _int(p["port"], f"the port of Pi {n}")
+            if not 1024 <= q["port"] <= 65535:
+                raise ValueError(f"the port of Pi {n} must be between 1024 and 65535")
+        if q["ip"]:
+            key = (q["ip"], q.get("port"))
+            if key in seen:
+                raise ValueError("two Pis cannot have the same address")
+            seen.add(key)
+        out_pis.append(q)
+    sites = []
+    for p in out_pis:
+        if p["site"] not in [s["name"] for s in sites]:
+            sites.append({"name": p["site"], "shared_ip": shared_by.get(p["site"], "")})
+    pi_ips = {p["ip"] for p in out_pis if p["ip"]}
+    vips = [s["shared_ip"] for s in sites if s["shared_ip"]]
+    if len(vips) != len(set(vips)):
+        raise ValueError("two sites cannot share one shared address")
+    if any(v in pi_ips for v in vips):
+        raise ValueError("the shared address must differ from the addresses of the Pis")
+    port = _int(c.get("port", 8099), "the port")
+    if not 1024 <= port <= 65535:
+        raise ValueError("the port must be between 1024 and 65535")
+    https = c.get("https", False)
+    if not isinstance(https, bool):
+        raise ValueError("HTTPS must be on or off")
+    hot, alert = _int(c.get("hot", 70), "the warning temperature"), _int(c.get("alert", 80), "the alarm temperature")
+    if not 40 <= hot <= 95 or not hot < alert <= 100:
+        raise ValueError("the warning temperature must be 40 to 95 and the alarm higher, at most 100")
+    view = c.get("login_to_view", False)
+    if not isinstance(view, bool):
+        raise ValueError("sign in to view must be on or off")
+    return {"pis": out_pis, "sites": sites, "shared_ip": sites[0]["shared_ip"], "port": port, "https": https,
+            "hot": hot, "alert": alert, "login_to_view": view}
+
+
+def load():
+    try:
+        with open(CONFIG) as f:
+            return clean(json.load(f))
+    except (OSError, ValueError, TypeError):
+        return json.loads(json.dumps(DEFAULTS))
+
+
+# ---- who am I, and who covers for me
+
+def local_addrs():
+    out = set()
+    try:
+        r = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True, timeout=5).stdout
+        for m in re.finditer(r"\binet6? ([0-9a-fA-F.:]+)/", r):
+            out.add(str(ipaddress.ip_address(m.group(1))))
+    except (OSError, subprocess.SubprocessError, ValueError):
+        pass
+    if not out:
+        try:
+            for a in subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split():
+                out.add(ip(a))
+        except (OSError, subprocess.SubprocessError, ValueError):
+            pass
+    return out
+
+
+def whoami(c, mine=None):
+    """Which Pi in the list this machine is, found from its own addresses. 0 when none matches."""
+    mine = local_addrs() if mine is None else mine
+    for i, p in enumerate(c["pis"]):
+        if p["ip"] and p["ip"] in mine:
+            return i
+    return 0
+
+
+def site_of(c, i):
+    return c["pis"][i].get("site") or DEFAULT_SITE
+
+
+def shared_of(c, i):
+    s = site_of(c, i)
+    return next((x["shared_ip"] for x in c.get("sites", []) if x["name"] == s), "")
+
+
+def mates(c, i):
+    """The other Pis at the same site with an address: the ones that keep DNS going while this one is busy."""
+    s = site_of(c, i)
+    return [j for j, p in enumerate(c["pis"]) if j != i and p["ip"] and site_of(c, j) == s]
+
+
+def others(c, i):
+    return [j for j, p in enumerate(c["pis"]) if j != i and p["ip"]]
+
+
+def url(c, j, path=""):
+    p = c["pis"][j]
+    return f"{'https' if c['https'] else 'http'}://{host(p['ip'])}:{p.get('port') or c['port']}{path}"
+
+
+def reporter(c, down, alive):
+    """Of several Pis watching each other, only one reports that Pi `down` is down: the first in the list,
+    other than `down`, that answers. `alive` maps index to True or False as this Pi sees it."""
+    for j, p in enumerate(c["pis"]):
+        if j != down and p["ip"] and alive.get(j):
+            return j
+    return None
+
+
+if __name__ == "__main__":
+    import sys
+    c = load()
+    me = whoami(c)
+    if sys.argv[1:] == ["shared"]:
+        print("\n".join(s["shared_ip"] for s in c["sites"] if s["shared_ip"]))
+    elif sys.argv[1:] == ["mates"]:
+        print(",".join(c["pis"][j]["ip"] for j in mates(c, me)))
+    elif sys.argv[1:] == ["me"]:
+        print(json.dumps({"index": me, "pi": c["pis"][me], "site": site_of(c, me), "shared_ip": shared_of(c, me),
+                          "mates": [c["pis"][j]["ip"] for j in mates(c, me)]}))
+    else:
+        print("usage: dpw_cfg.py shared | mates | me")
+DPW_CFG
+cat > /usr/local/lib/dnspairwatch/dpw_failover.py <<'DPW_FAILOVER_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# Optional failover with keepalived, set up by the installer with DPW_FAILOVER=1. The Pis of a site share one
+# address. The first Pi of the site in the settings is the main one and takes the address back 60 seconds after
+# it is healthy again. A Pi only counts as healthy while pihole-FTL runs and answers a DNS question, so a Pi whose
+# DNS stopped hands the address on even though the Pi itself is still up.
+#
+#   dpw_failover.py check     what setup would do, changes nothing
+#   dpw_failover.py setup     writes /etc/keepalived/keepalived.conf and starts keepalived
+#   dpw_failover.py remove    removes a configuration this script wrote, leaves any other one alone
+#   dpw_failover.py notify    called by keepalived on every change of state
+import hashlib
+import ipaddress
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import time
+import urllib.request
+
+sys.path.insert(0, os.environ.get("DPW_LIB") or os.path.dirname(os.path.abspath(__file__)))
+import dpw_cfg as cfgm  # noqa: E402
+
+KA_DIR = os.environ.get("DPW_KA_DIR") or "/etc/keepalived"
+KA_CONF = os.path.join(KA_DIR, "keepalived.conf")
+LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
+CHECK = os.path.join(LIB, "keepalived-check.sh")
+STATE = os.path.join(cfgm.BASE, "www", "keepalived.json")
+MARK = "# Written by DNS Pair Watch."
+
+
+def ours(path=KA_CONF):
+    try:
+        with open(path) as f:
+            return MARK in f.read(4000)
+    except OSError:
+        return False
+
+
+def iface_of(addr):
+    """The network interface that carries this Pi's own address, and that address's prefix length."""
+    out = subprocess.run(["ip", "-o", "addr", "show"], capture_output=True, text=True).stdout
+    for line in out.splitlines():
+        m = re.search(r"^\d+:\s+(\S+)\s+inet6?\s+([0-9a-fA-F.:]+)/(\d+)", line)
+        if m and str(ipaddress.ip_address(m.group(2))) == addr:
+            return m.group(1).split("@")[0], int(m.group(3))
+    return None, None
+
+
+def vrid(vip):
+    """The VRRP router id: the same on every Pi of a site, worked out from the shared address."""
+    return int(hashlib.sha256(vip.encode()).hexdigest(), 16) % 254 + 1
+
+
+def in_use_by_stranger(c, vip):
+    """True when some device answers on the shared address and it is not one of our Pis. A Pi of this site that
+    already holds it (set up first) answers with its DNS Pair Watch page, which is fine."""
+    fam = "-6" if ":" in vip else "-4"
+    answered = subprocess.run(["ping", fam, "-c", "2", "-W", "1", vip], capture_output=True).returncode == 0
+    if not answered or vip in cfgm.local_addrs():
+        return False
+    try:
+        with urllib.request.urlopen(f"http://{cfgm.host(vip)}:{c['port']}/version.json", timeout=4) as r:
+            return "version" not in json.load(r)
+    except Exception:
+        pass
+    try:
+        import ssl
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        with urllib.request.urlopen(f"https://{cfgm.host(vip)}:{c['port']}/version.json", timeout=4, context=ctx) as r:
+            return "version" not in json.load(r)
+    except Exception:
+        return True
+
+
+def plan(c=None):
+    """Works out the keepalived configuration for this Pi, or raises ValueError with the reason it cannot."""
+    c = c or cfgm.load()
+    me = cfgm.whoami(c)
+    my_ip = c["pis"][me]["ip"]
+    vip = cfgm.shared_of(c, me)
+    site = cfgm.site_of(c, me)
+    if not my_ip:
+        raise ValueError("this Pi has no address in the settings yet")
+    if not vip:
+        raise ValueError(f"the site {site} has no shared address, set DPW_SHARED_IP or set it in Settings")
+    members = [me] + cfgm.mates(c, me)
+    members.sort()
+    peers = [c["pis"][j]["ip"] for j in members if j != me]
+    if not peers:
+        raise ValueError(f"no other Pi of the site {site} has an address yet, failover needs at least two Pis")
+    fam = ":" in vip
+    if any((":" in a) != fam for a in [my_ip] + peers):
+        raise ValueError("the shared address and the addresses of the Pis must all be IPv4 or all IPv6")
+    dev, plen = iface_of(my_ip)
+    if not dev:
+        raise ValueError(f"{my_ip} is not an address of this machine, check the settings")
+    rank = members.index(me)
+    return {"me": c["pis"][me]["name"], "site": site, "ip": my_ip, "vip": vip, "dev": dev, "prefix": plen,
+            "peers": peers, "priority": 150 - 10 * rank, "main": rank == 0, "vrid": vrid(vip),
+            "pass": hashlib.sha256(("dpw" + vip + site).encode()).hexdigest()[:8]}
+
+
+def render(p):
+    return f"""{MARK} install.sh --uninstall removes it again.
+# Site {p['site']}: {p['me']} is the {'main' if p['main'] else 'backup'} Pi for {p['vip']}.
+global_defs {{
+    router_id dpw_{re.sub(r'[^A-Za-z0-9]', '_', p['me'])}
+    enable_script_security
+    script_user root
+}}
+
+vrrp_script dpw_dns {{
+    script "{CHECK}"
+    interval 5
+    timeout 4
+    fall 2
+    rise 2
+}}
+
+vrrp_instance DPW_DNS {{
+    state BACKUP
+    interface {p['dev']}
+    virtual_router_id {p['vrid']}
+    priority {p['priority']}
+    advert_int 1
+    preempt_delay 60
+    unicast_src_ip {p['ip']}
+    unicast_peer {{
+{chr(10).join('        ' + a for a in p['peers'])}
+    }}
+    authentication {{
+        auth_type PASS
+        auth_pass {p['pass']}
+    }}
+    virtual_ipaddress {{
+        {p['vip']}/{p['prefix']} dev {p['dev']}
+    }}
+    track_script {{
+        dpw_dns
+    }}
+    notify "{os.path.join(LIB, 'keepalived-notify.sh')}"
+}}
+"""
+
+
+def setup(replace=False):
+    c = cfgm.load()
+    p = plan(c)
+    if shutil.which("keepalived") is None:
+        subprocess.run(["apt-get", "install", "-y", "keepalived"], check=True)
+    if os.path.exists(KA_CONF) and not ours() and not replace:
+        raise ValueError(f"{KA_CONF} exists and was not written by DNS Pair Watch. It stays as it is. "
+                         "Set DPW_FAILOVER_REPLACE=1 to replace it, a copy of it is kept")
+    if in_use_by_stranger(c, p["vip"]):
+        raise ValueError(f"{p['vip']} already answers on the network and it is not one of your Pis. "
+                         "Choose a free address for the shared address")
+    os.makedirs(KA_DIR, exist_ok=True)
+    if os.path.exists(KA_CONF) and not ours():
+        keep = f"{KA_CONF}.before-dns-pair-watch-{time.strftime('%Y%m%d-%H%M%S')}"
+        shutil.copy2(KA_CONF, keep)
+        print(f"Your keepalived configuration is kept as {keep}")
+    tmp = KA_CONF + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(render(p))
+    os.chmod(tmp, 0o640)
+    test = subprocess.run(["keepalived", "-t", "-f", tmp], capture_output=True, text=True)
+    if test.returncode not in (0,) and "unknown" not in (test.stderr or "").lower():
+        os.remove(tmp)
+        raise ValueError("keepalived does not accept the configuration: " + (test.stderr.strip().splitlines() or ["?"])[-1])
+    os.replace(tmp, KA_CONF)
+    subprocess.run(["systemctl", "enable", "keepalived"], capture_output=True)
+    subprocess.run(["systemctl", "restart", "keepalived"], check=True)
+    return p
+
+
+def remove():
+    if not ours():
+        return "keepalived was not set up by DNS Pair Watch, nothing changed"
+    subprocess.run(["systemctl", "stop", "keepalived"], capture_output=True)
+    subprocess.run(["systemctl", "disable", "keepalived"], capture_output=True)
+    keep = sorted(f for f in os.listdir(KA_DIR) if f.startswith("keepalived.conf.before-dns-pair-watch-"))
+    os.remove(KA_CONF)
+    if keep:
+        shutil.copy2(os.path.join(KA_DIR, keep[-1]), KA_CONF)
+        subprocess.run(["systemctl", "enable", "--now", "keepalived"], capture_output=True)
+        return f"the keepalived configuration from before DNS Pair Watch is back, from {keep[-1]}"
+    return "keepalived is stopped and its DNS Pair Watch configuration removed"
+
+
+def notify(args):
+    """keepalived calls: notify TYPE NAME STATE PRIORITY. The state goes to the dashboard."""
+    state = (args[2] if len(args) > 2 else "").upper()
+    os.makedirs(os.path.dirname(STATE), exist_ok=True)
+    tmp = STATE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump({"state": state, "since": int(time.time()), "ours": ours()}, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, STATE)
+
+
+if __name__ == "__main__":
+    cmd = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        if cmd == "check":
+            p = plan()
+            print(f"{p['me']} would be the {'main' if p['main'] else 'backup'} Pi for {p['vip']} at the site {p['site']}, "
+                  f"priority {p['priority']}, on {p['dev']}, with {', '.join(p['peers'])}")
+        elif cmd == "setup":
+            p = setup(os.environ.get("DPW_FAILOVER_REPLACE") == "1")
+            print(f"Failover set up: {p['me']} is the {'main' if p['main'] else 'backup'} Pi for {p['vip']}. "
+                  "Run the installer with DPW_FAILOVER=1 on every Pi of the site.")
+        elif cmd == "remove":
+            print(remove())
+        elif cmd == "notify":
+            notify(sys.argv[2:])
+        else:
+            print("usage: dpw_failover.py check | setup | remove")
+    except ValueError as e:
+        print(f"Failover not set up: {e}.")
+        sys.exit(2)
+DPW_FAILOVER_PY_EOF
+cat > /usr/local/lib/dnspairwatch/keepalived-check.sh <<'DPW_KACHECK'
+#!/bin/bash
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# keepalived runs this every 5 seconds. This Pi counts as healthy only while pihole-FTL runs and answers a DNS
+# question here, so a Pi whose DNS stopped hands the shared address on even when the Pi itself is still up.
+pidof pihole-FTL >/dev/null 2>&1 || exit 1
+dig +time=1 +tries=1 @127.0.0.1 pi.hole A 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)' || exit 1
+exit 0
+DPW_KACHECK
+cat > /usr/local/lib/dnspairwatch/keepalived-notify.sh <<'DPW_KANOTIFY'
+#!/bin/bash
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# keepalived calls this on every change of state (MASTER, BACKUP or FAULT), which the dashboard then shows.
+exec /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_failover.py notify "$@"
+DPW_KANOTIFY
+chown root:root /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh
+chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh
 echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
-chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/allowed_signers
+chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/dpw_cfg.py /usr/local/lib/dnspairwatch/dpw_failover.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -2153,12 +2692,8 @@ cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 D=/var/lib/dnspairwatch
 F=$D/www/data.csv
 # the shared address that moves between the Pis on failover (keepalived), from the settings file
-SHARED=$(python3 -c 'import json, ipaddress, sys
-try:
-    v = json.load(open(sys.argv[1])).get("shared_ip") or ""
-    print(ipaddress.IPv4Address(v) if v else "")
-except Exception:
-    pass' "$D/conf/config.json" 2>/dev/null)
+# every site's shared address: a Pi serves the network when it holds its own site's one
+SHARED=$(python3 /usr/local/lib/dnspairwatch/dpw_cfg.py shared 2>/dev/null)
 H="ts,temp,dns_ok,dns_ms,throttled,ph_updates,os_updates,uptime,fan_rpm,volts,watts,nvme_temp,vip"
 if [ -s "$F" ]; then
   cur=$(head -1 "$F")
@@ -2217,7 +2752,10 @@ for h in /sys/class/hwmon/hwmon*; do
 done
 # does this Pi hold the shared address right now
 vip=
-[ -n "$SHARED" ] && vip=$(ip -4 -o addr show 2>/dev/null | grep -cF " $SHARED/")
+if [ -n "$SHARED" ]; then
+  vip=0
+  for v in $SHARED; do ip -o addr show 2>/dev/null | grep -qF " $v/" && vip=1; done
+fi
 echo "$ts,$temp,$ok,$ms,$thr,$ph,${os:-0},$up,$fan,$volts,$watts,$nvt,$vip" >> "$F"
 # keep about 400 days (720 samples a day), trimmed in one go when it grows past that
 if [ "$(wc -l < "$F")" -gt 295000 ]; then
@@ -2262,6 +2800,7 @@ import dpw_backup as bkp  # noqa: E402  backup destinations
 import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 import dpw_report  # noqa: E402  the monthly availability report
 import dpw_maint  # noqa: E402  the maintenance window
+import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -2281,77 +2820,9 @@ NO_PEER = {"backup", "backup-test", "dpw-update"}      # tasks that cannot inter
 _last_refresh = [0.0]
 
 
-DEFAULTS = {
-    "pis": [{"name": "Pi 1", "role": "Primary", "ip": "", "ssh_user": ""}, {"name": "Pi 2", "role": "Secondary", "ip": "", "ssh_user": ""}],
-    "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80, "login_to_view": False,
-}
-
-
-def _ip(v, empty_ok=True):
-    v = (v or "").strip() if isinstance(v, str) else None
-    if v is None:
-        raise ValueError("an address must be text")
-    if not v:
-        if empty_ok:
-            return ""
-        raise ValueError("an address is missing")
-    try:
-        return str(ipaddress.IPv4Address(v))
-    except ValueError:
-        raise ValueError(f"{v} is not an IPv4 address like 192.168.1.10") from None
-
-
-def _text(v, most, what):
-    if not isinstance(v, str) or any(ord(c) < 32 for c in v) or len(v.strip()) > most:
-        raise ValueError(f"{what} must be plain text of at most {most} characters")
-    return v.strip()
-
-
-def _int(v, what):
-    try:
-        return int(v)
-    except (ValueError, TypeError):
-        raise ValueError(f"{what} must be a whole number") from None
-
-
-def clean_config(c):
-    """Checks a settings object field by field and returns a clean copy, or raises ValueError with the reason."""
-    if not isinstance(c, dict):
-        raise ValueError("settings must be an object")
-    pis = c.get("pis")
-    if not isinstance(pis, list) or len(pis) != 2 or not all(isinstance(p, dict) for p in pis):
-        raise ValueError("there must be exactly two Pis")
-    out_pis = []
-    for n, p in enumerate(pis, 1):
-        q = {"name": _text(p.get("name", ""), 40, f"the name of Pi {n}") or f"Pi {n}",
-             "role": _text(p.get("role", ""), 20, f"the role of Pi {n}"),
-             "ip": _ip(p.get("ip", "")),
-             "ssh_user": _text(p.get("ssh_user", ""), 32, f"the SSH user of Pi {n}")}
-        if q["ssh_user"] and not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", q["ssh_user"]):
-            raise ValueError(f"the SSH user of Pi {n} must be a Linux user name such as pi")
-        if p.get("port") not in (None, ""):
-            q["port"] = _int(p["port"], f"the port of Pi {n}")
-            if not 1024 <= q["port"] <= 65535:
-                raise ValueError(f"the port of Pi {n} must be between 1024 and 65535")
-        out_pis.append(q)
-    if out_pis[0]["ip"] and out_pis[0]["ip"] == out_pis[1]["ip"] and out_pis[0].get("port") == out_pis[1].get("port"):
-        raise ValueError("the two Pis cannot have the same address")
-    shared = _ip(c.get("shared_ip", ""))
-    if shared and shared in (out_pis[0]["ip"], out_pis[1]["ip"]):
-        raise ValueError("the shared address must differ from the addresses of the Pis")
-    port = _int(c.get("port", 8099), "the port")
-    if not 1024 <= port <= 65535:
-        raise ValueError("the port must be between 1024 and 65535")
-    https = c.get("https", False)
-    if not isinstance(https, bool):
-        raise ValueError("HTTPS must be on or off")
-    hot, alert = _int(c.get("hot", 70), "the warning temperature"), _int(c.get("alert", 80), "the alarm temperature")
-    if not 40 <= hot <= 95 or not hot < alert <= 100:
-        raise ValueError("the warning temperature must be 40 to 95 and the alarm higher, at most 100")
-    view = c.get("login_to_view", False)
-    if not isinstance(view, bool):
-        raise ValueError("sign in to view must be on or off")
-    return {"pis": out_pis, "shared_ip": shared, "port": port, "https": https, "hot": hot, "alert": alert, "login_to_view": view}
+DEFAULTS = cfgm.DEFAULTS
+_ip = cfgm.ip
+clean_config = cfgm.clean
 
 
 def load_config():
@@ -2395,13 +2866,12 @@ def cert_info():
 
 
 def pair_addresses(c):
-    names = set()
-    try:
-        names.update(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
-    except (OSError, subprocess.SubprocessError):
-        pass
-    names.update(x for x in [c["shared_ip"], c["pis"][0]["ip"], c["pis"][1]["ip"], "127.0.0.1"] if x)
-    return sorted(n for n in names if ":" not in n)
+    """This Pi's own addresses, its own entry in the settings and its site's shared address: the names its
+    certificate covers. Link local IPv6 addresses are left out, browsers cannot use them in a URL."""
+    me = whoami(c)
+    names = {a for a in cfgm.local_addrs() if not ipaddress.ip_address(a).is_link_local}
+    names.update(x for x in [cfgm.shared_of(c, me), c["pis"][me]["ip"], "127.0.0.1"] if x)
+    return sorted(names)
 
 
 def make_cert(c):
@@ -2637,31 +3107,43 @@ def cached(key, ttl, fn):
 PEER_CA = os.path.join(BASE, "conf", "peer_ca.pem")
 
 
-def peer_get(c, me, path, token):
-    p = c["pis"][1 - me]
+def peer_get(c, j, path, token):
+    p = c["pis"][j]
     if not p["ip"]:
         return None
     scheme = "https" if c["https"] else "http"
-    url = f"{scheme}://{p['ip']}:{p.get('port') or c['port']}{path}"
+    url = cfgm.url(c, j, path)
     ctx = None
     if scheme == "https":
-        if not os.path.exists(PEER_CA):
+        pin = PEER_CA if j == _first_peer(c) else os.path.join(os.path.dirname(PEER_CA), f"peer_ca_{re.sub(r'[^0-9a-f.]', '_', p['ip'].lower())}.pem")
+        if not os.path.exists(pin):
             raw = _ssl.create_default_context()
             raw.check_hostname, raw.verify_mode = False, _ssl.CERT_NONE
-            with urllib.request.urlopen(url.split(path)[0] + "/api/ca", timeout=10, context=raw) as r:
-                open(PEER_CA, "wb").write(r.read())
+            with urllib.request.urlopen(cfgm.url(c, j, "/api/ca"), timeout=10, context=raw) as r:
+                open(pin, "wb").write(r.read())
+        if not os.path.exists(PEER_CA):
+            open(PEER_CA, "wb").write(open(pin, "rb").read())
         ctx = _ssl.create_default_context(cafile=PEER_CA)
+        for extra in sorted(f for f in os.listdir(os.path.dirname(PEER_CA)) if f.startswith("peer_ca_")):
+            ctx.load_verify_locations(os.path.join(os.path.dirname(PEER_CA), extra))
     req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token} if token else {})
     with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
         return r.read()
 
 
-def report(month, token, peer_token, user):
+def _first_peer(c):
+    o = cfgm.others(c, whoami(c))
+    return o[0] if o else None
+
+
+def report(month, token, peer_tokens, user):
+    """peer_tokens: index of a Pi -> the session token this browser holds for it."""
     c = load_config()
     me = whoami(c)
     frm, to = dpw_report.month_range(month)
-    names = [c["pis"][0]["name"], c["pis"][1]["name"]]
-    rows, drills, audits, chains = [[], []], [[], []], [[], []], [{}, {}]
+    n = len(c["pis"])
+    names = [p["name"] for p in c["pis"]]
+    rows, drills, audits, chains = [[] for _ in range(n)], [[] for _ in range(n)], [[] for _ in range(n)], [{} for _ in range(n)]
     rows[me] = [(r[0], r[2], r[12]) for r in DATA.window(frm, to)]
     try:
         drills[me] = json.load(open(os.path.join(WWW, "drills.json")))
@@ -2669,21 +3151,23 @@ def report(month, token, peer_token, user):
         pass
     audits[me] = sec.audit_read(frm, to)
     chains[me] = sec.audit_verify()
-    other = 1 - me
-    if c["pis"][other]["ip"]:
+    for other in cfgm.others(c, me):
+        peer_token = peer_tokens.get(other, "")
         try:
-            for line in peer_get(c, me, f"/api/raw?from={frm}&to={to}", peer_token).decode().splitlines()[1:]:
+            for line in peer_get(c, other, f"/api/raw?from={frm}&to={to}", peer_token).decode().splitlines()[1:]:
                 v = dict(zip(COLS, line.split(",")))
                 rows[other].append((int(v["ts"]), v.get("dns_ok") == "1", int(v["vip"]) if v.get("vip") not in (None, "") else None))
             try:
-                drills[other] = json.loads(peer_get(c, me, "/drills.json", peer_token))
+                drills[other] = json.loads(peer_get(c, other, "/drills.json", peer_token))
             except Exception:
                 pass
-            a = json.loads(peer_get(c, me, f"/api/audit?from={frm}&to={to}&limit=5000", peer_token))
+            a = json.loads(peer_get(c, other, f"/api/audit?from={frm}&to={to}&limit=5000", peer_token))
             audits[other], chains[other] = a.get("entries", []), a.get("verify", {})
         except Exception as e:
             chains[other] = {"ok": False, "entries": 0, "broken_at": 0, "why": f"not reachable: {str(e)[:80]}"}
-    return dpw_report.build(month, names, rows, drills, audits, chains, c["shared_ip"], user)
+    sites = [cfgm.site_of(c, i) for i in range(n)]
+    return dpw_report.build(month, names, rows, drills, audits, chains, ", ".join(s["shared_ip"] for s in c["sites"] if s["shared_ip"]), user,
+                            sites=sites)
 
 
 def metrics():
@@ -2820,30 +3304,35 @@ def qseries(frm, to, step):
         con.close()
 
 
+_who = [0.0, None, 0]
+
+
 def whoami(c):
-    """Which of the two Pis this is, found from this machine's own addresses."""
-    try:
-        mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
-    except (OSError, subprocess.SubprocessError):
-        mine = set()
-    for i, p in enumerate(c["pis"]):
-        if p["ip"] and p["ip"] in mine:
-            return i
-    return 0
+    """Which Pi in the list this is, found from this machine's own addresses (asked at most once a minute)."""
+    key = json.dumps([p["ip"] for p in c["pis"]])
+    if time.time() - _who[0] > 60 or _who[1] != key:
+        _who[:] = [time.time(), key, cfgm.whoami(c)]
+    return _who[2]
 
 
 def alert_loop():
     """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
     did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
-    peer_down = 0
+    down = {}
     while True:
         time.sleep(60)
         try:
             c = load_config()
             me = whoami(c)
-            other = c["pis"][1 - me]
-            if other["ip"]:
-                peer_down = 0 if watch.dns_alive(other["ip"]) else peer_down + 1
+            alive = {me: True}
+            for j in cfgm.others(c, me):
+                ok = watch.dns_alive(c["pis"][j]["ip"])
+                alive[j] = ok
+                down[c["pis"][j]["ip"]] = 0 if ok else down.get(c["pis"][j]["ip"], 0) + 1
+            # every Pi watches every other one, and only the first Pi in the list that still answers reports
+            # a Pi that went down, so one outage gives one message, not one from each Pi
+            peers = [{"ip": c["pis"][j]["ip"], "name": c["pis"][j]["name"], "down": down.get(c["pis"][j]["ip"], 0),
+                      "quiet": cfgm.reporter(c, j, alive) != me} for j in cfgm.others(c, me)]
             try:
                 info = json.load(open(os.path.join(WWW, "info.json")))
             except (OSError, ValueError):
@@ -2854,8 +3343,8 @@ def alert_loop():
                 pass
             if SERVING_HTTPS:
                 info["cert"] = cert_info() or {}
-            watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
-                           {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
+            mine = dict(c, shared_ip=cfgm.shared_of(c, me))
+            watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
         except Exception as e:
             try:
                 sec.audit("alert.check", "failed", "system", "", str(e)[:200])
@@ -2972,9 +3461,11 @@ def csp():
         for i, p in enumerate(c["pis"]):
             if p["ip"]:
                 port = p.get("port") or c["port"]
-                hosts += [f"http://{p['ip']}:{port}", f"https://{p['ip']}:{port}"]
-        if c["shared_ip"]:
-            hosts += [f"http://{c['shared_ip']}:{c['port']}", f"https://{c['shared_ip']}:{c['port']}"]
+                hosts += [f"http://{cfgm.host(p['ip'])}:{port}", f"https://{cfgm.host(p['ip'])}:{port}"]
+        for site in c["sites"]:
+            if site["shared_ip"]:
+                h = cfgm.host(site["shared_ip"])
+                hosts += [f"http://{h}:{c['port']}", f"https://{h}:{c['port']}"]
         _csp[0] = ("default-src 'self'; script-src 'self' " + " ".join(sorted(hashes)) + "; style-src 'self' 'unsafe-inline'; "
                    "img-src 'self' data: blob:; connect-src 'self' https://api.github.com " + " ".join(hosts) + "; "
                    "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
@@ -3001,7 +3492,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         super().end_headers()
 
     def _ip(self):
-        return self.client_address[0]
+        a = self.client_address[0]
+        return a[7:] if a.startswith("::ffff:") else a
+
+    def _peer_tokens(self):
+        """X-DPW-Peers: JSON {index: token} for every other Pi. X-DPW-Peer, from version 28, is the token
+        for the other Pi of a pair."""
+        out = {}
+        try:
+            for k, v in json.loads(self.headers.get("X-DPW-Peers") or "{}").items():
+                if str(k).isdigit() and isinstance(v, str) and len(v) < 200:
+                    out[int(k)] = v
+        except ValueError:
+            pass
+        old = self.headers.get("X-DPW-Peer", "")
+        if old and not out:
+            c = load_config()
+            o = cfgm.others(c, whoami(c))
+            if o:
+                out[o[0]] = old
+        return out
 
     def _token(self):
         h = self.headers.get("Authorization", "")
@@ -3098,7 +3608,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 month = q.get("month", [time.strftime("%Y-%m")])[0]
                 if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", month):
                     return self._json(400, {"error": "Give the month as YYYY-MM"})
-                rep = report(month, self._token(), self.headers.get("X-DPW-Peer", ""), s["user"])
+                rep = report(month, self._token(), self._peer_tokens(), s["user"])
                 if u.path == "/api/report":
                     return self._json(200, rep)
                 data = dpw_report.pdf(rep)
@@ -3206,7 +3716,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-DPW-Peer")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-DPW-Peer, X-DPW-Peers")
         self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
@@ -3301,13 +3811,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         return self._json(200, {"saved": True, "restart": restart})
 
     def _action(self, body, now):
-        action, peer = body.get("action"), body.get("peer", "")
+        action = body.get("action")
         if action not in ACTIONS:
             return self._json(400, {"error": "Unknown action"})
-        parts = peer.split(".") if isinstance(peer, str) else []
-        if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
-            return self._json(400, {"error": "Bad address for the other Pi"})
-        req = {"action": action, "peer": peer, "user": self._user}
+        # the Pis that keep DNS going meanwhile are the other Pis of this site, taken from the settings,
+        # so a page cannot point the safety check at an address of its own choosing
+        c = load_config()
+        me = whoami(c)
+        peer = ",".join(c["pis"][j]["ip"] for j in cfgm.mates(c, me))
+        if action not in NO_PEER and not peer:
+            return self._json(400, {"error": "No other Pi at this site is set up to answer DNS meanwhile"})
+        req = {"action": action, "peer": peer, "user": self._user, "shared_ip": cfgm.shared_of(c, me)}
         if action == "backup-test":
             dest = body.get("dest", "")
             if not isinstance(dest, str) or not re.fullmatch(r"[a-z0-9]{8}", dest):
@@ -3519,11 +4033,24 @@ class Server(http.server.ThreadingHTTPServer):
         super().finish_request(request, client_address)
 
 
+class Server6(Server):
+    """Listens on IPv6 and IPv4 at once, so a Pi is reachable on either kind of address."""
+    address_family = socket.AF_INET6
+
+    def server_bind(self):
+        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
+        super().server_bind()
+
+
 def main():
     global SERVING_HTTPS
     c = load_config()
     port = int(os.environ.get("DPW_PORT") or os.environ.get("PIWATCH_PORT") or c["port"])
-    srv = Server(("0.0.0.0", port), functools.partial(Handler, directory=WWW))
+    handler = functools.partial(Handler, directory=WWW)
+    try:
+        srv = Server6(("::", port), handler)
+    except OSError:
+        srv = Server(("0.0.0.0", port), handler)          # IPv6 switched off on this machine
     srv.tls = None
     if c["https"]:
         cert, key = cert_paths()
@@ -4259,6 +4786,22 @@ if neb:
             pass
 info["nebula"] = neb
 
+# ---- keepalived: running or not, and the state it reported last (main, backup or fault)
+if shutil.which("keepalived") or os.path.exists("/etc/keepalived/keepalived.conf"):
+    ka = {"active": sh("systemctl is-active keepalived") == "active", "ours": False, "state": None, "since": None}
+    try:
+        ka["ours"] = "# Written by DNS Pair Watch." in open("/etc/keepalived/keepalived.conf").read(4000)
+    except OSError:
+        pass
+    try:
+        k = json.load(open(os.path.join(WWW, "keepalived.json")))
+        ka["state"], ka["since"] = k.get("state"), k.get("since")
+    except (OSError, ValueError):
+        pass
+    info["keepalived"] = ka
+else:
+    info["keepalived"] = None
+
 # ---- backup destinations: the public half of the key rsync uses, and the cloud remotes rclone knows
 try:
     targets = json.load(open(os.path.join(BASE, "conf", "backup_targets.json"))).get("targets", [])
@@ -4310,7 +4853,8 @@ cat > /usr/local/bin/dnspairwatch-action <<'DPW_ACTION'
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a maintenance task the dashboard asked for (started by dnspairwatch-action.path as root):
 # pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, nebula-sync, reboot or backup.
-# Every task that can interrupt DNS only starts when the other Pi answers DNS, so the network is never left without one.
+# Every task that can interrupt DNS only starts when another Pi of the same site answers DNS, so the network is never
+# left without one. The server fills in those Pis from the settings, as a comma separated list.
 . /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
 S=$D/www/action.json
@@ -4320,7 +4864,8 @@ req=$(cat "$R" 2>/dev/null)
 rm -f "$R"
 field() { echo "$req" | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
 action=$(field action)
-peer=$(field peer | tr -dc '0-9.')
+peer=$(field peer | tr -dc '0-9a-fA-F.:,')
+shared=$(field shared_ip | tr -dc '0-9a-fA-F.:')
 user=$(field user | tr -dc 'a-z0-9._-')
 SEC=/usr/local/lib/dnspairwatch/dpw_sec.py
 # every task ends with its result in the audit trail, whichever way the script leaves
@@ -4352,12 +4897,16 @@ os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
+# true when at least one of the Pis in the comma separated list answers DNS
+probe_any() { local a; for a in ${1//,/ }; do probe "$a" && return 0; done; return 1; }
+# true when every Pi in the list answers DNS
+probe_all() { local a; for a in ${1//,/ }; do probe "$a" || return 1; done; return 0; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
 case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
-  state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
+if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
+  state action=$action state=refused started=$start finished=$(date +%s) "note=no other Pi at this site (${peer:-none set up}) is answering DNS, so nothing was changed"
   exit 0
 fi
 if [ "$action" = pihole-up ] && [ -n "$PH_CONTAINER" ]; then
@@ -4473,8 +5022,9 @@ case "$action" in
   failover-drill)
     # proves the handover: pause keepalived here, time how long until the other Pi answers on the shared
     # address, then resume keepalived and time the way back. keepalived is always resumed, whatever happens.
-    VIP=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("shared_ip") or "")' "$D/conf/config.json" 2>/dev/null)
-    has_vip() { ip -o -4 addr show 2>/dev/null | grep -qw "$VIP"; }
+    VIP=$shared
+    [ -n "$VIP" ] || VIP=$(python3 /usr/local/lib/dnspairwatch/dpw_cfg.py me 2>/dev/null | python3 -c 'import json, sys; print(json.load(sys.stdin).get("shared_ip") or "")' 2>/dev/null)
+    has_vip() { ip -o addr show 2>/dev/null | grep -qF " $VIP/"; }
     answers() { dig +time=1 +tries=1 @"$VIP" pi.hole A 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)'; }
     ms() { date +%s%3N; }
     : > "$LOG"
@@ -4547,8 +5097,8 @@ PY
       if [ "$st" = done ] && [ -n "$peer" ]; then
         # a full sync restarts Pi-hole on the replica, so wait until it answers again
         ok=
-        for k in $(seq 1 15); do probe "$peer" && { ok=1; break; }; sleep 2; done
-        [ -n "$ok" ] || { st=failed; note="the sync completed, but the other Pi ($peer) is not answering DNS 30 seconds later"; }
+        for k in $(seq 1 15); do probe_all "$peer" && { ok=1; break; }; sleep 2; done
+        [ -n "$ok" ] || { st=failed; note="the sync completed, but not every other Pi of this site ($peer) is answering DNS 30 seconds later"; }
       fi
     fi
     ;;
@@ -4624,7 +5174,220 @@ if [ -s "$T" ] && grep -q '"id"' "$T"; then
   python3 /usr/local/lib/dnspairwatch/dpw_backup.py push "$B/$newest" || true
 fi
 DPW_BACKUP
-chmod 755 /usr/local/bin/dnspairwatch-collect /usr/local/bin/dnspairwatch-web /usr/local/bin/dnspairwatch-info /usr/local/bin/dnspairwatch-gravity /usr/local/bin/dnspairwatch-refresh /usr/local/bin/dnspairwatch-action /usr/local/bin/dnspairwatch-backup
+cat > /usr/local/bin/dnspairwatch-doctor <<'DPW_DOCTOR'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# The self check: sudo dnspairwatch-doctor
+# Goes through everything DNS Pair Watch relies on, on this Pi and towards the other Pis, and says for each
+# whether it is fine, worth a look, or broken, with what to do. It changes nothing. --json gives the same as JSON.
+# The exit code is 0 when nothing is broken, 1 when something is.
+import json
+import os
+import shutil
+import ssl
+import subprocess
+import sys
+import time
+import urllib.request
+
+LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
+sys.path.insert(0, LIB)
+import dpw_cfg as cfgm  # noqa: E402
+
+BASE = cfgm.BASE
+WWW = os.path.join(BASE, "www")
+OK, WARN, FAIL = "ok", "warn", "FAIL"
+results = []
+
+
+def add(level, what, detail="", fix=""):
+    results.append({"level": level, "what": what, "detail": detail, "fix": fix})
+
+
+def run(cmd, timeout=10):
+    try:
+        r = subprocess.run(cmd, shell=isinstance(cmd, str), capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        return 1, ""
+
+
+def load(path, default=None):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def fetch(url, timeout=6):
+    ctx = None
+    if url.startswith("https"):
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    with urllib.request.urlopen(url, timeout=timeout, context=ctx) as r:
+        return json.load(r)
+
+
+def age(sec):
+    return f"{int(sec)} s" if sec < 120 else f"{int(sec // 60)} min" if sec < 7200 else f"{sec / 3600:.1f} h"
+
+
+def check():
+    try:
+        version = load(os.path.join(WWW, "version.json"), {}).get("version", "?")
+    except AttributeError:
+        version = "?"
+    # ---- settings and who this Pi is
+    try:
+        with open(cfgm.CONFIG) as f:
+            c = cfgm.clean(json.load(f))
+        add(OK, "Settings are valid", f"{len(c['pis'])} Pi(s) at {len(c['sites'])} site(s)")
+    except (OSError, ValueError) as e:
+        c = cfgm.load()
+        add(FAIL, "Settings", str(e), "save the settings again from the dashboard, or run the installer once more")
+    mine = cfgm.local_addrs()
+    me = cfgm.whoami(c, mine)
+    if c["pis"][me]["ip"] in mine:
+        add(OK, "This Pi is in the settings", f"{c['pis'][me]['name']}, {c['pis'][me]['ip']}, site {cfgm.site_of(c, me)}")
+    else:
+        add(FAIL, "This Pi is not in the settings", f"none of its addresses ({', '.join(sorted(mine)) or 'none found'}) is listed",
+            "add this Pi's address in Settings and save to every Pi")
+    # ---- Pi-hole itself
+    code, _ = run("pidof pihole-FTL")
+    add(OK if code == 0 else FAIL, "Pi-hole runs", "" if code == 0 else "pihole-FTL is not running",
+        "" if code == 0 else "sudo systemctl restart pihole-FTL, or restart its Docker container")
+    code, out = run("dig +time=2 +tries=1 @127.0.0.1 pi.hole A")
+    good = "status: NOERROR" in out or "status: NXDOMAIN" in out
+    add(OK if good else FAIL, "DNS answers on this Pi", "" if good else "no answer from 127.0.0.1",
+        "" if good else "check Pi-hole, sudo pihole status")
+    # ---- the dashboard's own services
+    for unit in ("dnspairwatch-web.service", "dnspairwatch-gravity.path", "dnspairwatch-refresh.path", "dnspairwatch-action.path"):
+        code, out = run(["systemctl", "is-active", unit])
+        add(OK if out == "active" else FAIL, f"Service {unit}", out or "unknown", "" if out == "active" else f"sudo systemctl restart {unit}, then journalctl -u {unit}")
+    scheme = "https" if c["https"] else "http"
+    try:
+        v = fetch(f"{scheme}://127.0.0.1:{c['port']}/version.json")
+        add(OK, "The dashboard answers", f"{scheme} on port {c['port']}, version {v.get('version')}")
+    except Exception as e:
+        add(FAIL, "The dashboard answers", f"{scheme}://127.0.0.1:{c['port']}: {str(e)[:80]}", "journalctl -u dnspairwatch-web -n 50")
+    if any(":" in a for a in mine if not a.startswith("fe80")):
+        try:
+            fetch(f"{scheme}://[::1]:{c['port']}/version.json")
+            add(OK, "The dashboard answers on IPv6", "")
+        except Exception as e:
+            add(WARN, "The dashboard answers on IPv6", str(e)[:80], "only needed when the Pis use IPv6 addresses")
+    # ---- readings
+    try:
+        with open(os.path.join(WWW, "data.csv"), "rb") as f:
+            f.seek(-200, 2)
+            last = int(f.read().decode(errors="replace").strip().splitlines()[-1].split(",")[0])
+        a = time.time() - last
+        add(OK if a < 300 else FAIL, "Readings every 2 minutes", f"last one {age(a)} ago",
+            "" if a < 300 else "sudo /usr/local/bin/dnspairwatch-collect shows the error; check /etc/cron.d/dnspairwatch")
+    except (OSError, ValueError, IndexError):
+        add(FAIL, "Readings every 2 minutes", "no readings yet", "sudo /usr/local/bin/dnspairwatch-collect")
+    info = load(os.path.join(WWW, "info.json"), {}) or {}
+    a = time.time() - (info.get("generated") or 0)
+    add(OK if a < 900 else WARN, "Details every 5 minutes", f"last {age(a)} ago" if info else "none yet",
+        "" if a < 900 else "sudo python3 /usr/local/bin/dnspairwatch-info shows the error")
+    db = open(os.path.join(BASE, "ftl_db")).read().strip() if os.path.exists(os.path.join(BASE, "ftl_db")) else ""
+    if db:
+        code, _ = run(["sudo", "-u", "nobody", "test", "-r", db])
+        add(OK if code == 0 else FAIL, "The query counts can be read", db, "" if code == 0 else "run the installer once more, it grants read access")
+    else:
+        add(WARN, "The query counts can be read", "Pi-hole's query database was not found yet", "it is found with the next details, within 5 minutes")
+    # ---- time, which two factor codes and certificates depend on
+    code, out = run(["timedatectl", "show", "-p", "NTPSynchronized", "--value"])
+    add(OK if out == "yes" else WARN, "The clock is synchronised", out or "unknown",
+        "" if out == "yes" else "two factor codes need the right time: sudo timedatectl set-ntp true")
+    # ---- certificates and the release key
+    if c["https"]:
+        cert = os.path.join(BASE, "tls", "cert.pem")
+        code, out = run(["openssl", "x509", "-in", cert, "-noout", "-checkend", str(30 * 86400)])
+        add(OK if code == 0 else WARN, "HTTPS certificate", "valid for at least 30 more days" if code == 0 else "runs out within 30 days or is missing",
+            "" if code == 0 else "press Make new certificates in Settings")
+    add(OK if os.path.exists(os.path.join(LIB, "allowed_signers")) else FAIL, "The release key is installed", "",
+        "run the installer once more" if not os.path.exists(os.path.join(LIB, "allowed_signers")) else "")
+    # ---- users and the audit trail
+    try:
+        import dpw_sec as sec
+        users = sec.list_users()
+        admins = [u for u in users if u["role"] == "admin"]
+        add(OK if admins else FAIL, "There is an admin", ", ".join(u["name"] for u in admins) or "none",
+            "" if admins else "sudo DPW_PASSWORD='...' python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin")
+        old = [u["name"] for u in users if u.get("from_pin")]
+        if old:
+            add(WARN, "Passwords", f"{', '.join(old)} still use the old shared PIN", "sign in and choose a proper password")
+        v = sec.audit_verify()
+        add(OK if v["ok"] else FAIL, "The audit trail is intact", f"{v['entries']} entries" if v["ok"] else f"broken at entry {v.get('broken_at')}",
+            "" if v["ok"] else "keep the file for evidence and export what is left")
+    except Exception as e:
+        add(WARN, "Users and audit trail", f"could not be checked: {str(e)[:80]}")
+    # ---- room on the disk
+    st = shutil.disk_usage(BASE)
+    free = 100 * st.free / st.total
+    add(OK if free > 10 else WARN if free > 3 else FAIL, "Free disk space", f"{free:.0f}% free", "" if free > 10 else "free some space, history and backups live in " + BASE)
+    # ---- the other Pis
+    sys.path.insert(0, LIB)
+    import dpw_watch as watch
+    for j in cfgm.others(c, me):
+        p = c["pis"][j]
+        same = cfgm.site_of(c, j) == cfgm.site_of(c, me)
+        dns = watch.dns_alive(p["ip"])
+        add(OK if dns else FAIL if same else WARN, f"{p['name']} answers DNS", p["ip"],
+            "" if dns else "the safety checks need another Pi of this site that answers DNS" if same else "a Pi at another site")
+        try:
+            pv = fetch(cfgm.url(c, j, "/version.json")).get("version")
+            add(OK if str(pv) == str(version) else WARN, f"{p['name']} runs DNS Pair Watch", f"version {pv}",
+                "" if str(pv) == str(version) else f"this Pi runs version {version}, update the other one too")
+        except Exception as e:
+            add(WARN, f"{p['name']} runs DNS Pair Watch", str(e)[:80], "check its address and that the installer ran there")
+    if not cfgm.mates(c, me):
+        add(WARN, "Another Pi at this site", "none set up", "tasks that interrupt DNS wait until another Pi of the site answers")
+    # ---- failover, sync and backups, when used
+    vip = cfgm.shared_of(c, me)
+    if vip:
+        code, out = run(["systemctl", "is-active", "keepalived"])
+        installed = bool(shutil.which("keepalived"))
+        add(OK if out == "active" else FAIL if installed else WARN, "keepalived runs", f"for {vip}" if out == "active" else out if installed else "not installed",
+            "" if out == "active" else "sudo systemctl restart keepalived" if installed
+            else "the site has a shared address: install with DPW_FAILOVER=1, unless another tool moves it")
+    neb = info.get("nebula") or {}
+    if neb:
+        late = not neb.get("last_ok") or time.time() - neb["last_ok"] > 3 * 3600
+        add(WARN if late or not neb.get("running") else OK, "nebula-sync", "running" if neb.get("running") else "not running",
+            "sudo docker logs nebula-sync" if late or not neb.get("running") else "")
+    for did, d in (load(os.path.join(WWW, "backup_dest.json"), {}) or {}).items():
+        add(OK if d.get("ok") else WARN, f"Backup copy to {d.get('name', did)}", d.get("note", "")[:80], "" if d.get("ok") else "open Backups and press Test")
+    return version
+
+
+def main():
+    version = check()
+    if "--json" in sys.argv:
+        print(json.dumps({"version": version, "results": results}, indent=1))
+    else:
+        print(f"DNS Pair Watch self check, version {version}\n")
+        for r in results:
+            mark = {"ok": " ok ", "warn": "WARN", "FAIL": "FAIL"}[r["level"]]
+            print(f"  {mark}  {r['what']}" + (f": {r['detail']}" if r["detail"] else ""))
+            if r["fix"] and r["level"] != OK:
+                print(f"        {r['fix']}")
+        bad, warn = sum(r["level"] == FAIL for r in results), sum(r["level"] == WARN for r in results)
+        print("\n" + ("Everything checked is fine." if not bad and not warn else
+                      f"{bad} broken, {warn} worth a look." if bad else f"Nothing broken, {warn} worth a look."))
+    sys.exit(1 if any(r["level"] == FAIL for r in results) else 0)
+
+
+if __name__ == "__main__":
+    if os.geteuid() != 0 and "--json" not in sys.argv:
+        print("Run it as root: sudo dnspairwatch-doctor")
+        sys.exit(2)
+    main()
+DPW_DOCTOR
+chmod 755 /usr/local/bin/dnspairwatch-collect /usr/local/bin/dnspairwatch-web /usr/local/bin/dnspairwatch-info /usr/local/bin/dnspairwatch-gravity /usr/local/bin/dnspairwatch-refresh /usr/local/bin/dnspairwatch-action /usr/local/bin/dnspairwatch-backup /usr/local/bin/dnspairwatch-doctor
 
 cat > /etc/systemd/system/dnspairwatch-web.service <<'DPW_UNIT'
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -4746,19 +5509,19 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   :root {
     --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec;
     --ok: #1f9d55; --bad: #d64545; --warn: #d98a14; --gap: #b8bdc8;
-    --s0: #2f6fdf; --s1: #c2410c; --p0: #7c3aed; --p1: #0f9d8a; --p2: #d97706;
+    --s0: #2f6fdf; --s1: #c2410c; --s2: #15803d; --s3: #be185d; --s4: #0e7490; --s5: #a16207; --s6: #6d28d9; --s7: #4d7c0f; --p0: #7c3aed; --p1: #0f9d8a; --p2: #d97706;
   }
   :root { color-scheme: light; }
   :root[data-theme="dark"] {
     --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340;
     --ok: #3fbf7f; --bad: #f06a6a; --warn: #f0a83a; --gap: #4a5262;
-    --s0: #6d9cf2; --s1: #f08a4b; --p0: #a78bfa; --p1: #34d3bd; --p2: #f5b041; color-scheme: dark;
+    --s0: #6d9cf2; --s1: #f08a4b; --s2: #4ade80; --s3: #f472b6; --s4: #22d3ee; --s5: #facc15; --s6: #a78bfa; --s7: #a3e635; --p0: #a78bfa; --p1: #34d3bd; --p2: #f5b041; color-scheme: dark;
   }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) {
       --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340;
       --ok: #3fbf7f; --bad: #f06a6a; --warn: #f0a83a; --gap: #4a5262;
-      --s0: #6d9cf2; --s1: #f08a4b; --p0: #a78bfa; --p1: #34d3bd; --p2: #f5b041; color-scheme: dark;
+      --s0: #6d9cf2; --s1: #f08a4b; --s2: #4ade80; --s3: #f472b6; --s4: #22d3ee; --s5: #facc15; --s6: #a78bfa; --s7: #a3e635; --p0: #a78bfa; --p1: #34d3bd; --p2: #f5b041; color-scheme: dark;
     }
   }
   * { box-sizing: border-box; }
@@ -4810,7 +5573,13 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .theme button { border: 0; background: var(--card); color: var(--muted); padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }
   .theme button + button { border-left: 1px solid var(--line); }
   .theme button.on { background: var(--text); color: var(--card); }
-  .cards { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 14px; margin-bottom: 14px; }
+  .cards { display: grid; grid-template-columns: repeat(var(--cols, 2), minmax(0, 1fr)); column-gap: 14px; margin-bottom: 14px; }
+  .sitehead { grid-column: 1 / -1; font-weight: 600; margin: 6px 2px 8px; }
+  .sitehead .muted { font-weight: 400; }
+  #s_pis { display: contents; }
+  .tobox { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
+  .tobox .chk { display: inline-flex; }
+  .pihead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
   @media (max-width: 760px) { .cards { grid-template-columns: minmax(0, 1fr); row-gap: 14px; } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px;
           display: grid; grid-template-rows: subgrid; align-content: start; }
@@ -4821,6 +5590,27 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .row > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
   .cat { font-weight: 700; font-size: 13px; border-top: 1px solid var(--line); padding-top: 12px; margin-top: 8px; margin-bottom: 2px; }
   .cat.first { border-top: 0; padding-top: 0; margin-top: 0; }
+  /* the compact view for phones: a summary line per Pi, card sections that fold, ranges in one sliding row */
+  .compact { display: none; }
+  .crow { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 2px 10px; align-items: baseline; width: 100%;
+          border: 0; background: none; color: inherit; font: inherit; text-align: left; padding: 7px 0; cursor: pointer; }
+  .crow + .crow { border-top: 1px solid var(--line); }
+  .crow .cname { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .crow .cmeta { grid-column: 2 / 4; color: var(--muted); font-size: 13px; }
+  @media (max-width: 760px) {
+    .compact { display: block; }
+    .card { display: block; grid-row: auto !important; }
+    .card .row.shut { display: none; }
+    .cat { cursor: pointer; user-select: none; display: flex; justify-content: space-between; }
+    .cat::after { content: "+"; color: var(--muted); font-weight: 400; }
+    .cat.open::after { content: "−"; }
+    header { flex-direction: column; align-items: stretch; flex-wrap: nowrap; }
+    header > div { min-width: 0; max-width: 100%; }
+    .controls { align-items: stretch; min-width: 0; }
+    .ranges, .custom { flex-wrap: nowrap; overflow-x: auto; justify-content: flex-start; scrollbar-width: none; -webkit-overflow-scrolling: touch; }
+    .ranges::-webkit-scrollbar, .custom::-webkit-scrollbar { display: none; }
+    .ranges button, .custom > * { flex: none; }
+  }
   .ip { color: var(--muted); font-weight: 400; font-size: 13px; margin-left: auto; font-variant-numeric: tabular-nums; }
   .dot { width: 10px; height: 10px; border-radius: 50%; display: inline-block; flex: none; }
   .muted { color: var(--muted); }
@@ -4935,7 +5725,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
     <a href="help.html" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
-  <label class="langpick notr"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option></select></label>
+  <label class="langpick notr"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option></select></label>
   <div class="theme" id="theme" role="group" aria-label="Colour theme">
     <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
   </div>
@@ -4961,21 +5751,12 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   <section class="panel" id="setpanel" hidden>
     <h3>Settings</h3>
     <form id="setform" class="setform" autocomplete="off">
-      <fieldset><legend>First Pi</legend>
-        <label>Name <input type="text" id="s_n0" maxlength="40" required></label>
-        <label>Role, shown in short labels <input type="text" id="s_r0" maxlength="20" placeholder="Master"></label>
-        <label>Address on your network <input type="text" id="s_i0" inputmode="decimal" placeholder="192.168.1.10" pattern="[0-9.]*"></label>
-        <label>SSH user, for the Terminal button <input type="text" id="s_u0" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false"></label>
-      </fieldset>
-      <fieldset><legend>Second Pi</legend>
-        <label>Name <input type="text" id="s_n1" maxlength="40" required></label>
-        <label>Role, shown in short labels <input type="text" id="s_r1" maxlength="20" placeholder="Backup"></label>
-        <label>Address on your network <input type="text" id="s_i1" inputmode="decimal" placeholder="192.168.1.11" pattern="[0-9.]*"></label>
-        <label>SSH user, for the Terminal button <input type="text" id="s_u1" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false"></label>
-      </fieldset>
-      <fieldset><legend>Failover</legend>
-        <label>Shared address (keepalived), leave empty if you do not use one <input type="text" id="s_vip" inputmode="decimal" placeholder="192.168.1.12" pattern="[0-9.]*"></label>
-        <div class="hint">The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.</div>
+      <div id="s_pis"></div>
+      <div class="wide pinform"><button type="button" class="gbtn" id="s_addpi">Add a Pi</button></div>
+      <fieldset class="wide"><legend>Sites and failover</legend>
+        <div id="s_sites" class="afs"></div>
+        <div class="hint">Pis at the same site serve the same clients and cover for each other: a task that interrupts DNS on one Pi only starts while another Pi of its site answers. Give each place its own site, for example Home and Office.</div>
+        <div class="hint">The shared address is the one your router hands out as DNS server and that moves to another Pi of the site when one fails. The dashboard shows which Pi holds it.</div>
       </fieldset>
       <fieldset><legend>Temperatures (°C)</legend>
         <label>Warning, shown red and bold from <input type="number" id="s_hot" min="40" max="95" required></label>
@@ -4990,8 +5771,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       </fieldset>
       <div class="wide pinform">
         <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
-        <label class="chk"><input type="checkbox" id="s_to0" checked> <span id="s_tol0">First Pi</span></label>
-        <label class="chk"><input type="checkbox" id="s_to1" checked> <span id="s_tol1">Second Pi</span></label>
+        <span id="s_to" class="tobox"></span>
         <button type="submit" class="gbtn">Save settings</button>
         <button type="button" class="gbtn" id="certnew">Make new certificates</button>
         <button type="button" class="gbtn" id="setclose">Close</button>
@@ -5127,8 +5907,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       <div class="wide pinform">
         <label>Add <select id="bkadd"><option value="">a destination…</option><option value="smb">NAS share (SMB)</option><option value="rsync">another machine (rsync over ssh)</option><option value="rclone">cloud (rclone: SharePoint, OneDrive, Google Drive, S3…)</option><option value="local">a folder on this Pi (USB stick, second disk)</option></select></label>
         <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
-        <label class="chk"><input type="checkbox" id="bk_to0" checked> <span id="bk_tol0">First Pi</span></label>
-        <label class="chk"><input type="checkbox" id="bk_to1" checked> <span id="bk_tol1">Second Pi</span></label>
+        <span id="bk_to" class="tobox"></span>
         <button type="submit" class="gbtn">Save</button>
         <button type="button" class="gbtn" id="bkclose">Close</button>
       </div>
@@ -5217,6 +5996,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="devclose">Close</button></div>
   </section>
 
+  <section class="panel compact" id="compact"></section>
+
   <section class="panel pair" id="pair"></section>
 
   <section class="cards" id="cards"></section>
@@ -5245,17 +6026,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <div id="strips"></div>
   </section>
 
-  <section class="panel">
-    <h3 id="lt0">Lookup time for a new name (ms)</h3>
-    <div class="legend" id="llegend0"></div>
-    <div id="lchart0"></div>
-  </section>
-
-  <section class="panel">
-    <h3 id="lt1">Lookup time for a new name (ms)</h3>
-    <div class="legend" id="llegend1"></div>
-    <div id="lchart1"></div>
-  </section>
+  <div id="lboxes"></div>
 
   <section class="panel">
     <h3>Public DNS services seen from your line, encrypted (what the Pis use)</h3>
@@ -5293,27 +6064,43 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 const qstats = [null, null];        // live query counts for the chosen period, one per Pi
+let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
 const APP_VERSION = "29", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
-const COLORS = ["var(--s0)", "var(--s1)"];
-const DEF_ROLES = ["First", "Second"];
+const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
+// an IPv6 address goes into a URL in square brackets
+const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;
+const isIP = v => /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(v) ||
+  (/^[0-9a-f:.]+$/i.test(v) && v.includes(":") && (() => { try { new URL(`http://[${v}]/`); return true; } catch (e) { return false; } })());
+// Pis at the same site cover for each other; each site may have its own shared address
+const sharedOf = i => (SITES.find(x => x.name === PIS[i].site) || {}).shared_ip || "";
+const matesOf = i => PIS.map((p, j) => j).filter(j => j !== i && PIS[j].ip && PIS[j].site === PIS[i].site);
+const firstPi = pred => { const i = PIS.findIndex((p, k) => pred(k)); return i < 0 ? undefined : i; };
+const multiSite = () => SITES.length > 1;
 function applyConfig(c) {
   CFG = c;
-  HOT = c.hot; ALERT = c.alert; SHARED = c.shared_ip || "";
+  HOT = c.hot; ALERT = c.alert;
+  SITES = (c.sites && c.sites.length) ? c.sites : [{ name: "Home", shared_ip: c.shared_ip || "" }];
+  SHARED = SITES[0].shared_ip || "";
   PIS.length = 0;
   c.pis.forEach((p, i) => {
     const port = p.port || c.port;
-    PIS.push({ name: p.name, short: p.role || DEF_ROLES[i], ip: p.ip, port, color: COLORS[i], ssh: p.ssh_user || "",
-               base: p.ip ? `${location.protocol}//${p.ip}:${port}` : null });
+    PIS.push({ name: p.name, short: p.role || p.name, ip: p.ip, port, color: COLORS[i % COLORS.length], ssh: p.ssh_user || "",
+               site: p.site || SITES[0].name, base: p.ip ? `${location.protocol}//${hostOf(p.ip)}:${port}` : null });
   });
-  PIS.forEach((p, i) => {
-    document.getElementById("s_tol" + i).textContent = p.short;
-    document.getElementById("bk_tol" + i).textContent = p.short;
-    document.getElementById("lt" + i).textContent = `Lookup time for a new name, ${p.short.toLowerCase()} (ms)`;
-  });
+  // every per Pi list grows or shrinks with the number of Pis
+  const fit = (arr, make) => { while (arr.length < PIS.length) arr.push(make()); arr.length = PIS.length; };
+  fit(st, emptyState); fit(qstats, () => null); fit(proxySel, () => null); fit(refreshing, () => false);
+  const box = n => PIS.map((p, i) => `<label class="chk"><input type="checkbox" data-pi="${i}" checked> ${esc(p.short)}</label>`).join("");
+  $("s_to").innerHTML = box(); $("bk_to").innerHTML = box();
+  $("lboxes").innerHTML = PIS.map((p, i) => `<section class="panel"><h3>Lookup time for a new name, ${esc(p.short.toLowerCase())} (ms)</h3>` +
+    `<div class="legend" id="llegend${i}"></div><div id="lchart${i}"></div></section>`).join("");
+  const biggest = Math.max(...SITES.map(x => PIS.filter(p => p.site === x.name).length));
+  $("cards").style.setProperty("--cols", Math.min(3, Math.max(2, biggest)));
 }
+const ticked = id => [...document.querySelectorAll(`#${id} input[data-pi]`)].filter(x => x.checked).map(x => +x.dataset.pi);
 async function loadConfig() {
   // ask the Pi this page came from, then remember the answer in case it is away next time
   try {
@@ -5324,7 +6111,7 @@ async function loadConfig() {
   return { pis: [{ name: "Pi 1", role: "", ip: location.hostname }, { name: "Pi 2", role: "", ip: "" }], shared_ip: "",
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
-const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
+var proxySel = [null, null];         // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
   "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
@@ -5412,7 +6199,7 @@ async function load() {
 }
 
 // Refresh one Pi: ask it for a fresh reading, then reload only that Pi until the new data arrives
-const refreshing = [false, false];
+var refreshing = [false, false];
 async function refreshPi(i) {
   if (refreshing[i]) return;
   refreshing[i] = true; render();
@@ -5483,8 +6270,18 @@ function cards(now) {
     }],
     ["Failover drill", c => {
       const d = (c.s.drills || []).slice(-1)[0];
-      if (!d) return SHARED ? `<span class="muted">none yet</span>` : "–";
+      if (!d) return sharedOf(c.i) ? `<span class="muted">none yet</span>` : "–";
       return `<span class="${d.ok ? (now - d.when > 35 * 86400 ? "warn" : "ok") : "bad"}">${d.ok ? "passed" : "failed"} ${fmtTime(d.when)}</span><br><span class="muted">${esc(d.note || "")}</span>`;
+    }],
+    ["keepalived", c => {
+      const k = c.inf.keepalived;
+      if (k == null) return "–";
+      const who = `<br><span class="muted">${k.ours ? "set up by DNS Pair Watch" : "your own setup"}</span>`;
+      if (!k.active) return `<span class="${sharedOf(c.i) ? "bad" : "muted"}">not running</span>` + who;
+      if (k.state === "FAULT") return `<span class="bad">fault, its DNS check fails</span>` + who;
+      if (k.state === "MASTER" || (!k.state && c.last.vip === 1)) return `<span class="ok">holds the shared address</span>` + who;
+      if (k.state === "BACKUP" || c.last.vip === 0) return `<span class="ok">standing by</span>` + who;
+      return `<span class="ok">running</span>` + who;
     }],
     ["Last lookup time", c => c.has && c.last.ok && c.last.ms != null ? c.last.ms + " ms" : "–"],
     ["Up for", c => c.has && c.last.up != null && !c.stale ? fmtUptime(c.last.up + c.age) : "–"],
@@ -5497,7 +6294,9 @@ function cards(now) {
       return v.map(x => x.latest && x.latest !== x.cur ? `${esc(x.name)} ${esc(x.cur)} <span class="hot">→ ${esc(x.latest)}</span>` : `${esc(x.name)} ${esc(x.cur)}`).join("<br>");
     }],
     ["Pi-hole sync", c => {
-      const n = c.inf.nebula, o = (st[1 - c.i].info || {}).nebula, me = c.inf.ip || c.p.ip;
+      const n = c.inf.nebula, me = c.p.ip || c.inf.ip;
+      const src = me ? firstPi(j => j !== c.i && (((st[j].info || {}).nebula || {}).replicas || []).some(u => u.includes(hostOf(me)) || u.includes(me))) : undefined;
+      const o = src != null ? st[src].info.nebula : null;
       const when = ts => `${fmtTime(ts)} (${fmtDur(now - ts)} ago)`;
       const last = x => x.last_ok && (!x.last_fail || x.last_ok >= x.last_fail) ? `<span class="ok">last sync ${when(x.last_ok)}</span>`
         : x.last_fail ? `<span class="bad">last sync failed ${when(x.last_fail)}</span>${x.last_error ? `<br><span class="muted">${esc(x.last_error)}</span>` : ""}`
@@ -5507,7 +6306,7 @@ function cards(now) {
         return (n.running ? "" : `<span class="bad">nebula-sync is not running</span><br>`) + last(n) +
           `<br><span class="muted">sends ${n.full ? "everything" : "the chosen parts"} to ${esc(to || "no replica")}, ${esc(cronText(n.cron))}</span>`;
       }
-      if (o && me && (o.replicas || []).some(u => u.includes(me))) return last(o) + `<br><span class="muted">receives from ${esc(PIS[1 - c.i].name)} through nebula-sync</span>`;
+      if (o && me && (o.replicas || []).some(u => u.includes(me))) return last(o) + `<br><span class="muted">receives from ${esc(PIS[src].name)} through nebula-sync</span>`;
       return `<span class="muted">no nebula-sync seen</span>`;
     }],
     ["System packages", c => {
@@ -5536,7 +6335,7 @@ function cards(now) {
       return `<span class="bad">${what}, ${a.state === "refused" ? "not started" : "failed"} ${fmtTime(a.finished)}</span>${a.note ? "<br>" + esc(a.note) : ""}`;
     }],
     ["Maintenance", c => {
-      const mine = busyPi(c.i, now), other = busyPi(1 - c.i, now), off = !c.has || !!c.s.err, nopeer = !PIS[1 - c.i].ip;
+      const mates = matesOf(c.i), mine = busyPi(c.i, now), other = mates.some(j => busyPi(j, now)), off = !c.has || !!c.s.err, nopeer = !mates.length;
       const viewer = !!sessionOf(c.i) && !can("operator", c.i);
       const dis = off || mine || other || nopeer || viewer;
       const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
@@ -5546,10 +6345,10 @@ function cards(now) {
       return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}` +
         (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
         (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") +
-        (SHARED && c.last.vip === 1 ? btn("failover-drill", "Failover drill") : "") + dpw + `${btn("reboot", "Restart")}</span>` +
+        (sharedOf(c.i) && c.last.vip === 1 ? btn("failover-drill", "Failover drill") : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (viewer ? `<br><span class="muted">you are a viewer, an operator or admin can run these</span>` : "") +
-        (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
+        (nopeer ? `<br><span class="muted">set up another Pi at this site first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for another Pi at this site to finish</span>` : "");
     }],
     { cat: "Temperatures" },
     ["Processor", c => tempCell(c.has ? c.last.temp : null)],
@@ -5592,10 +6391,10 @@ function cards(now) {
     ["Gravity status", c => {
       const g = c.g, running = g.state === "running" && now - (g.started || 0) < 1800;
       const label = running ? `<span class="warn">updating since ${fmtClock(g.started)}</span>` : g.state === "queued" ? `<span class="warn">queued</span>` : g.state === "failed" ? `<span class="bad">last update failed</span>` : `<span class="ok">idle</span>`;
-      const block = busyPi(c.i, now) || busyPi(1 - c.i, now);
+      const block = busyPi(c.i, now) || matesOf(c.i).some(j => busyPi(j, now));
       return `${label}<br><button class="gbtn" data-pi="${c.i}" ${running || block || c.s.err ? "disabled" : ""}>${running ? "Updating…" : "Update gravity now"}</button>`;
     }],
-    { cat: () => `Queries, ${rangeLabel()}` },
+    { cat: () => `Queries, ${rangeLabel()}`, key: "Queries" },
     ["Counted", c => `<span id="sq-${c.i}-meta"></span>`],
     ["Queries", c => `<span id="sq-${c.i}-total"></span>`],
     ["Blocked", c => `<span id="sq-${c.i}-blocked"></span>`],
@@ -5687,7 +6486,7 @@ function cards(now) {
     ["System disk used", c => esc(c.inf.disk_used || "–")],
     ["OS", c => esc(c.inf.os || "–")],
     ["Pi-hole", c => lines((c.inf.pihole || "").replace(/ · /g, ", ")) + (c.inf.pihole_runtime ? `<br><span class="muted">${esc(c.inf.pihole_runtime)}</span>` : "")],
-    ["Dashboard version", c => { const v = c.s.version; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`) + (newerRelease(c) ? `<br><span class="hot">version ${LATEST.version} is out</span> <a href="${esc(LATEST.url)}" target="_blank" rel="noopener">what is new</a>` : ""); }],
+    ["Dashboard version", c => { const v = c.s.version && c.s.version.version ? c.s.version : null; if (!v) return c.has ? `<span class="warn">an older version, update this Pi</span>` : "–"; const same = v.version === APP_VERSION; return `<span class="${same ? "" : "hot"}">version ${esc(v.version)}, ${fmtDay(Date.parse(v.date) / 1000)}</span>` + (same ? "" : `<br><span class="muted">this page is version ${APP_VERSION}, update this Pi</span>`) + (newerRelease(c) ? `<br><span class="hot">version ${LATEST.version} is out</span> <a href="${esc(LATEST.url)}" target="_blank" rel="noopener">what is new</a>` : ""); }],
     { cat: "Peripherals" },
     ...[["usb", "USB devices", "nothing plugged in"], ["pcie", "PCIe devices", "none"], ["hat", "HAT board", "none reported"],
         ["displays", "Displays", "none connected"], ["cameras", "Cameras", "none"], ["wifi", "Wi-Fi", "none"],
@@ -5699,19 +6498,60 @@ function cards(now) {
     }])
   ];
   const span = ROWS.length + 1;
-  document.getElementById("cards").innerHTML = C.map(c => {
+  const one = c => {
     const dot = c.stale ? "var(--gap)" : c.last.ok ? "var(--ok)" : "var(--bad)";
-    let first = true;
+    let first = true, sec = "";
     const body = ROWS.map(r => {
-      if (r.cat) { const h = `<div class="cat${first ? " first" : ""}">${typeof r.cat === "function" ? r.cat() : r.cat}</div>`; first = false; return h; }
-      return `<div class="row"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
+      if (r.cat) {
+        sec = typeof r.cat === "function" ? r.cat() : r.cat;
+        const h = `<div class="cat${first ? " first" : ""}${openSecs().includes(r.key || sec) ? " open" : ""}" data-sec="${esc(r.key || sec)}">${sec}</div>`;
+        sec = r.key || sec; first = false; return h;
+      }
+      return `<div class="row${openSecs().includes(sec) ? "" : " shut"}" data-sec="${esc(sec)}"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
     }).join("");
-    return `<div class="card" style="grid-row: span ${span}">
-      <h2><span class="dot" style="background:${dot}"></span><span class="pname">${esc(c.p.name)}</span>${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
-        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip && c.inf.pihole_web ? `<a class="gbtn rbtn tbtn" href="${c.inf.pihole_web.scheme}://${esc(c.p.ip)}${[80, 443].includes(c.inf.pihole_web.port) ? "" : ":" + c.inf.pihole_web.port}/admin/" target="_blank" rel="noopener" title="Opens the Pi-hole web interface of ${esc(c.p.name)}">Pi-hole</a>` : ""}${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
-  }).join("");
+    return `<div class="card" data-pi="${c.i}" style="grid-row: span ${span}">
+      <h2><span class="dot" style="background:${dot}"></span><span class="pname">${esc(c.p.name)}</span>${sharedOf(c.i) && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${esc(sharedOf(c.i))}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
+        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip && c.inf.pihole_web ? `<a class="gbtn rbtn tbtn" href="${c.inf.pihole_web.scheme}://${esc(hostOf(c.p.ip))}${[80, 443].includes(c.inf.pihole_web.port) ? "" : ":" + c.inf.pihole_web.port}/admin/" target="_blank" rel="noopener" title="Opens the Pi-hole web interface of ${esc(c.p.name)}">Pi-hole</a>` : ""}${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(hostOf(c.p.ip))}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
+  };
+  // with more than one site, the cards are grouped under the name of their site
+  document.getElementById("cards").innerHTML = multiSite()
+    ? SITES.map(x => `<div class="sitehead">${esc(x.name)}${x.shared_ip ? ` <span class="muted">· ${esc(x.shared_ip)}</span>` : ""}</div>` +
+        C.filter(c => c.p.site === x.name).map(one).join("")).join("")
+    : C.map(one).join("");
   PIS.forEach((p, i) => paintStats(i));
+  compactView(C, now);
 }
+// the sections a phone shows open; the same on every card, remembered in this browser
+function openSecs() {
+  if (!openSecs.v) { try { openSecs.v = JSON.parse(localStorage.getItem("dpw-open")); } catch (e) {} if (!Array.isArray(openSecs.v)) openSecs.v = ["Status"]; }
+  return openSecs.v;
+}
+document.getElementById("cards").addEventListener("click", e => {
+  const h = e.target.closest(".cat"); if (!h || window.innerWidth > 760) return;
+  const k = h.dataset.sec, l = openSecs(), on = !l.includes(k);
+  openSecs.v = on ? [...l, k] : l.filter(x => x !== k);
+  try { localStorage.setItem("dpw-open", JSON.stringify(openSecs.v)); } catch (err) {}
+  document.querySelectorAll(`#cards .cat[data-sec="${CSS.escape(k)}"]`).forEach(x => x.classList.toggle("open", on));
+  document.querySelectorAll(`#cards .row[data-sec="${CSS.escape(k)}"]`).forEach(x => x.classList.toggle("shut", !on));
+});
+// one line per Pi at the top of a phone: answering or not, temperature and waiting updates; a tap goes to its card
+function compactView(C, now) {
+  $("compact").innerHTML = C.map(c => {
+    const dot = c.stale ? "var(--gap)" : c.last.ok ? "var(--ok)" : "var(--bad)";
+    const dns = c.s.err === "not set" ? `<span class="muted">not set up</span>` : c.s.err === "signin" ? `<span class="warn">sign in to see</span>`
+      : c.s.err ? `<span class="bad">cannot reach</span>` : !c.has ? `<span class="muted">no data yet</span>` : c.stale ? `<span class="warn">no recent data</span>`
+      : c.last.ok ? `<span class="ok">answering</span>` : `<span class="bad">NOT answering</span>`;
+    const t = c.has && c.last.temp != null ? `<span class="${c.last.temp >= HOT ? "hot" : ""}">${c.last.temp.toFixed(1)} °C</span>` : "";
+    const ups = !c.has ? "" : c.last.ph > 0 ? `<span class="hot">upgrade available</span>` : c.last.os > 0 ? `<span class="warn">${c.last.os} waiting</span>` : `<span class="ok">up to date</span>`;
+    return `<button type="button" class="crow" data-pi="${c.i}"><span class="dot" style="background:${dot}"></span><span class="cname">${esc(c.p.name)}</span><span>${dns}</span>` +
+      `<span class="cmeta">${[multiSite() ? esc(c.p.site) : "", t, ups, sharedOf(c.i) && c.last.vip === 1 && !c.stale ? `<span class="ok">Serving the network</span>` : ""].filter(Boolean).join(" · ")}</span></button>`;
+  }).join("");
+}
+document.getElementById("compact").addEventListener("click", e => {
+  const b = e.target.closest(".crow"); if (!b) return;
+  const card = document.querySelector(`#cards .card[data-pi="${b.dataset.pi}"]`);
+  if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
+});
 
 // ---- live query counts: asked from each Pi every 15 seconds for the chosen period
 const RANGE_NAMES = { 6: "last 6 hours", 12: "last 12 hours", 24: "last 24 hours", 72: "last 3 days", 168: "last 7 days", 336: "last 14 days", 730: "last month", 2190: "last 3 months", 4380: "last 6 months", 8760: "last year" };
@@ -5857,7 +6697,7 @@ function readAlerts() {
 }
 $("alertsopen").onclick = async () => {
   closeAll(); $("alertpanel").hidden = false;
-  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  const i = firstPi(i => PIS[i].base && can("admin", i));
   if (i == null) { $("alertmsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
   const r = await api(i, "/api/alerts", null, "GET"); if (!r) return;
   if (r.ok) fillAlerts(await r.json()); else $("alertmsg").innerHTML = `<span class="bad">Could not read the alert settings.</span>`;
@@ -5876,7 +6716,7 @@ $("alertform").addEventListener("submit", async e => {
   $("alertmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
 });
 $("alerttest").onclick = async () => {
-  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  const i = firstPi(i => PIS[i].base && can("admin", i));
   if (i == null) return;
   $("alertmsg").textContent = "Sending a test from " + PIS[i].name + "…";
   const r = await api(i, "/api/alerts/test", {}); if (!r) return;
@@ -5896,7 +6736,8 @@ const BKF = {
 };
 const BKT = { local: "Folder on this Pi", smb: "NAS share", rsync: "Another machine", rclone: "Cloud" };
 function bkRender() {
-  const remotes = [...new Set([0, 1].flatMap(i => ((st[i].info || {}).rclone_remotes || [])))];
+  const all = PIS.map((p, i) => i);
+  const remotes = [...new Set(all.flatMap(i => ((st[i].info || {}).rclone_remotes || [])))];
   $("bklist").innerHTML = BK.length ? BK.map((d, n) => `<fieldset data-n="${n}"><legend>${esc(BKT[d.type])}</legend>
     <label class="chk"><input type="checkbox" data-k="on" ${d.on ? "checked" : ""}> On</label>
     <label>Name <input type="text" data-k="name" value="${esc(d.name || "")}" maxlength="40"></label>` +
@@ -5907,8 +6748,8 @@ function bkRender() {
     <div class="pinform">${d.id ? PIS.map((p, i) => p.base ? `<button type="button" class="gbtn bktest" data-pi="${i}" data-n="${n}">Test from ${esc(p.short)}</button>` : "").join("") : `<span class="muted">save first, then test</span>`}
     <button type="button" class="gbtn bkdel" data-n="${n}">Remove</button></div></fieldset>`).join("") + `<datalist id="bkremotes">${remotes.map(r => `<option value="${esc(r)}">`).join("")}</datalist>`
     : `<span class="muted">No destinations yet. Add one below.</span>`;
-  const keys = [0, 1].map(i => (st[i].info || {}).backup_ssh_pub ? `<b>${esc(PIS[i].name)}</b> <code>${esc(st[i].info.backup_ssh_pub)}</code>` : "").filter(Boolean);
-  const rc = [0, 1].map(i => { const r = (st[i].info || {}).rclone_remotes; return r === null ? `${esc(PIS[i].name)}: rclone is not installed` : r ? `${esc(PIS[i].name)}: rclone remotes ${r.length ? r.map(esc).join(", ") : "none yet"}` : ""; }).filter(Boolean);
+  const keys = all.map(i => (st[i].info || {}).backup_ssh_pub ? `<b>${esc(PIS[i].name)}</b> <code>${esc(st[i].info.backup_ssh_pub)}</code>` : "").filter(Boolean);
+  const rc = all.map(i => { const r = (st[i].info || {}).rclone_remotes; return r === null ? `${esc(PIS[i].name)}: rclone is not installed` : r ? `${esc(PIS[i].name)}: rclone remotes ${r.length ? r.map(esc).join(", ") : "none yet"}` : ""; }).filter(Boolean);
   $("bkkeys").innerHTML = (keys.length ? `For rsync, add this line to <code>~/.ssh/authorized_keys</code> of the ssh user on that machine:<br>${keys.join("<br>")}<br>` : "") + rc.join("<br>") +
     `<br>The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.`;
 }
@@ -5920,7 +6761,7 @@ function bkRead() {
 }
 $("bkopen").onclick = async () => {
   closeAll(); $("bkpanel").hidden = false; $("bkmsg").textContent = "";
-  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  const i = firstPi(i => PIS[i].base && can("admin", i));
   if (i == null) { $("bkmsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
   const r = await api(i, "/api/backup-targets", null, "GET"); if (!r) return;
   BK = r.ok ? (await r.json()).targets : [];
@@ -5938,7 +6779,7 @@ $("bkform").addEventListener("submit", async e => {
   // the same id on both Pis, so a test from either Pi finds the destination
   BK.forEach(d => { if (!/^[a-z0-9]{8}$/.test(d.id || "")) d.id = [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, "0")).join(""); });
   const res = await Promise.all(PIS.map(async (p, i) => {
-    if (!p.base || !$("bk_to" + i).checked) return null;
+    if (!p.base || !ticked("bk_to").includes(i)) return null;
     if (!can("admin", i)) return { i, ok: false, text: "not signed in as admin here" };
     try { const r = await fetch(p.base + "/api/backup-targets", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ targets: BK }) });
           const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "saved" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
@@ -5948,8 +6789,14 @@ $("bkform").addEventListener("submit", async e => {
 });
 
 // ---- availability report: made on one Pi, which reads the other with the session this browser holds for it
-const repPi = () => [0, 1].find(i => PIS[i].base && can("admin", i));
-const repHeaders = i => authH(i, sessionOf(1 - i) ? { "X-DPW-Peer": sessionOf(1 - i).token } : {});
+const repPi = () => firstPi(i => PIS[i].base && can("admin", i));
+// the Pi that makes the report reads every other Pi with the session this browser holds for it
+const repHeaders = i => {
+  const peers = {};
+  PIS.forEach((p, j) => { if (j !== i && sessionOf(j)) peers[j] = sessionOf(j).token; });
+  const first = Object.values(peers)[0];
+  return authH(i, Object.assign({ "X-DPW-Peers": JSON.stringify(peers) }, first ? { "X-DPW-Peer": first } : {}));
+};
 $("repopen").onclick = () => {
   closeAll(); $("reppanel").hidden = false;
   const d = new Date(); const opts = [];
@@ -5969,6 +6816,7 @@ $("repshow").onclick = async () => {
       `<tr><td>Downtime</td><td>${b.downtime_min} min in ${b.outages.length} outages, longest ${b.longest_min} min, mean time to recover ${b.mttr_min} min</td></tr>` +
       `<tr><td>Failovers</td><td>${b.failovers.length}</td></tr><tr><td>Failover drills</td><td>${b.drills.length}${b.drill_avg_s != null ? `, handover on average in ${b.drill_avg_s} s` : ""}</td></tr>` +
       `<tr><td>Maintenance and changes</td><td>${b.tasks.length}</td></tr><tr><td>Measured</td><td>${b.coverage}% of the period</td></tr>` +
+      (b.per_site && b.per_site.length > 1 ? b.per_site.map(x => `<tr><td>${esc(x.name)}</td><td>${x.pct != null ? x.pct.toFixed(3) + "%" : "not measured"} <span class="muted">${x.pis.map(esc).join(", ")}</span></td></tr>`).join("") : "") +
       `<tr><td>Audit trails</td><td>${b.pis.map((n, k) => `${esc(n)} <span class="${b.chains[k].ok ? "ok" : "bad"}">${b.chains[k].ok ? "intact" : esc(b.chains[k].why || "not checked")}</span>`).join(", ")}</td></tr></table>`;
   } catch (e) { $("repbox").innerHTML = `<span class="bad">Cannot reach ${esc(PIS[i].name)}.</span>`; }
 };
@@ -6246,17 +7094,17 @@ function strips(from, to) {
 }
 
 function events(now) {
-  const kinds = { dns: ["DNS not answering", "bad"], gap: ["No data (off, restarting or unreachable)", "warn"], restart: ["Restarted", "warn"],
-    vip_on: ["Took over the shared address " + SHARED, "ok"], vip_off: ["Handed over the shared address " + SHARED, "muted"] };
+  const kindsOf = i => ({ dns: ["DNS not answering", "bad"], gap: ["No data (off, restarting or unreachable)", "warn"], restart: ["Restarted", "warn"],
+    vip_on: ["Took over the shared address " + sharedOf(i), "ok"], vip_off: ["Handed over the shared address " + sharedOf(i), "muted"] });
   const ev = [];
-  PIS.forEach((p, i) => st[i].events.forEach(e => ev.push({ ...e, pi: p.short })));
+  PIS.forEach((p, i) => st[i].events.forEach(e => ev.push({ ...e, pi: p.short, i })));
   ev.sort((a, b) => b.start - a.start);
   const dns = ev.filter(e => e.kind === "dns").reduce((a, e) => a + ((e.end || now) - e.start), 0);
   document.getElementById("evtitle").textContent = "Outages, restarts and failovers in this period" + (ev.length ? ` (${ev.length}, DNS down ${fmtDur(dns)} in total)` : "");
   const shown = showAll ? ev : ev.slice(0, 25);
   document.getElementById("events").innerHTML = ev.length
     ? `<table><tr><th>Pi</th><th>What</th><th>From</th><th>Until</th><th>Duration</th></tr>${shown.map(e => {
-        const [label, cls] = kinds[e.kind] || [e.kind, ""], point = ["restart", "vip_on", "vip_off"].includes(e.kind);
+        const [label, cls] = kindsOf(e.i)[e.kind] || [e.kind, ""], point = ["restart", "vip_on", "vip_off"].includes(e.kind);
         return `<tr><td>${e.pi}</td><td class="${cls}">${label}</td><td class="num">${fmtTime(e.start)}</td><td class="num">${point ? "" : e.end ? fmtTime(e.end) : "ongoing"}</td><td class="num">${point ? "" : fmtDur((e.end || now) - e.start)}</td></tr>`;
       }).join("")}</table>` + (ev.length > 25 ? `<div class="custom" style="justify-content:flex-start;margin-top:10px"><button type="button" id="moreev">${showAll ? "Show only the latest 25" : "Show all " + ev.length}</button></div>` : "")
     : `<div class="empty ok">No outages or restarts in this period.</div>`;
@@ -6281,7 +7129,12 @@ function favicon(now) {
       g.fillStyle = "#1d2330"; g.beginPath(); g.roundRect(0, 0, 64, 64, 14); g.fill();
       g.strokeStyle = "#fff"; g.lineWidth = 4; g.lineJoin = "round";
       g.stroke(new Path2D("M32 9 L50 16 V30 C50 42 42 51 32 55 C22 51 14 42 14 30 V16 Z"));
-      [[26, col[0]], [38, col[1]]].forEach(([cx, c]) => { g.fillStyle = c; g.beginPath(); g.arc(cx, 31, 5, 0, 2 * Math.PI); g.fill(); });
+      const n = col.length, rows = n > 4 ? 2 : 1, per = Math.ceil(n / rows), r = n <= 2 ? 5 : n <= 4 ? 4 : 3.4, gap = n <= 2 ? 12 : n <= 4 ? 8.5 : 7.5;
+      col.forEach((c, k) => {
+        const row = Math.floor(k / per), inRow = Math.min(per, n - row * per), pos = k - row * per;
+        const cx = 32 + (pos - (inRow - 1) / 2) * gap, cy = rows === 1 ? 31 : 26 + row * 11;
+        g.fillStyle = c; g.beginPath(); g.arc(cx, cy, r, 0, 2 * Math.PI); g.fill();
+      });
       // replace the link element, some browsers only notice a new one
       const old = document.getElementById("favicon"), link = old.cloneNode();
       link.href = cv.toDataURL("image/png");
@@ -6295,15 +7148,26 @@ function favicon(now) {
 const DRIFT_NAMES = { lists: "blocklists", rules: "allow and deny rules", groups: "groups", records: "local DNS records", upstreams: "DNS servers" };
 // what exactly differs: entries one Pi has and the other does not, per kind
 function driftDetail() {
-  const [a, b] = [0, 1].map(i => (st[i].info || {}).lists_detail || {});
-  const out = Object.keys(DRIFT_NAMES).map(k => {
-    const A = new Set(a[k] || []), B = new Set(b[k] || []);
-    const onlyA = [...A].filter(x => !B.has(x)), onlyB = [...B].filter(x => !A.has(x));
-    if (!onlyA.length && !onlyB.length) return "";
+  const det = PIS.map((p, i) => (st[i].info || {}).lists_detail);
+  const r = det.findIndex(Boolean), a = det[r] || {};
+  const out = r < 0 ? "" : Object.keys(DRIFT_NAMES).map(k => {
+    const A = new Set(a[k] || []);
     const li = (l, who) => l.slice(0, 50).map(x => `<li><span class="muted">only on ${esc(who)}:</span> ${esc(x)}</li>`).join("") + (l.length > 50 ? `<li class="muted">and ${l.length - 50} more</li>` : "");
-    return `<h4>${DRIFT_NAMES[k]}</h4><ul>${li(onlyA, PIS[0].name)}${li(onlyB, PIS[1].name)}</ul>`;
+    const parts = det.map((b, j) => {
+      if (!b || j === r) return "";
+      const B = new Set(b[k] || []);
+      const onlyA = [...A].filter(x => !B.has(x)), onlyB = [...B].filter(x => !A.has(x));
+      return li(onlyA, PIS[r].name) + li(onlyB, PIS[j].name);
+    }).join("");
+    return parts ? `<h4>${DRIFT_NAMES[k]}</h4><ul>${parts}</ul>` : "";
   }).join("");
   return out || `<span class="muted">The details are not available yet. They arrive with the next reading of both Pis, at most 5 minutes after the update.</span>`;
+}
+// the kinds of settings that differ between the Pis that reported them, or null while fewer than two did
+function driftKinds() {
+  const fps = PIS.map((p, i) => (st[i].info || {}).fp).filter(Boolean);
+  if (fps.length < 2) return null;
+  return Object.keys(DRIFT_NAMES).filter(k => fps.some(f => (f[k] || fps[0][k]) && f[k] !== fps[0][k]));
 }
 function sideStatus(now) {
   const rows = PIS.map((p, i) => {
@@ -6312,36 +7176,37 @@ function sideStatus(now) {
     const up = fresh && l.up != null ? "up " + fmtUptime(l.up + (now - l.ts)) : p.base ? (st[i].err === "signin" ? "sign in to see" : "no recent data") : "not set up";
     return `<div class="row2"><span><span class="dot" style="background:${dot}"></span> ${esc(p.name)}</span><span class="k">${esc(up)}</span></div>`;
   });
-  const [a, b] = [0, 1].map(i => (st[i].info || {}).fp);
-  const diff = a && b ? Object.keys(DRIFT_NAMES).filter(k => (a[k] || b[k]) && a[k] !== b[k]) : null;
-  const lists = !diff ? `<span class="k">waiting for both Pis</span>` : diff.length ? `<span class="hot">drifted</span>` : `<span class="ok">in step</span>`;
-  const n = (st[0].info || {}).nebula || (st[1].info || {}).nebula;
+  const diff = driftKinds();
+  const lists = !diff ? `<span class="k">waiting for every Pi</span>` : diff.length ? `<span class="hot">drifted</span>` : `<span class="ok">in step</span>`;
+  const n = PIS.map((p, i) => (st[i].info || {}).nebula).find(Boolean);
   const fail = n && (n.last_fail || n.last_err);
   const neb = !n ? `<span class="k">not seen</span>` : fail && (!n.last_ok || fail > n.last_ok) ? `<span class="bad">failed ${fmtClock(fail)}</span>`
     : n.last_ok ? `<span class="${now - n.last_ok > 2 * 3600 + 600 ? "warn" : "ok"}">synced ${fmtClock(n.last_ok)}</span>` : `<span class="k">no run yet</span>`;
-  $("sstat").innerHTML = rows.join("") + `<div class="row2"><span class="k">Lists on both Pis</span>${lists}</div><div class="row2"><span class="k">nebula-sync</span>${neb}</div>`;
+  $("sstat").innerHTML = rows.join("") + `<div class="row2"><span class="k">Lists on every Pi</span>${lists}</div><div class="row2"><span class="k">nebula-sync</span>${neb}</div>`;
 }
 function pairPanel(now) {
   sideStatus(now);
   const C = PIS.map((p, i) => ({ p, s: st[i], l: st[i].latest, inf: st[i].info || {} }));
   const live = c => c.l && !c.s.err && now - c.l.ts <= RAW_GAP;
-  const holders = C.filter(c => live(c) && c.l.vip === 1).map(c => c.p.short);
-  let serving;
-  if (!SHARED) serving = `<span class="muted">no shared address set, see Settings</span>`;
-  else if (holders.length === 1) serving = `<span class="ok">${holders[0]}</span> <span class="muted">holds ${SHARED}</span>`;
-  else if (holders.length > 1) serving = `<span class="hot">both Pis claim ${SHARED}</span>`;
-  else serving = `<span class="hot">no Pi holds ${SHARED}</span>`;
-  const [a, b] = C.map(c => c.inf.fp);
+  // one line per site: which Pi holds that site's shared address
+  const serving = SITES.map(x => {
+    const vip = x.shared_ip, pre = multiSite() ? `<b>${esc(x.name)}</b> ` : "";
+    const holders = C.filter(c => c.p.site === x.name && live(c) && c.l.vip === 1).map(c => esc(c.p.short));
+    if (!vip) return pre + `<span class="muted">no shared address set, see Settings</span>`;
+    if (holders.length === 1) return pre + `<span class="ok">${holders[0]}</span> <span class="muted">holds ${esc(vip)}</span>`;
+    if (holders.length > 1) return pre + `<span class="hot">several Pis claim ${esc(vip)}</span>`;
+    return pre + `<span class="hot">no Pi holds ${esc(vip)}</span>`;
+  }).join("<br>");
+  const names = DRIFT_NAMES, diff = driftKinds(), fps = C.map(c => c.inf.fp).filter(Boolean);
   let sync;
-  if (!a || !b) sync = `<span class="muted">waiting for both Pis</span>`;
+  if (!diff) sync = `<span class="muted">waiting for every Pi</span>`;
   else {
-    const names = DRIFT_NAMES;
-    const diff = Object.keys(names).filter(k => (a[k] || b[k]) && a[k] !== b[k]);
-    const since = Math.max(C[0].inf.fp_since || 0, C[1].inf.fp_since || 0);
+    const since = Math.max(...C.map(c => c.inf.fp_since || 0));
+    const sizes = new Set(C.filter(c => c.inf.fp).map(c => c.inf.gravity_domains));
     sync = diff.length ? `<span class="hot">drifted since ${fmtTime(since)}</span><br><span class="muted">${diff.map(k => names[k]).join(", ")} differ</span> <button type="button" class="linkbtn" id="driftopen">show what</button>`
-      : `<span class="ok">in step</span> <span class="muted">${Object.keys(names).filter(k => a[k]).map(k => names[k]).join(", ")} match</span>` + (C[0].inf.gravity_domains !== C[1].inf.gravity_domains ? `<br><span class="muted">blocklist sizes differ until the next gravity run</span>` : "");
+      : `<span class="ok">in step</span> <span class="muted">${Object.keys(names).filter(k => fps[0][k]).map(k => names[k]).join(", ")} match</span>` + (sizes.size > 1 ? `<br><span class="muted">blocklist sizes differ until the next gravity run</span>` : "");
   }
-  const n = C[0].inf.nebula || C[1].inf.nebula;
+  const n = C.map(c => c.inf.nebula).find(Boolean);
   let neb = `<span class="muted">no sync log found</span>`;
   if (n) {
     const ok = n.last_ok, late = !ok || now - ok > 2 * 3600 + 600;
@@ -6351,7 +7216,7 @@ function pairPanel(now) {
   }
   document.getElementById("pair").innerHTML =
     `<div><div class="lbl">Serving the network</div><div class="val">${serving}</div></div>` +
-    `<div><div class="lbl">Settings on both Pis</div><div class="val">${sync}</div></div>` +
+    `<div><div class="lbl">Settings on every Pi</div><div class="val">${sync}</div></div>` +
     `<div><div class="lbl">Sync tool (nebula-sync)</div><div class="val">${neb}</div></div>`;
 }
 
@@ -6404,8 +7269,7 @@ function render() {
   const hourly = st[0].hourly;
   lineChart("tchart", "tlegend", "temp", "tmax", "°C", [{ v: ALERT, c: "var(--bad)", label: ALERT + " alarm" }, { v: HOT, c: "var(--warn)", label: HOT + " warning" }], from, to);
   document.getElementById("tnote").textContent = hourly ? "Long periods show hourly averages. The highest value in the legend is the true peak." : "";
-  lineChart("lchart0", "llegend0", "ms", "msmax", "ms", [], from, to, 0);
-  lineChart("lchart1", "llegend1", "ms", "msmax", "ms", [], from, to, 1);
+  PIS.forEach((p, i) => lineChart("lchart" + i, "llegend" + i, "ms", "msmax", "ms", [], from, to, i));
   strips(from, to);
   events(now);
   const errs = PIS.filter((p, i) => st[i].err && st[i].err !== "not set").map(p => p.short);
@@ -6462,7 +7326,7 @@ function sessionOf(i) {
 }
 function dropSession(i) { try { localStorage.removeItem(tokKey(i)); } catch (e) {} }
 const authH = (i, extra) => { const s = sessionOf(i); return Object.assign(s ? { Authorization: "Bearer " + s.token } : {}, extra || {}); };
-const me = () => sessionOf(0) || sessionOf(1);
+const me = () => { for (let i = 0; i < Math.max(PIS.length, 1); i++) { const s = sessionOf(i); if (s) return s; } return null; };
 const can = (need, i) => { const s = i == null ? me() : sessionOf(i); return !!s && ROLE_N[s.role] >= ROLE_N[need]; };
 function showWho() {
   const s = me();
@@ -6560,11 +7424,15 @@ const ACTION_CONFIRM = {
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?\n\nIt is also copied to every backup destination that is on.`,
-  "failover-drill": (p, o) => `Run a failover drill on ${p.name} now?\n\nkeepalived pauses here, so ${o.name} should take over ${SHARED} within seconds. The drill times how long until DNS answers there, then resumes keepalived here. DNS keeps answering throughout, except for those seconds. It only starts if ${o.name} is answering DNS.`,
+  "failover-drill": (p, o) => `Run a failover drill on ${p.name} now?\n\nkeepalived pauses here, so ${o.name} should take over ${sharedOf(PIS.indexOf(p))} within seconds. The drill times how long until DNS answers there, then resumes keepalived here. DNS keeps answering throughout, except for those seconds. It only starts if ${o.name} is answering DNS.`,
   "backup-test": (p, o, d) => `Test the backup destination ${d} from ${p.name}?\n\nA small test file is copied there, checked and removed again.`
 };
 async function runAction(i, act, extra) {
-  const p = PIS[i], other = PIS[1 - i];
+  const p = PIS[i], mates = matesOf(i);
+  const names = js => js.map(j => PIS[j].name).join(", ");
+  const repl = ((st[i].info || {}).nebula || {}).replicas || [];
+  const targets = PIS.map((q, j) => j).filter(j => j !== i && PIS[j].ip && repl.some(u => u.includes(hostOf(PIS[j].ip))));
+  const other = { name: act === "nebula-sync" && targets.length ? names(targets) : names(mates) || "–", ip: mates.length ? PIS[mates[0]].ip : "" };
   const labels = act === "backup-test" ? extra.name : extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
   if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
@@ -6624,7 +7492,7 @@ const b32 = bytes => { let bits = 0, val = 0, out = ""; for (const b of bytes) {
 const hex = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, "0")).join("");
 let MFA = null;
 async function mfaShow() {
-  const i = [0, 1].find(i => PIS[i].base && sessionOf(i));
+  const i = firstPi(i => PIS[i].base && sessionOf(i));
   if (i == null) return;
   let me_ = {};
   try { const r = await fetch(PIS[i].base + "/api/me", { headers: authH(i) }); me_ = await r.json(); } catch (e) {}
@@ -6633,7 +7501,7 @@ async function mfaShow() {
   $("mfastart").hidden = !!me_.mfa; $("mfaoff").hidden = !me_.mfa;
 }
 $("mfastart").onclick = async () => {
-  const i = [0, 1].find(i => PIS[i].base && sessionOf(i));
+  const i = firstPi(i => PIS[i].base && sessionOf(i));
   MFA = { secret: b32(crypto.getRandomValues(new Uint8Array(20))), recovery: Array.from({ length: 8 }, () => hex(2) + "-" + hex(2)) };
   const r = await api(i, "/api/mfa", { op: "qr", secret: MFA.secret }); if (!r) return;
   const b = await r.json().catch(() => ({}));
@@ -6703,11 +7571,11 @@ async function loadUsers() {
     if (!p.base || !can("admin", i)) return null;
     try { const r = await fetch(p.base + "/api/users?t=" + Date.now(), { headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
   }));
-  const main = lists[0] || lists[1];
+  const main = lists.find(Boolean);
   if (!main) { $("userlist").innerHTML = `<span class="bad">Cannot read the users, sign in as admin.</span>`; return; }
   const key = l => l && JSON.stringify(l.users.map(u => [u.name, u.role]));
-  const differ = lists[0] && lists[1] && key(lists[0]) !== key(lists[1]);
-  const locked = [...(lists[0] ? lists[0].locked : []), ...(lists[1] ? lists[1].locked : [])];
+  const differ = lists.filter(Boolean).some(l => key(l) !== key(main));
+  const locked = lists.filter(Boolean).flatMap(l => l.locked);
   $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Two factor</th><th>Last changed</th><th></th></tr>` +
     main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td>` +
       `<td>${u.mfa ? `<span class="ok">on</span> <button type="button" class="linkbtn umfa" data-n="${esc(u.name)}">Reset</button>` : `<span class="muted">off</span>`}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
@@ -6773,11 +7641,49 @@ $("auditclose").onclick = () => { $("auditpanel").hidden = true; };
 $("auditcsv").onclick = () => { const i = +$("apick").value; download(i, "/api/audit.csv", `dns-pair-watch-audit-${PIS[i].name}.csv`); };
 $("auditjson").onclick = () => { const i = +$("apick").value; download(i, "/api/audit.jsonl", `dns-pair-watch-audit-${PIS[i].name}.jsonl`); };
 // Settings panel: reads the settings of both Pis, saves the same settings to the ticked Pis
+// one fieldset per Pi, any number up to eight, and one shared address per site
+let SROWS = [], SVIPS = {};
+function piRows() {
+  const sites = [...new Set(SROWS.map(r => r.site || "Home"))];
+  $("s_pis").innerHTML = SROWS.map((r, i) => `<fieldset data-row="${i}"><legend class="pihead"><span>Pi ${i + 1}</span>` +
+    (SROWS.length > 1 ? `<button type="button" class="linkbtn s_del" data-row="${i}">Remove this Pi</button>` : "") + `</legend>
+    <label>Name <input type="text" data-k="name" maxlength="40" required value="${esc(r.name || "")}"></label>
+    <label>Role, shown in short labels <input type="text" data-k="role" maxlength="20" placeholder="Master" value="${esc(r.role || "")}"></label>
+    <label>Address on your network <input type="text" data-k="ip" placeholder="192.168.1.10" autocapitalize="off" spellcheck="false" value="${esc(r.ip || "")}"></label>
+    <label>SSH user, for the Terminal button <input type="text" data-k="ssh_user" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false" value="${esc(r.ssh_user || "")}"></label>
+    <label>Site <input type="text" data-k="site" maxlength="30" list="s_sitelist" value="${esc(r.site || "Home")}"></label></fieldset>`).join("") +
+    `<datalist id="s_sitelist">${sites.map(x => `<option value="${esc(x)}">`).join("")}</datalist>`;
+  $("s_sites").innerHTML = sites.map(x => `<label>Shared address of ${esc(x)} (keepalived), leave empty if you do not use one ` +
+    `<input type="text" data-site="${esc(x)}" placeholder="192.168.1.12" autocapitalize="off" spellcheck="false" value="${esc(SVIPS[x] || "")}"></label>`).join("");
+  $("s_addpi").disabled = SROWS.length >= 8;
+}
+function readRows() {
+  document.querySelectorAll("#s_pis fieldset").forEach(f => {
+    const r = SROWS[+f.dataset.row];
+    f.querySelectorAll("[data-k]").forEach(el => { r[el.dataset.k] = el.value.trim(); });
+  });
+  document.querySelectorAll("#s_sites input[data-site]").forEach(el => { SVIPS[el.dataset.site] = el.value.trim(); });
+}
 function fillSettings(c) {
-  c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; $("s_u" + i).value = p.ssh_user || ""; });
-  $("s_vip").value = c.shared_ip || ""; $("s_port").value = c.port; $("s_https").checked = !!c.https;
+  SROWS = c.pis.map(p => ({ ...p, site: p.site || ((c.sites || [])[0] || {}).name || "Home" }));
+  SVIPS = {};
+  (c.sites && c.sites.length ? c.sites : [{ name: "Home", shared_ip: c.shared_ip || "" }]).forEach(x => { SVIPS[x.name] = x.shared_ip; });
+  piRows();
+  $("s_port").value = c.port; $("s_https").checked = !!c.https;
   $("s_hot").value = c.hot; $("s_alert").value = c.alert; $("s_view").checked = !!c.login_to_view;
 }
+$("s_addpi").onclick = () => {
+  readRows();
+  if (SROWS.length >= 8) return;
+  SROWS.push({ name: `Pi ${SROWS.length + 1}`, role: "", ip: "", ssh_user: "", site: (SROWS[SROWS.length - 1] || {}).site || "Home" });
+  piRows();
+};
+$("s_pis").addEventListener("click", e => {
+  const d = e.target.closest(".s_del"); if (!d) return;
+  readRows(); SROWS.splice(+d.dataset.row, 1); piRows();
+});
+// a new site name gets its own shared address field at once
+$("s_pis").addEventListener("change", e => { if (e.target.dataset.k === "site") { readRows(); piRows(); } });
 async function peerConfigs() {
   return Promise.all(PIS.map(async p => {
     if (!p.base) return null;
@@ -6798,68 +7704,74 @@ function certText(cs) {
 async function openSettings() {
   closeAll(); $("setpanel").hidden = false;
   fillSettings(CFG);
-  $("setmsg").textContent = "Reading the settings of both Pis…";
+  $("setmsg").textContent = "Reading the settings of every Pi…";
   const cs = await peerConfigs();
   $("s_tls").innerHTML = certText(cs);
-  const strip = c => c && JSON.stringify({ pis: c.pis, shared_ip: c.shared_ip, port: c.port, https: c.https, hot: c.hot, alert: c.alert, login_to_view: !!c.login_to_view });
-  $("setmsg").innerHTML = cs[0] && cs[1] && strip(cs[0]) !== strip(cs[1])
-    ? `<span class="warn">The two Pis have different settings. These are the settings of the Pi this page came from. Saving to both makes them the same.</span>`
-    : "Saving needs an admin. Save to both Pis so they show the same dashboard.";
+  const strip = c => c && JSON.stringify({ pis: c.pis, sites: c.sites, shared_ip: c.shared_ip, port: c.port, https: c.https, hot: c.hot, alert: c.alert, login_to_view: !!c.login_to_view });
+  const got = cs.filter(Boolean);
+  $("setmsg").innerHTML = got.some(c => strip(c) !== strip(got[0]))
+    ? `<span class="warn">The Pis have different settings. These are the settings of the Pi this page came from. Saving to all of them makes them the same.</span>`
+    : "Saving needs an admin. Save to every Pi so they all show the same dashboard.";
 }
 function readSettings() {
-  const ip = id => $(id).value.trim();
-  return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i), ssh_user: $("s_u" + i).value.trim(),
-                                   ...(CFG.pis[i].port ? { port: CFG.pis[i].port } : {}) })),
-           shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value,
+  readRows();
+  const sites = [...new Set(SROWS.map(r => r.site || "Home"))];
+  return { pis: SROWS.map(r => ({ name: r.name, role: r.role, ip: r.ip, ssh_user: r.ssh_user, site: r.site || "Home", ...(r.port ? { port: r.port } : {}) })),
+           sites: sites.map(x => ({ name: x, shared_ip: SVIPS[x] || "" })),
+           shared_ip: SVIPS[sites[0]] || "", port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value,
            login_to_view: $("s_view").checked };
 }
 async function postTo(targets, path, body) {
   // targets are Pi numbers, or [number, address] for a Pi reached on an address just typed in
   return Promise.all(targets.map(async x => {
     const [i, base] = Array.isArray(x) ? x : [x, PIS[x].base];
+    // a Pi just typed in is not in the list yet: its session is found by its address
+    let sess = Array.isArray(x) ? null : sessionOf(i);
+    if (Array.isArray(x)) { try { const z = JSON.parse(localStorage.getItem("dpw-session-" + base.replace(/^https?:\/\/\[?|\]?:\d+$/g, ""))); if (z && z.expires > Date.now() / 1000) sess = z; } catch (e) {} }
     try {
-      if (!sessionOf(i)) return { i, ok: false, status: 401, b: {}, text: "not signed in here" };
-      const r = await fetch(base + path, { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body || {}) });
+      if (!sess) return { i, ok: false, status: 401, b: {}, text: "not signed in here" };
+      const r = await fetch(base + path, { method: "POST", headers: { Authorization: "Bearer " + sess.token, "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
       const b = await r.json().catch(() => ({}));
       return { i, ok: r.ok, status: r.status, b, text: r.ok ? "" : (b.error || "refused") };
     } catch (e) { return { i, ok: false, status: 0, b: {}, text: "unreachable" }; }
   }));
 }
 function savedTargets(typed) {
-  // a Pi without an address yet is reached on the address just typed in, with this page's protocol and port
-  const t = [0, 1].filter(i => $("s_to" + i).checked).map(i => {
-    if (PIS[i].base) return i;
-    const ip = typed && $("s_i" + i).value.trim();
-    return ip ? [i, `${location.protocol}//${ip}:${CFG.pis[i].port || CFG.port}`] : null;
-  }).filter(x => x !== null);
+  // the ticked Pis; a Pi without an address yet, or a new one, is reached on the address just typed in
+  const t = ticked("s_to").map(i => PIS[i].base ? i : null).filter(x => x !== null);
+  if (typed) SROWS.forEach((r, i) => {
+    const known = PIS.findIndex(p => p.ip && p.ip === r.ip);
+    if (r.ip && known < 0) t.push([i, `${location.protocol}//${hostOf(r.ip)}:${r.port || CFG.port}`]);
+  });
   if (!t.length) $("setmsg").innerHTML = `<span class="bad">Tick at least one Pi that has an address.</span>`;
   return t;
 }
 $("setform").addEventListener("submit", async e => {
   e.preventDefault();
   const c = readSettings(), msg = $("setmsg");
-  const bad = [c.pis[0].ip, c.pis[1].ip, c.shared_ip].find(v => v && !/^(\d{1,3})(\.\d{1,3}){3}$/.test(v));
-  if (bad) { msg.innerHTML = `<span class="bad">${esc(bad)} is not an IPv4 address like 192.168.1.10.</span>`; return; }
+  const bad = [...c.pis.map(p => p.ip), ...c.sites.map(x => x.shared_ip)].find(v => v && !isIP(v));
+  if (bad) { msg.innerHTML = `<span class="bad">${esc(bad)} is not an IP address like 192.168.1.10 or fd00::10.</span>`; return; }
   if (!(c.alert > c.hot)) { msg.innerHTML = `<span class="bad">The alarm temperature must be higher than the warning.</span>`; return; }
   const targets = savedTargets(true); if (!targets.length) return;
   if (!can("admin") && !await askSignIn("Sign in as admin to save the settings.")) return;
   $("setpanel").hidden = false;
   msg.textContent = "Saving…";
   const res = await postTo(targets, "/api/config", c);
-  msg.innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "saved" : esc(r.text)}</span>`).join(" · ");
+  msg.innerHTML = res.map(r => `${esc((PIS[r.i] || c.pis[r.i] || {}).short || (c.pis[r.i] || {}).name || "")}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "saved" : esc(r.text)}</span>`).join(" · ");
+  if (res.some(r => r.status === 401 && !PIS[r.i])) msg.innerHTML += `<br><span class="warn">Sign out and in again so you are signed in on the new Pi too, then save once more.</span>`;
   if (!res.some(r => r.ok)) return;
   try { localStorage.setItem("dpw-config", JSON.stringify(c)); } catch (err) {}
   if (res.some(r => r.ok && r.b.restart)) {
     // the port or protocol changed: go to the same Pi on its new address once it is back
     const scheme = c.https ? "https:" : "http:";
-    const url = `${scheme}//${location.hostname}:${c.port}/`;
+    const url = `${scheme}//${hostOf(location.hostname.replace(/^\[|\]$/g, ""))}:${c.port}/`;
     msg.innerHTML += `<br>The dashboard restarts with the new connection settings. This page moves to <b>${esc(url)}</b> in 10 seconds.` +
       (c.https ? " Your browser will ask you once per Pi to accept its certificate." : "");
     setTimeout(() => { location.href = url; }, 10000);
     return;
   }
   applyConfig({ ...CFG, ...c });
-  st = [emptyState(), emptyState()];
+  st.forEach((x, k) => { st[k] = emptyState(); });
   load();
 });
 $("certnew").onclick = async () => {
@@ -6868,7 +7780,7 @@ $("certnew").onclick = async () => {
   if (!can("admin") && !await askSignIn("Sign in as admin to make new certificates.")) return;
   $("setpanel").hidden = false;
   const res = await postTo(targets, "/api/cert");
-  $("setmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "new certificate made" + (r.b.restart ? ", restarting" : "") : esc(r.text)}</span>`).join(" · ");
+  $("setmsg").innerHTML = res.map(r => `${esc((PIS[r.i] || {}).short || "")}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "new certificate made" + (r.b.restart ? ", restarting" : "") : esc(r.text)}</span>`).join(" · ");
   setTimeout(async () => { $("s_tls").innerHTML = certText(await peerConfigs()); }, 8000);
 };
 $("setopen").onclick = openSettings;
@@ -7924,6 +8836,663 @@ const I18N_DATA = {
 "{0}: rclone remotes {1}": "{0}: rclone-Remotes {1}",
 "{0}: {1}": "{0}: {1}",
 "© {0} John Zeppos, released under the MIT licence": "© {0} John Zeppos, veröffentlicht unter der MIT-Lizenz"
+},
+"es": {
+", with the metrics token as a Bearer token.": ", con el token de métricas como token Bearer.",
+"A Pi runs hotter than the alarm line": "Una Pi supera la línea de alarma de temperatura",
+"A day": "Al día",
+"Access token, if your topic needs one": "Token de acceso, si su tema lo requiere",
+"Add": "Añadir",
+"Add or change": "Añadir o cambiar",
+"Address on your network": "Dirección en su red",
+"Administration": "Administración",
+"Alarm line on the chart": "Línea de alarma en el gráfico",
+"Alerts": "Alertas",
+"An HTTPS certificate runs out within three weeks": "Un certificado HTTPS caduca en menos de tres semanas",
+"Another machine": "Otro equipo",
+"Anyone on your network can read it until you make a token": "Cualquiera en su red puede leerlas hasta que cree un token",
+"Apple usage reporting": "informes de uso de Apple",
+"Apply": "Aplicar",
+"Apply the settings from {0} to both Pis? Each Pi keeps its current settings as a version first.": "¿Aplicar los ajustes de {0} a ambas Pi? Cada Pi guarda antes sus ajustes actuales como versión.",
+"At least {0} characters. It changes on both Pis, then you sign in again.": "Al menos {0} caracteres. Cambia en ambas Pi y después vuelve a iniciar sesión.",
+"At most this many messages an hour": "Como máximo estos mensajes por hora",
+"Audit trail": "Registro de auditoría",
+"Audit trails": "Registros de auditoría",
+"Availability report": "Informe de disponibilidad",
+"Back up now": "Copiar ahora",
+"Backup destination test": "Prueba del destino de copia",
+"Backup destinations": "Destinos de las copias",
+"Backups": "Copias de seguridad",
+"Blocked": "Bloqueadas",
+"Blocklists": "Listas de bloqueo",
+"Bluetooth": "Bluetooth",
+"Board": "Placa",
+"Boot firmware": "Firmware de arranque",
+"Boot firmware update": "Actualización del firmware de arranque",
+"Boot firmware, restarts the Pi when there is one": "Firmware de arranque, reinicia la Pi si hay uno nuevo",
+"Bot token, from @BotFather": "Token del bot, de @BotFather",
+"Busiest devices": "Dispositivos más activos",
+"By": "Por",
+"CallMeBot API key": "Clave API de CallMeBot",
+"Cameras": "Cámaras",
+"Cancel": "Cancelar",
+"Cannot reach {0}.": "{0} no responde.",
+"Cannot read the history.": "No se puede leer el historial.",
+"Cannot read the users, sign in as admin.": "No se pueden leer los usuarios, inicie sesión como admin.",
+"Chain broken at entry {0}": "Cadena rota en la entrada {0}",
+"Chain intact": "Cadena intacta",
+"Change password": "Cambiar contraseña",
+"Chat id": "ID del chat",
+"Check for system updates on {0}?": "¿Buscar actualizaciones del sistema en {0}?",
+"Check for updates": "Buscar actualizaciones",
+"Close": "Cerrar",
+"Cloud": "Nube",
+"Code from your authenticator app": "Código de su aplicación de autenticación",
+"Colour theme": "Tema de color",
+"Compare with now": "Comparar con ahora",
+"Configuration backup": "Copia de la configuración",
+"Connection": "Conexión",
+"Container update": "Actualización de contenedores",
+"Copies elsewhere": "Copias en otro lugar",
+"Copy these now, they are shown only once:": "Cópielos ahora, solo se muestran una vez:",
+"Could not read the alert settings.": "No se pudieron leer los ajustes de alertas.",
+"Counted": "Contado",
+"Current password": "Contraseña actual",
+"DNS": "DNS",
+"DNS Pair Watch for Pi-hole, version {0}, released {1}": "DNS Pair Watch para Pi-hole, versión {0}, publicada el {1}",
+"DNS Pair Watch itself, signed releases only": "El propio DNS Pair Watch, solo versiones firmadas",
+"DNS answered": "DNS respondido",
+"DNS answering": "Respuestas DNS",
+"DNS availability": "Disponibilidad DNS",
+"DNS availability of the pair, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Both Pis must be reachable for a complete report.": "Disponibilidad DNS de la pareja, cortes y tiempo de recuperación, conmutaciones, simulacros de conmutación y cada tarea de mantenimiento, con una huella escrita en el registro de auditoría. Para un informe completo ambas Pi deben responder.",
+"DNS not answering": "El DNS no responde",
+"DNS servers": "servidores DNS",
+"DNS stops answering on a Pi": "El DNS deja de responder en una Pi",
+"Dark": "Oscuro",
+"Dashboard": "Panel",
+"Dashboard update": "Actualización del panel",
+"Dashboard version": "Versión del panel",
+"Day": "Día",
+"Detail": "Detalle",
+"Device": "Dispositivo",
+"Device {0}": "Dispositivo {0}",
+"Displays": "Pantallas",
+"Docker containers": "Contenedores Docker",
+"Domains blocked": "Dominios bloqueados",
+"Download": "Descargar",
+"Download PDF": "Descargar PDF",
+"Download refused.": "Descarga rechazada.",
+"Download the certificate authority of {0}": "Descargar la autoridad de certificación de {0}",
+"Downtime": "Tiempo sin servicio",
+"Duration": "Duración",
+"Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.": "Cada Pi tiene su propia autoridad de certificación, que solo puede avalar direcciones de su red doméstica. Descárguela de cada Pi con el enlace de arriba y confíe en ella una vez en cada Mac, iPhone o PC, y el navegador no volverá a avisar, renovaciones incluidas. La ayuda muestra los pasos. Cambiar el puerto o HTTPS reinicia el panel en las Pi donde guarde, y esta página pasa a la nueva dirección.",
+"Each Pi watches itself and the other one, so an alert still comes when one Pi is down. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.": "Cada Pi se vigila a sí misma y a la otra, así que la alerta llega aunque una Pi esté caída. Cada problema recibe un mensaje de vuelta a la normalidad. Los secretos se quedan en las Pi y aquí aparecen como asteriscos.",
+"Each one signs you in once in place of a code, if you lose your phone. They are shown only now.": "Cada uno le permite iniciar sesión una vez en lugar de un código si pierde el teléfono. Solo se muestran ahora.",
+"Edit": "Editar",
+"Email": "Correo electrónico",
+"Encrypt before it leaves the Pi": "Cifrar antes de salir de la Pi",
+"Encrypted proxy": "Proxy cifrado",
+"Energy last {0} h": "Energía últimas {0} h",
+"Energy today": "Energía hoy",
+"Enter the code from your authenticator app": "Introduzca el código de su aplicación de autenticación",
+"Ethernet link": "Enlace Ethernet",
+"Event": "Evento",
+"Every configuration backup, the nightly one at {0} and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.": "Cada copia de la configuración, la nocturna de las {0} y Copiar ahora, se copia a cada destino activado, y cada copia se comprueba al llegar. Use al menos un destino que no sea el propio disco de esta Pi.",
+"Every saved change keeps a version, the last {0} on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.": "Cada cambio guardado conserva una versión, las últimas {0} en cada Pi. Los secretos nunca salen de la Pi: un archivo exportado lleva asteriscos en su lugar, y restaurar o importar conserva los secretos actuales. Los usuarios no forman parte.",
+"Everyone must sign in before seeing the dashboard": "Todos deben iniciar sesión antes de ver el panel",
+"Everything from that entry on cannot be trusted.": "Nada desde esa entrada es fiable.",
+"Export CSV": "Exportar CSV",
+"Export JSON lines": "Exportar líneas JSON",
+"Export the settings": "Exportar los ajustes",
+"Failover": "Conmutación por error",
+"Failover drill": "Simulacro de conmutación",
+"Failover drills": "Simulacros de conmutación",
+"Failovers": "Conmutaciones",
+"Fan": "Ventilador",
+"First Pi": "Primera Pi",
+"Folder in the cloud": "Carpeta en la nube",
+"Folder in the share": "Carpeta dentro de la compartida",
+"Folder on that machine": "Carpeta en ese equipo",
+"Folder on this Pi": "Carpeta en esta Pi",
+"Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups": "Carpeta en esta Pi, bajo /mnt, /media, /srv, /home o /var/backups",
+"For rsync, add this line to": "Para rsync, añada esta línea a",
+"Free for personal use. Send \"I allow callmebot to send me messages\" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.": "Gratis para uso personal. Envíe primero \"I allow callmebot to send me messages\" al número de CallMeBot en WhatsApp, que responde con su clave API. La ayuda muestra los pasos.",
+"Friday": "Viernes",
+"From": "Desde",
+"Gravity status": "Estado de gravity",
+"Gravity was updated less than 5 minutes ago": "Gravity se actualizó hace menos de 5 minutos",
+"HAT board": "Placa HAT",
+"Hardware": "Hardware",
+"Help": "Ayuda",
+"Import a file": "Importar un archivo",
+"Input voltage": "Tensión de entrada",
+"Install all system updates on {0} now?": "¿Instalar ahora todas las actualizaciones del sistema en {0}?",
+"Install system updates": "Instalar actualizaciones del sistema",
+"Integrations": "Integraciones",
+"It is also copied to every backup destination that is on.": "También se copia a cada destino de copia activado.",
+"It is off the network for about a minute while {0} answers DNS. It only restarts if {1} is answering DNS. Restart the other Pi only after this one is back.": "Queda fuera de la red cerca de un minuto mientras {0} responde al DNS. Solo se reinicia si {1} responde al DNS. Reinicie la otra Pi solo cuando esta haya vuelto.",
+"It pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while {0} answers. It only starts if {1} is answering DNS.": "Descarga imágenes más nuevas para cada contenedor gestionado por Docker Compose y reinicia los que cambiaron. Si Pi-hole funciona en un contenedor, su DNS se detiene un momento mientras responde {0}. Solo empieza si {1} responde al DNS.",
+"It restarts the nebula-sync container, which copies the settings, lists and local DNS records from {0} to {1} at once instead of waiting for its schedule. Pi-hole on {2} may pause for a few seconds while the copy is applied. It only starts if {3} is answering DNS.": "Reinicia el contenedor de nebula-sync, que copia al momento los ajustes, las listas y los registros DNS locales de {0} a {1} en lugar de esperar a su programación. Pi-hole en {2} puede pararse unos segundos mientras se aplica la copia. Solo empieza si {3} responde al DNS.",
+"It restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if {0} is answering DNS.": "Reinicia el proxy, lo que tarda unos segundos, y comprueba que el DNS responde. Si no, vuelve a poner los servidores anteriores. Solo empieza si {0} responde al DNS.",
+"It writes the new firmware during a restart, so {0} is off the network for about a minute while {1} answers DNS. Do not cut its power during that restart. It only starts if {2} is answering DNS.": "El firmware nuevo se escribe durante un reinicio, así que {0} queda fuera de la red cerca de un minuto mientras {1} responde al DNS. No corte la corriente durante ese reinicio. Solo empieza si {2} responde al DNS.",
+"Its DNS stops for a minute or two while {0} answers. It only starts if {1} is answering DNS. Upgrade the other Pi only after this one shows done.": "Su DNS se detiene uno o dos minutos mientras responde {0}. Solo empieza si {1} responde al DNS. Actualice la otra Pi solo cuando esta muestre hecho.",
+"Keep the newest, per Pi": "Conservar las más recientes, por Pi",
+"Keep these recovery codes somewhere safe.": "Guarde estos códigos de recuperación en un lugar seguro.",
+"Keeps asking for": "Pide una y otra vez",
+"Key": "Clave",
+"Language": "Idioma",
+"Last changed": "Último cambio",
+"Last configuration backup": "Última copia de la configuración",
+"Last gravity update": "Última actualización de gravity",
+"Last lookup time": "Último tiempo de resolución",
+"Last sample": "Última medición",
+"Last task": "Última tarea",
+"Let the encrypted proxy on {0} use only {1}?": "¿Hacer que el proxy cifrado de {0} use solo {1}?",
+"Light": "Claro",
+"Lists on both Pis": "Listas en ambas Pi",
+"Loading…": "Cargando…",
+"Locked after wrong passwords:": "Bloqueado tras contraseñas erróneas:",
+"Long periods show hourly averages. The highest value in the legend is the true peak.": "Los periodos largos muestran medias horarias. El valor más alto de la leyenda es el pico real.",
+"Looking…": "Buscando…",
+"Lookup time for a new name, {0} (ms)": "Tiempo de resolución de un nombre nuevo, {0} (ms)",
+"Machine": "Equipo",
+"Maintenance": "Mantenimiento",
+"Maintenance and changes": "Mantenimiento y cambios",
+"Maintenance window": "Ventana de mantenimiento",
+"Make a configuration backup of {0} now?": "¿Hacer ahora una copia de la configuración de {0}?",
+"Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.": "¿Crear un certificado nuevo en las Pi marcadas? Hágalo después de cambiar sus direcciones. Un certificado instalado por usted se sustituye y el navegador le pedirá de nuevo que acepte cada Pi.",
+"Make a new metrics token": "Crear un token de métricas nuevo",
+"Make a new metrics token on both Pis? A token made earlier stops working.": "¿Crear un token de métricas nuevo en ambas Pi? El token anterior deja de funcionar.",
+"Make new certificates": "Crear certificados nuevos",
+"Measured": "Medido",
+"Memory": "Memoria",
+"Memory type and speed": "Tipo y velocidad de memoria",
+"Menu": "Menú",
+"Model": "Modelo",
+"Monday": "Lunes",
+"Month": "Mes",
+"My account": "Mi cuenta",
+"NAS address": "Dirección del NAS",
+"NAS password": "Contraseña del NAS",
+"NAS share": "Carpeta compartida de NAS",
+"NAS share (SMB)": "Carpeta compartida de NAS (SMB)",
+"NAS user": "Usuario del NAS",
+"NOT answering": "NO responde",
+"Name": "Nombre",
+"Name it asks for": "Nombre que pide",
+"Network": "Red",
+"Network ports": "Puertos de red",
+"New password": "Contraseña nueva",
+"New password again": "Repita la contraseña nueva",
+"No answer from the Pis.": "Sin respuesta de las Pi.",
+"No channel is switched on and saved yet.": "Aún no hay ningún canal activado y guardado.",
+"No data in this period.": "Sin datos en este periodo.",
+"No destinations yet. Add one below.": "Aún no hay destinos. Añada uno abajo.",
+"No device keeps hammering a blocked name in this period.": "Ningún dispositivo insiste en un nombre bloqueado en este periodo.",
+"No differences.": "Sin diferencias.",
+"No outages or restarts in this period.": "Sin cortes ni reinicios en este periodo.",
+"No query counts for this period.": "Sin recuentos de consultas en este periodo.",
+"No saved versions yet. The next change in Settings, Alerts, Backups, Maintenance or Integrations makes the first.": "Aún no hay versiones guardadas. El próximo cambio en Ajustes, Alertas, Copias de seguridad, Mantenimiento o Integraciones crea la primera.",
+"No tests in this period yet.": "Aún no hay pruebas en este periodo.",
+"Noisy devices in this period": "Dispositivos ruidosos en este periodo",
+"Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.": "Sin relación con Pi-hole LLC ni respaldado por ella. Pi-hole es una marca registrada de Pi-hole LLC.",
+"OS": "Sistema operativo",
+"Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.": "Desactivado. Añada a su contraseña un código de Microsoft Authenticator o de cualquier aplicación de autenticación.",
+"On": "Activado",
+"On.": "Activado.",
+"Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.": "Abra Microsoft Authenticator, elija Agregar cuenta, Otra cuenta, y escanee este código. O elija Escribir el código manualmente e introduzca la clave que aparece debajo.",
+"Opens the Pi-hole web interface of {0}": "Abre la interfaz web de Pi-hole de {0}",
+"Opens your computer's own terminal with ssh {0}": "Abre el terminal de su ordenador con ssh {0}",
+"Outages and restarts in this period": "Cortes y reinicios en este periodo",
+"Outages, restarts and failovers in this period": "Cortes, reinicios y conmutaciones en este periodo",
+"Outages, restarts and failovers in this period ({0}, DNS down {1} in total)": "Cortes, reinicios y conmutaciones en este periodo ({0}, DNS caído {1} en total)",
+"PCIe devices": "Dispositivos PCIe",
+"Passphrase, at least {0} characters, keep it somewhere safe": "Frase de contraseña, al menos {0} caracteres, guárdela en un lugar seguro",
+"Password": "Contraseña",
+"Password, empty keeps the current one": "Contraseña, vacía conserva la actual",
+"Password, to switch it off": "Contraseña, para desactivarlo",
+"Peripherals": "Periféricos",
+"Pi": "Pi",
+"Pi-hole": "Pi-hole",
+"Pi-hole forwards to": "Pi-hole reenvía a",
+"Pi-hole keeps queries since {0}, so the count starts there": "Pi-hole guarda consultas desde el {0}, así que el recuento empieza ahí",
+"Pi-hole runs in Docker, update it by pulling a new image": "Pi-hole funciona en Docker, actualícelo descargando una imagen nueva",
+"Pi-hole sync": "Sincronización de Pi-hole",
+"Pi-hole upgrade": "Actualización de Pi-hole",
+"Pi-hole versions": "Versiones de Pi-hole",
+"Port": "Puerto",
+"Power and cooling": "Alimentación y refrigeración",
+"Power draw now": "Consumo ahora",
+"Power source": "Fuente de alimentación",
+"Processor": "Procesador",
+"Protocol": "Protocolo",
+"Proxy servers": "Servidores del proxy",
+"Proxy servers change": "Cambio de servidores del proxy",
+"Public DNS services seen from your line, encrypted (what the Pis use)": "Servicios DNS públicos vistos desde su línea, cifrados (lo que usan las Pi)",
+"Public DNS services seen from your line, ordinary DNS on port {0} (for comparison)": "Servicios DNS públicos vistos desde su línea, DNS normal en el puerto {0} (para comparar)",
+"QR code for your authenticator app": "Código QR para su aplicación de autenticación",
+"Queries": "Consultas",
+"Queries over time": "Consultas en el tiempo",
+"Queries, {0}": "Consultas, {0}",
+"Quiet period between alerts of the same kind, minutes": "Pausa entre alertas del mismo tipo, minutos",
+"Reading the settings of both Pis…": "Leyendo los ajustes de ambas Pi…",
+"Reading…": "Leyendo…",
+"Receiver, for example Wazuh, Splunk or Graylog": "Receptor, por ejemplo Wazuh, Splunk o Graylog",
+"Red marks along the bottom are tests that got no answer. Encrypted answering while ordinary DNS fails means something on the line is blocking DNS, not that the service is down.": "Las marcas rojas de abajo son pruebas sin respuesta. Si el cifrado responde mientras el DNS normal falla, algo en la línea bloquea el DNS, no es que el servicio esté caído.",
+"Refresh": "Actualizar",
+"Refreshing…": "Actualizando…",
+"Refused.": "Rechazado.",
+"Remind about a problem that lasts, every so many hours": "Recordar un problema que persiste, cada tantas horas",
+"Remove": "Quitar",
+"Remove the user {0} from both Pis?": "¿Quitar el usuario {0} de ambas Pi?",
+"Report": "Informe",
+"Reset": "Restablecer",
+"Restart": "Reiniciar",
+"Restart when the updates need it": "Reiniciar cuando las actualizaciones lo necesiten",
+"Restart {0} now?": "¿Reiniciar {0} ahora?",
+"Restore": "Restaurar",
+"Restore the same on the other Pi, or import an exported file there, so both stay alike.": "Restaure lo mismo en la otra Pi, o importe allí un archivo exportado, para que ambas sigan iguales.",
+"Restore the settings saved then on {0}? The current settings are kept as a version first, so you can go back.": "¿Restaurar los ajustes guardados entonces en {0}? Los ajustes actuales se guardan antes como versión, así que puede volver atrás.",
+"Restored {0} on {1}.": "{0} restaurado en {1}.",
+"Result": "Resultado",
+"Role": "Función",
+"Role, shown in short labels": "Función, en las etiquetas cortas",
+"Run a failover drill on {0} now?": "¿Hacer ahora un simulacro de conmutación en {0}?",
+"SD card": "Tarjeta SD",
+"SD card condition": "Estado de la tarjeta SD",
+"SD card details": "Detalles de la tarjeta SD",
+"SD card writes": "Escrituras en la tarjeta SD",
+"SMTP server": "Servidor SMTP",
+"SSD": "SSD",
+"SSD details": "Detalles del SSD",
+"SSD errors": "Errores del SSD",
+"SSD wear": "Desgaste del SSD",
+"SSD writes": "Escrituras del SSD",
+"SSH user, for the Terminal button": "Usuario SSH, para el botón Terminal",
+"Saturday": "Sábado",
+"Save": "Guardar",
+"Save settings": "Guardar ajustes",
+"Save to": "Guardar en",
+"Save to both Pis": "Guardar en ambas Pi",
+"Saved": "Guardado",
+"Saved on both Pis, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.": "Se guarda en ambas Pi, así los mismos usuarios valen en todas partes. Los lectores ven el panel, los operadores además ejecutan tareas, los admins además cambian ajustes y usuarios y leen el registro de auditoría. Cinco contraseñas erróneas bloquean a un usuario 15 minutos.",
+"Saving needs an admin. Save to both Pis so they show the same dashboard.": "Guardar requiere un admin. Guarde en ambas Pi para que muestren el mismo panel.",
+"Saving…": "Guardando…",
+"Scrape": "Recoger",
+"Second Pi": "Segunda Pi",
+"Security": "Seguridad",
+"Send a test": "Enviar una prueba",
+"Send alerts": "Enviar alertas",
+"Send every audit entry by syslog (RFC {0})": "Enviar cada entrada de auditoría por syslog (RFC {0})",
+"Sending a test from {0}…": "Enviando una prueba desde {0}…",
+"Server": "Servidor",
+"Serving the network": "Sirve la red",
+"Set up two factor sign in": "Configurar el inicio de sesión en dos pasos",
+"Setting": "Ajuste",
+"Settings": "Ajustes",
+"Settings history": "Historial de ajustes",
+"Settings on both Pis": "Ajustes en ambas Pi",
+"Share": "Carpeta compartida",
+"Shared address (keepalived), leave empty if you do not use one": "Dirección compartida (keepalived), déjela vacía si no usa ninguna",
+"Show": "Mostrar",
+"Sign in": "Iniciar sesión",
+"Sign in as admin first.": "Inicie sesión primero como admin.",
+"Sign in as admin to make new certificates.": "Inicie sesión como admin para crear certificados nuevos.",
+"Sign in as admin to save the settings.": "Inicie sesión como admin para guardar los ajustes.",
+"Sign in to continue on {0}.": "Inicie sesión para continuar en {0}.",
+"Sign out": "Cerrar sesión",
+"Signed in as": "Sesión iniciada como",
+"Signing in asks for the code from your authenticator app.": "Al iniciar sesión se pide el código de su aplicación de autenticación.",
+"Signing in…": "Iniciando sesión…",
+"Signs you in on both Pis for 12 hours.": "Inicia sesión en ambas Pi durante 12 horas.",
+"Signs you in on both Pis for {0} hours.": "Inicia sesión en ambas Pi durante {0} horas.",
+"Signs you in on both Pis for {0} hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.": "Inicia sesión en ambas Pi durante {0} horas. Tras la actualización desde el PIN compartido, inicie sesión como admin con el PIN antiguo y elija una contraseña.",
+"Start, local time of the Pis": "Inicio, hora local de las Pi",
+"Status": "Estado",
+"Storage health": "Estado del almacenamiento",
+"Sunday": "Domingo",
+"Switch off": "Desactivar",
+"Switch off two factor sign in for {0} on both Pis? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.": "¿Desactivar el inicio de sesión en dos pasos de {0} en ambas Pi? Hágalo si ha perdido el teléfono y los códigos de recuperación. Podrá configurarlo de nuevo tras iniciar sesión.",
+"Switch on": "Activar",
+"Sync now": "Sincronizar ahora",
+"Sync tool (nebula-sync)": "Sincronización (nebula-sync)",
+"Sync with nebula-sync": "Sincronización con nebula-sync",
+"Sync {0} to its replicas with nebula-sync now?": "¿Sincronizar ahora {0} con sus réplicas mediante nebula-sync?",
+"Syslog to a SIEM": "Syslog hacia un SIEM",
+"System": "Sistema",
+"System disk used": "Disco del sistema usado",
+"System packages": "Paquetes del sistema",
+"System update": "Actualización del sistema",
+"System updates": "Actualizaciones del sistema",
+"Temperature": "Temperatura",
+"Temperatures": "Temperaturas",
+"Temperatures (°C)": "Temperaturas (°C)",
+"Terminal": "Terminal",
+"Test from {0}": "Probar desde {0}",
+"Test the backup destination {0} from {1}?\n\nA small test file is copied there, checked and removed again.": "¿Probar el destino de copia {0} desde {1}?\n\nSe copia allí un pequeño archivo de prueba, se comprueba y se vuelve a borrar.",
+"That code is not right, wait for the next one": "El código no es correcto, espere al siguiente",
+"That file is not a settings file.": "Ese archivo no es un archivo de ajustes.",
+"That version compared with now": "Esa versión comparada con ahora",
+"The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.": "La ayuda muestra cómo configurar una carpeta de NAS, rsync y un remoto en la nube como SharePoint.",
+"The Pi refused the request.": "La Pi rechazó la solicitud.",
+"The Pi that does not serve the network goes first. The other starts later and only if the first finished in good health and answers DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.": "Empieza la Pi que no sirve la red. La otra empieza después y solo si la primera terminó en buen estado y responde al DNS. Si no, omite esta ventana y una alerta explica el motivo. Cada tarea mantiene las protecciones habituales.",
+"The Pi that serves the network starts this many minutes later": "La Pi que sirve la red empieza estos minutos más tarde",
+"The SSD or SD card shows wear or errors": "El SSD o la tarjeta SD muestra desgaste o errores",
+"The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.": "La dirección que su router reparte como servidor DNS y que pasa a la otra Pi cuando una falla. El panel muestra qué Pi la tiene.",
+"The alarm temperature must be higher than the warning.": "La temperatura de alarma debe ser mayor que la de aviso.",
+"The current password is wrong": "La contraseña actual es incorrecta",
+"The dashboard restarts with the new connection settings. This page moves to {0} in 10 seconds.": "El panel se reinicia con los nuevos ajustes de conexión. Esta página pasa a {0} en 10 segundos.",
+"The details are not available yet. They arrive with the next reading of both Pis, at most 5 minutes after the update.": "Los detalles aún no están disponibles. Llegan con la próxima lectura de ambas Pi, como mucho 5 minutos después de la actualización.",
+"The maintenance window finished, failed or was skipped": "La ventana de mantenimiento terminó, falló o se omitió",
+"The other Pi stops answering DNS": "La otra Pi deja de responder al DNS",
+"The shared address moves to another Pi": "La dirección compartida pasa a otra Pi",
+"The test uses the settings saved on {0}, so save first.": "La prueba usa los ajustes guardados en {0}, así que guarde primero.",
+"The two Pis have different settings. These are the settings of the Pi this page came from. Saving to both makes them the same.": "Las dos Pi tienen ajustes distintos. Estos son los de la Pi de la que viene esta página. Guardar en ambas los iguala.",
+"The two Pis have different users. Saving a user writes it to both.": "Las dos Pi tienen usuarios distintos. Guardar un usuario lo escribe en ambas.",
+"The two new passwords do not match.": "Las dos contraseñas nuevas no coinciden.",
+"The {0} digit code the app now shows": "El código de {0} cifras que muestra ahora la aplicación",
+"This Pi is busy with another task right now": "Esta Pi está ocupada con otra tarea ahora mismo",
+"This dashboard asks everyone to sign in first.": "Este panel pide a todos que inicien sesión primero.",
+"This only refreshes the package lists, nothing is installed.": "Solo renueva las listas de paquetes, no se instala nada.",
+"This runs apt full-upgrade and can take several minutes. It only starts if {0} is answering DNS. Some updates need a restart afterwards, the card will say so.": "Ejecuta apt full-upgrade y puede tardar varios minutos. Solo empieza si {0} responde al DNS. Algunas actualizaciones necesitan reiniciar después, la tarjeta lo indicará.",
+"Throttling now": "Limitación ahora",
+"Thursday": "Jueves",
+"Tick at least one Pi that has an address.": "Marque al menos una Pi que tenga dirección.",
+"Time": "Hora",
+"To, several separated by commas": "Para, varios separados por comas",
+"Too many wrong attempts, try again in 15 minutes": "Demasiados intentos fallidos, vuelva a intentarlo en 15 minutos",
+"Top blocked domains": "Dominios más bloqueados",
+"Topic, hard to guess": "Tema, difícil de adivinar",
+"Tuesday": "Martes",
+"Two factor": "Dos pasos",
+"Two factor sign in": "Inicio de sesión en dos pasos",
+"USB devices": "Dispositivos USB",
+"Unlock now": "Desbloquear ahora",
+"Until": "Hasta",
+"Up for": "Activa desde hace",
+"Update DNS Pair Watch on {0} to version {1}?": "¿Actualizar DNS Pair Watch en {0} a la versión {1}?",
+"Update automatically in this window": "Actualizar automáticamente en esta ventana",
+"Update boot firmware": "Actualizar firmware de arranque",
+"Update containers": "Actualizar contenedores",
+"Update dashboard": "Actualizar panel",
+"Update gravity now": "Actualizar gravity ahora",
+"Update gravity on {0} now? It takes a few minutes and DNS keeps working meanwhile.": "¿Actualizar gravity en {0} ahora? Tarda unos minutos y el DNS sigue funcionando mientras tanto.",
+"Update the Docker containers on {0} now?": "¿Actualizar ahora los contenedores Docker en {0}?",
+"Update the boot firmware of {0} now?": "¿Actualizar ahora el firmware de arranque de {0}?",
+"Updated {0} · cannot reach {1} · refreshes every minute": "Actualizado {0} · {1} no responde · se renueva cada minuto",
+"Updated {0} · refreshes every minute": "Actualizado {0} · se renueva cada minuto",
+"Updates": "Actualizaciones",
+"Updating…": "Actualizando…",
+"Upgrade Pi-hole": "Actualizar Pi-hole",
+"Upgrade Pi-hole on {0} now?": "¿Actualizar Pi-hole en {0} ahora?",
+"Use HTTPS (encrypted)": "Usar HTTPS (cifrado)",
+"Use Telegram": "Usar Telegram",
+"Use WhatsApp": "Usar WhatsApp",
+"Use email": "Usar correo electrónico",
+"Use ntfy": "Usar ntfy",
+"User": "Usuario",
+"User name": "Nombre de usuario",
+"Users": "Usuarios",
+"Version {0}, {1}": "Versión {0}, {1}",
+"Warning, shown red and bold from": "Aviso, en rojo y negrita a partir de",
+"Wednesday": "Miércoles",
+"What": "Qué",
+"What differs between the two Pis": "Qué difiere entre las dos Pi",
+"What to do": "Qué hacer",
+"What usually causes it": "Causa habitual",
+"What, after a configuration backup": "Qué, después de una copia de la configuración",
+"WhatsApp, through CallMeBot": "WhatsApp, a través de CallMeBot",
+"When": "Cuándo",
+"When to send": "Cuándo enviar",
+"Wi-Fi": "Wi-Fi",
+"Working it out…": "Calculando…",
+"Wrong user name or password": "Nombre de usuario o contraseña incorrectos",
+"You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.": "Ha iniciado sesión con el antiguo PIN compartido. Elija ahora una contraseña de verdad, de al menos 8 caracteres.",
+"Your browser will ask you once per Pi to accept its certificate.": "El navegador le pedirá una vez por Pi que acepte su certificado.",
+"Your number with country code": "Su número con prefijo de país",
+"Your password changed. Sign in with the new one.": "Su contraseña ha cambiado. Inicie sesión con la nueva.",
+"Your session on {0} ended, sign in again.": "Su sesión en {0} ha caducado, inicie sesión de nuevo.",
+"a Pi 4 cannot measure it": "una Pi 4 no puede medirlo",
+"a connectivity check or an encrypted DNS server, blocked by a DNS bypass list": "una comprobación de conectividad o un servidor DNS cifrado, bloqueado por una lista contra la evasión del DNS",
+"a destination…": "un destino…",
+"a folder on this Pi (USB stick, second disk)": "una carpeta en esta Pi (memoria USB, segundo disco)",
+"a network scanner sweeping every address, for example Home Assistant's Nmap Tracker": "un escáner de red que recorre cada dirección, por ejemplo el Nmap Tracker de Home Assistant",
+"admin": "admin",
+"ads inside an app, a smart TV or a game": "anuncios dentro de una aplicación, una smart TV o un juego",
+"alerts": "alertas",
+"all steps done": "todos los pasos hechos",
+"allow and deny rules": "reglas de permitir y denegar",
+"allowed": "permitido",
+"an app keeps retrying an address that is blocked": "una aplicación reintenta una y otra vez una dirección bloqueada",
+"an older version, update this Pi": "una versión anterior, actualice esta Pi",
+"and {0} more": "y {0} más",
+"another machine (rsync over ssh)": "otro equipo (rsync por ssh)",
+"answering": "responde",
+"applied {0}": "aplicado {0}",
+"backup destinations": "destinos de las copias",
+"blocked": "bloqueado",
+"blocklist sizes differ until the next gravity run": "el tamaño de las listas difiere hasta el próximo gravity",
+"blocklists": "listas de bloqueo",
+"both Pis claim {0}": "ambas Pi reclaman {0}",
+"cannot reach": "no responde",
+"certificate from its own CA": "certificado de su propia autoridad",
+"changed": "cambiada",
+"cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)": "nube (rclone: SharePoint, OneDrive, Google Drive, S{0}…)",
+"copied {0}": "copiado {0}",
+"counting…": "contando…",
+"crash reports retried after the block, often Home Assistant diagnostics or an app's crash reporting": "informes de fallos reintentados tras el bloqueo, a menudo el diagnóstico de Home Assistant o los informes de una aplicación",
+"done": "hecho",
+"done {0}": "hecho {0}",
+"done, restarted and answering DNS": "hecho, reiniciada y respondiendo al DNS",
+"down for part of the hour": "caída parte de la hora",
+"drifted": "distintas",
+"drifted since {0}": "distintas desde {0}",
+"error {0}: {1}": "error {0}: {1}",
+"every day": "cada día",
+"every day at {0}": "cada día a las {0}",
+"every hour at minute {0}": "cada hora en el minuto {0}",
+"every {0} hours": "cada {0} horas",
+"every {0} minutes": "cada {0} minutos",
+"failed": "fallido",
+"failed {0}": "fallido {0}",
+"fastest": "el más rápido",
+"find which app it is and switch off its reporting, or allow the name if something stops working": "averigüe qué aplicación es y desactive sus informes, o permita el nombre si algo deja de funcionar",
+"firmware updates come only from the drive's maker": "las actualizaciones de firmware solo llegan del fabricante de la unidad",
+"for Pi-hole": "para Pi-hole",
+"groups": "grupos",
+"handover in {0}, back on this Pi {1} after keepalived resumed": "traspaso en {0}, de vuelta en esta Pi {1} tras reanudar keepalived",
+"handover in {0}, {1} stays on the other Pi (keepalived without preemption), DNS answers": "traspaso en {0}, {1} se queda en la otra Pi (keepalived sin preferencia), el DNS responde",
+"harmless, nothing to do": "inofensivo, nada que hacer",
+"harmless, the ad stays blank": "inofensivo, el anuncio queda en blanco",
+"harmless, the app works without it": "inofensivo, la aplicación funciona sin ello",
+"holds {0}": "tiene {0}",
+"iCloud Private Relay, which Pi-hole blocks so it can keep filtering": "Relay privado de iCloud, que Pi-hole bloquea para poder seguir filtrando",
+"idle": "inactivo",
+"if the device thinks it is offline, allow just this name, which does not let it get round Pi-hole": "si el dispositivo cree que no tiene conexión, permita solo este nombre, que no le deja saltarse Pi-hole",
+"imported from a file": "importado de un archivo",
+"in step": "iguales",
+"intact": "intacto",
+"integrations": "integraciones",
+"keepalived pauses here, so {0} should take over {1} within seconds. The drill times how long until DNS answers there, then resumes keepalived here. DNS keeps answering throughout, except for those seconds. It only starts if {2} is answering DNS.": "keepalived se pausa aquí, así que {0} debería tomar {1} en segundos. El simulacro mide cuánto tarda el DNS en responder allí y después reanuda keepalived aquí. El DNS responde todo el tiempo salvo esos segundos. Solo empieza si {2} responde al DNS.",
+"last 12 hours": "últimas 12 horas",
+"last 14 days": "últimos 14 días",
+"last 24 hours": "últimas 24 horas",
+"last 3 days": "últimos 3 días",
+"last 3 months": "últimos 3 meses",
+"last 6 hours": "últimas 6 horas",
+"last 6 months": "últimos 6 meses",
+"last 7 days": "últimos 7 días",
+"last good run {0}": "última ejecución correcta {0}",
+"last month": "último mes",
+"last sync failed {0} ({1} ago)": "última sincronización fallida {0} (hace {1})",
+"last sync {0} ({1} ago)": "última sincronización {0} (hace {1})",
+"last update failed": "la última actualización falló",
+"last year": "último año",
+"local DNS records": "registros DNS locales",
+"look for an analytics or usage data switch in that device or app": "busque una opción de análisis o datos de uso en ese dispositivo o aplicación",
+"made by {0}": "fabricado por {0}",
+"maintenance window": "ventana de mantenimiento",
+"narrow the scan to the devices you track, or add -n to nmap's options so it skips the names": "limite el escaneo a los dispositivos que sigue, o añada -n a las opciones de nmap para que omita los nombres",
+"nebula-sync": "nebula-sync",
+"nebula-sync copies the master to the backup. If something stays different after a sync, it is usually set on the backup by hand, or nebula-sync does not copy that part.": "nebula-sync copia la principal a la de respaldo. Si algo sigue distinto tras una sincronización, normalmente se configuró a mano en la de respaldo, o nebula-sync no copia esa parte.",
+"nebula-sync fails": "nebula-sync falla",
+"nebula-sync is not running": "nebula-sync no está en marcha",
+"new certificate made": "certificado nuevo creado",
+"no Pi holds {0}": "ninguna Pi tiene {0}",
+"no SD card": "sin tarjeta SD",
+"no SSD": "sin SSD",
+"no answer from the Pis, or they run an older version": "sin respuesta de las Pi, o usan una versión anterior",
+"no certificate yet, one is made when you switch HTTPS on": "aún sin certificado, se crea uno al activar HTTPS",
+"no data (Pi off, restarting or unreachable)": "sin datos (Pi apagada, reiniciando o sin respuesta)",
+"no data yet": "aún sin datos",
+"no good run in the last 2 days": "ninguna ejecución correcta en los últimos 2 días",
+"no live counts from this Pi": "sin recuentos en directo de esta Pi",
+"no nebula-sync seen": "no se ve nebula-sync",
+"no reading": "sin lectura",
+"no recent data": "sin datos recientes",
+"no run yet": "aún sin ejecución",
+"no schedule, syncs only when started": "sin programación, sincroniza solo al iniciarse",
+"no shared address set, see Settings": "sin dirección compartida, vea Ajustes",
+"no sync in its recent log": "ninguna sincronización en su registro reciente",
+"no sync log found": "no hay registro de sincronización",
+"none": "ninguna",
+"none connected": "ninguno conectado",
+"none reported": "ninguno indicado",
+"none set, see Backups": "ninguno configurado, vea Copias de seguridad",
+"none yet": "todavía no",
+"not answering": "no responde",
+"not managed by Compose": "no gestionado por Compose",
+"not measured": "sin medir",
+"not measured on this machine": "no se mide en este equipo",
+"not readable": "ilegible",
+"not reported on this machine": "no se informa en este equipo",
+"not seen": "no encontrado",
+"not set": "sin definir",
+"not set up": "sin configurar",
+"not set up, add its address in Settings": "sin configurar, añada su dirección en Ajustes",
+"not signed in as admin here": "sin sesión de admin aquí",
+"not signed in here": "sin sesión aquí",
+"nothing plugged in": "nada conectado",
+"now": "ahora",
+"of checks, {0}": "de las comprobaciones, {0}",
+"of the ssh user on that machine:": "del usuario ssh en ese equipo:",
+"off": "desactivado",
+"ok": "ok",
+"older self made certificate, make a new one to use the CA": "certificado propio antiguo, cree uno nuevo para usar la autoridad",
+"on": "activado",
+"only on {0}:": "solo en {0}:",
+"open it once to accept its certificate": "ábrala una vez para aceptar su certificado",
+"operator": "operador",
+"or pick dates": "o elija fechas",
+"passed {0}": "superado {0}",
+"queued": "en cola",
+"rclone remote, as set up with rclone config": "remoto de rclone, tal como se configuró con rclone config",
+"receives from {0} through nebula-sync": "recibe de {0} mediante nebula-sync",
+"refused": "rechazado",
+"removed": "quitado",
+"restart needed": "requiere reinicio",
+"restarting": "reiniciando",
+"restored version {0}": "versión {0} restaurada",
+"running {0}": "en curso {0}",
+"runs an older version, update it": "usa una versión anterior, actualícela",
+"save first, then test": "guarde primero, después pruebe",
+"saved": "guardado",
+"saved with the new password": "guardado con la contraseña nueva",
+"sends everything to {0}, {1}": "envía todo a {0}, {1}",
+"sends the chosen parts to {0}, {1}": "envía las partes elegidas a {0}, {1}",
+"sent": "enviado",
+"serving": "sirviendo",
+"set up the other Pi first, these tasks need it to answer DNS meanwhile": "configure primero la otra Pi, estas tareas la necesitan para responder al DNS mientras tanto",
+"settings: {0}": "ajustes: {0}",
+"show what": "ver qué",
+"showing today since midnight, as counted at {0}": "muestra hoy desde medianoche, contado a las {0}",
+"sign in to see": "inicie sesión para verlo",
+"sign in to see this Pi": "inicie sesión para ver esta Pi",
+"signed in": "sesión iniciada",
+"skipped": "omitido",
+"skipped {0}": "omitido {0}",
+"so far this month": "en lo que va de mes",
+"ssh port": "puerto ssh",
+"ssh user on that machine": "usuario ssh en ese equipo",
+"still the old PIN": "aún el PIN antiguo",
+"switch off Private Relay for this Wi-Fi on the iPhone or Mac, or ignore it": "desactive Relay privado para esta Wi-Fi en el iPhone o el Mac, o ignórelo",
+"synced {0}": "sincronizado {0}",
+"telemetry or usage reporting": "telemetría o informes de uso",
+"test passed {0}": "prueba superada {0}",
+"that version": "esa versión",
+"the Netflix app sending its logs": "la aplicación de Netflix enviando sus registros",
+"the Pis cannot read the query database yet": "las Pi aún no pueden leer la base de datos de consultas",
+"the UGREEN NAS cloud service": "el servicio en la nube del NAS UGREEN",
+"the code does not match, check the time on your phone and try the next code": "el código no coincide, compruebe la hora del teléfono y pruebe con el siguiente",
+"the device looking for an encrypted DNS server on your network (DDR), blocked on purpose": "el dispositivo busca un servidor DNS cifrado en su red (DDR), bloqueado a propósito",
+"the line was changed, removed or put in": "la línea se cambió, se quitó o se insertó",
+"the port, not the drive, sets this limit": "este límite lo fija el puerto, no la unidad",
+"this Pi cannot read the query database yet, run the installer once more": "esta Pi aún no puede leer la base de datos de consultas, ejecute el instalador otra vez",
+"this page is version {0}, update this Pi": "esta página es la versión {0}, actualice esta Pi",
+"to": "a",
+"turn off Share Analytics in the device's privacy settings": "desactive Compartir análisis en los ajustes de privacidad del dispositivo",
+"turn off UGREENlink in UGOS if you do not use remote access": "desactive UGREENlink en UGOS si no usa el acceso remoto",
+"turn off diagnostics or crash reporting on that device, then restart it": "desactive el diagnóstico o los informes de fallos en ese dispositivo y reinícielo",
+"two factor switched off": "dos pasos desactivado",
+"unreachable": "no responde",
+"up to date": "al día",
+"up {0}": "activa desde hace {0}",
+"updating since {0}": "actualizando desde las {0}",
+"upgrade available": "actualización disponible",
+"valid until {0}": "válido hasta el {0}",
+"version {0} is out": "ha salido la versión {0}",
+"version {0}, {1}": "versión {0}, {1}",
+"viewer": "lector",
+"waiting for both Pis": "esperando a ambas Pi",
+"waiting for the other Pi to finish": "esperando a que termine la otra Pi",
+"what is new": "novedades",
+"with the metrics token as a Bearer token": "con el token de métricas como token Bearer",
+"you are a viewer, an operator or admin can run these": "usted es lector, un operador o admin puede ejecutarlas",
+"your own certificate": "su propio certificado",
+"{0} ({1} ago)": "{0} (hace {1})",
+"{0} GB a day on average": "{0} GB al día de media",
+"{0} GB since {1}": "{0} GB desde el {1}",
+"{0} GB today": "{0} GB hoy",
+"{0} TB written in total": "{0} TB escritos en total",
+"{0} Wh (average {1} W)": "{0} Wh (media {1} W)",
+"{0} addresses looked up by name": "{0} direcciones consultadas por nombre",
+"{0} alarm": "{0} alarma",
+"{0} days powered on": "{0} días encendido",
+"{0} differ": "{0} difieren",
+"{0} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pi afterwards too.": "{0} descarga la última versión de GitHub y la instala, conservando ajustes, usuarios, registro de auditoría e historial. Solo instala una versión firmada con la clave de DNS Pair Watch. El DNS no se ve afectado. Actualice después también la otra Pi.",
+"{0} entries, none changed, removed or put in. Last hash {1}": "{0} entradas, ninguna cambiada, quitada ni insertada. Último hash {1}",
+"{0} holds {1}": "{0} tiene {1}",
+"{0} in {1} outages, longest {2}, mean time to recover {3}": "{0} en {1} cortes, el más largo {2}, tiempo medio de recuperación {3}",
+"{0} is not an IPv4 address like 192.168.1.10.": "{0} no es una dirección IPv4 como 192.168.1.10.",
+"{0} latest {1}, average {2}, highest {3}": "{0} último {1}, media {2}, máximo {3}",
+"{0} match": "{0} coinciden",
+"{0} media errors": "{0} errores del soporte",
+"{0} power cuts while running": "{0} cortes de corriente en marcha",
+"{0} queries, {1} blocked": "{0} consultas, {1} bloqueadas",
+"{0} queries, {1} blocked ({2}%)": "{0} consultas, {1} bloqueadas ({2} %)",
+"{0} queries, {1} blocked ({2}%), per day, both Pis together": "{0} consultas, {1} bloqueadas ({2} %), por día, ambas Pi juntas",
+"{0} queries, {1} blocked ({2}%), per hour, both Pis together": "{0} consultas, {1} bloqueadas ({2} %), por hora, ambas Pi juntas",
+"{0} recovery codes left.": "Quedan {0} códigos de recuperación.",
+"{0} to {1}": "del {0} al {1}",
+"{0} waiting": "{0} pendientes",
+"{0} warning": "{0} aviso",
+"{0}% of rated life used": "{0} % de la vida útil nominal usada",
+"{0}% of the period": "{0} % del periodo",
+"{0}% spare blocks left": "quedan {0} % de bloques de reserva",
+"{0}, done {1}": "{0}, hecho {1}",
+"{0}, failed {1}": "{0}, fallido {1}",
+"{0}, handover on average in {1}": "{0}, traspaso de media en {1}",
+"{0}, last good copy {1}": "{0}, última copia correcta {1}",
+"{0}, no data": "{0}, sin datos",
+"{0}, not started {1}": "{0}, no iniciado {1}",
+"{0}, refreshes every 15 seconds": "{0}, se renueva cada 15 segundos",
+"{0}, restarting since {1}": "{0}, reiniciando desde las {1}",
+"{0}, running since {1}": "{0}, en curso desde las {1}",
+"{0}, {1} kept": "{0}, {1} conservadas",
+"{0}: rclone is not installed": "{0}: rclone no está instalado",
+"{0}: rclone remotes {1}": "{0}: remotos de rclone {1}",
+"{0}: {1}": "{0}: {1}",
+"© {0} John Zeppos, released under the MIT licence": "© {0} John Zeppos, publicado con licencia MIT"
 },
 "fr": {
 ", with the metrics token as a Bearer token.": ", avec le jeton de métriques comme jeton Bearer.",
@@ -9245,7 +10814,7 @@ const I18N_DATA = {
 // screen is matched against the list above, exactly or as a template where {0}, {1} stand for names, times and
 // numbers. Anything not in the list stays in English. Dates and numbers follow the chosen language.
 (function () {
-  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT" };
+  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT", es: "es-ES" };
   let lang = "en", exact = new Map(), temps = [];
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   function compile() {
@@ -9329,7 +10898,7 @@ const I18N_DATA = {
   window.confirm = m => oc(trMsg(m));
   window.alert = m => oa(trMsg(m));
   window.prompt = (m, d) => op(trMsg(m), d);
-  const UNITS = {"de": {"d": "T"}, "fr": {"d": "j"}, "it": {"d": "g"}};
+  const UNITS = {"de": {"d": "T"}, "fr": {"d": "j"}, "it": {"d": "g"}, "es": {"d": "d"}};
   window.DPW_I18N = {
     set(l) {
       lang = I18N_DATA[l] ? l : "en";
@@ -10372,7 +11941,7 @@ CFG="$D/conf/config.json"
 ME=$(hostname -I 2>/dev/null | awk '{print $1}')
 TTY=
 if [ ! -s "$CFG" ] && [ -z "$DPW_PI1_IP$DPW_PI2_IP" ] && ( : </dev/tty ) 2>/dev/null; then exec 3</dev/tty; TTY=1; fi
-valid_ip() { [ -z "$1" ] || python3 -c 'import ipaddress, sys; ipaddress.IPv4Address(sys.argv[1])' "$1" 2>/dev/null; }
+valid_ip() { [ -z "$1" ] || python3 -c 'import ipaddress, sys; ipaddress.ip_address(sys.argv[1].strip("[]"))' "$1" 2>/dev/null; }
 ask() {
   # ask "question" default [ip]: prints the answer, or the default when Enter is pressed
   local a
@@ -10382,7 +11951,7 @@ ask() {
     a=${a:-$2}
     if [ "$3" = ip ] && [ "$a" = - ]; then a=; fi
     if [ "$3" != ip ] || valid_ip "$a"; then echo "$a"; return; fi
-    echo "  That is not an IPv4 address like 192.168.1.10" > /dev/tty
+    echo "  That is not an IP address like 192.168.1.10 or fd00::10" > /dev/tty
   done
 }
 if [ -n "$TTY" ]; then
@@ -10414,6 +11983,8 @@ try:
 except (OSError, ValueError):
     c = json.loads(json.dumps(web.DEFAULTS))
 e = os.environ.get
+while len(c.get("pis", [])) < 2:
+    c.setdefault("pis", []).append({"name": f"Pi {len(c['pis']) + 1}", "role": "", "ip": ""})
 for i in (0, 1):
     for k in ("name", "role", "ip"):
         v = e(f"DPW_PI{i + 1}_{k.upper()}")
@@ -10421,6 +11992,8 @@ for i in (0, 1):
             c["pis"][i][k] = v
 if e("DPW_SHARED_IP"):
     c["shared_ip"] = "" if e("DPW_SHARED_IP") == "-" else e("DPW_SHARED_IP")
+    if c.get("sites"):
+        c["sites"][0]["shared_ip"] = c["shared_ip"]
 if e("DPW_PORT"):
     c["port"] = int(e("DPW_PORT"))
 if e("DPW_HTTPS") in ("0", "1"):
@@ -10431,8 +12004,9 @@ except (ValueError, TypeError) as err:
     sys.exit(f"The settings are not valid: {err}")
 web.CONFIG = path
 web.save_config(c)
+vips = [f"{x['name']} {x['shared_ip']}" for x in c["sites"] if x["shared_ip"]]
 print("Settings: " + ", ".join(f"{p['name']} {p['ip'] or '(no address yet)'}" for p in c["pis"]) +
-      (f", shared address {c['shared_ip']}" if c["shared_ip"] else ", no shared address") +
+      (f", shared address {', '.join(vips)}" if vips else ", no shared address") +
       f", port {c['port']}, " + ("HTTPS" if c["https"] else "HTTP"))
 DPW_PY
 chown nobody:nogroup "$CFG"
@@ -10504,3 +12078,8 @@ echo "DNS Pair Watch version $VERSION is installed."
 echo "Latest reading: $(tail -1 "$D/www/data.csv" 2>/dev/null)"
 echo "Open the dashboard at $url"
 echo "Run this installer on the other Pi as well, with the same answers and the same admin password."
+if [ "$DPW_FAILOVER" = 1 ]; then
+  echo
+  echo "Setting up failover with keepalived..."
+  python3 /usr/local/lib/dnspairwatch/dpw_failover.py setup || echo "The dashboard is installed, failover was left as it was."
+fi
