@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "31", "2026-12-13"
+VERSION, DATE = "32", "2026-12-13"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # the translations are made from i18n/strings.py first
 import subprocess as _sp  # noqa: E402

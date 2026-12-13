@@ -591,7 +591,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "31", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "32", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;

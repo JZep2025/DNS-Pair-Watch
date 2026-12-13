@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 31 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 32 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -22,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=31
+VERSION=32
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup dnspairwatch-doctor"
@@ -3927,7 +3927,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 name = q.get("name", [""])[0].strip().lower().rstrip(".")
                 if not DOMAIN_RE.fullmatch(name):
                     return self._json(400, {"error": "That is not a name like example.com"})
-                return self._json(200, cached(("lookup", name), 10, lambda: lookup(name)))
+                # a finished task (an allow or block among them) changes action.json, which starts a fresh answer
+                try:
+                    done = os.stat(os.path.join(WWW, "action.json")).st_mtime_ns
+                except OSError:
+                    done = 0
+                return self._json(200, cached(("lookup", name, done), 10, lambda: lookup(name)))
             if u.path == "/api/device":
                 ip = q.get("ip", [""])[0]
                 try:
@@ -6350,7 +6355,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "31", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "32", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;
@@ -13658,7 +13663,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "31", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "32", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

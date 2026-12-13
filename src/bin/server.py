@@ -1017,7 +1017,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 name = q.get("name", [""])[0].strip().lower().rstrip(".")
                 if not DOMAIN_RE.fullmatch(name):
                     return self._json(400, {"error": "That is not a name like example.com"})
-                return self._json(200, cached(("lookup", name), 10, lambda: lookup(name)))
+                # a finished task (an allow or block among them) changes action.json, which starts a fresh answer
+                try:
+                    done = os.stat(os.path.join(WWW, "action.json")).st_mtime_ns
+                except OSError:
+                    done = 0
+                return self._json(200, cached(("lookup", name, done), 10, lambda: lookup(name)))
             if u.path == "/api/device":
                 ip = q.get("ip", [""])[0]
                 try:

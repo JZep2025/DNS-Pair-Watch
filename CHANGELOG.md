@@ -1,5 +1,15 @@
 # Changes
 
+## Version 32, 13 December 2026
+
+* Fixed: **Upgrade Pi-hole** has failed every time since version 16, and allowing or blocking a name failed in version 31, because the time limit around Pi-hole's command could not start it. Both work now. Found by the new install test.
+* Fixed: the self check reported no readings on a freshly installed Pi that had only its first reading.
+* An install test on every change: GitHub installs Pi-hole 6 and DNS Pair Watch on fresh Ubuntu machines, on x86 and on ARM, and checks readings, the self check, look ups, allow and block, tasks and their safeguards, the audit trail, a second install over the first, a real keepalived failover with Pi-hole stopped and started, and the uninstall. It also runs every Monday against the newest Pi-hole.
+* The audit trail no longer grows without end. Past 10 MB it is sealed into a compressed archive whose fingerprint is kept and checked, and the chain carries on in a fresh file. Exports and the report still include the archives. dpw_sec.py verify --full walks every archive line by line.
+* /api/health for uptime monitors such as Uptime Kuma: 200 while the Pi answers DNS and has a fresh reading, 503 when not.
+* Help: a new section on replacing a Pi after a failure, in every language.
+* SECURITY.md says how to report a vulnerability privately, and RELEASING.md how a release is built, tested on real Pis, signed and checked.
+
 ## Version 31, 13 December 2026
 
 * Look up a name: every Pi says whether it blocks or answers a name, how long it took, and which of its blocklists, allowlists and own rules hold it, regex rules included, so a difference between the Pis shows at once. Noisy devices has a look up link next to each blocked name.

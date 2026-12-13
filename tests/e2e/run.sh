@@ -77,7 +77,9 @@ curl -fsS "$URL/api/lookup?name=$DOM" -H "$A" > /tmp/lookup3.json
 check "blocked again" python3 -c 'import json; d=json.load(open("/tmp/lookup3.json")); assert d["blocked"] and not d["rules"], d'
 check "a backup on request" task '{"action":"backup"}'
 check "a task that interrupts DNS waits for another Pi that answers" task '{"action":"apt-update"}'
-check "every task is in the audit trail" sh -c "grep -c '\"task.result\"' /var/lib/dnspairwatch/audit/audit.jsonl | grep -qE '^[4-9]|^[1-9][0-9]'"
+sleep 3   # the result goes to the audit trail just after the task's state
+n=$(grep -c '"task.result"' /var/lib/dnspairwatch/audit/audit.jsonl)
+check "every task is in the audit trail ($n results)" test "$n" -ge 4
 check "the audit chain is intact" sh -c "curl -fsS -H '$A' '$URL/api/audit?limit=5' | python3 -c 'import json,sys; assert json.load(sys.stdin)[\"verify\"][\"ok\"]'"
 check "health for uptime monitors" sh -c "curl -fsS $URL/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)[\"ok\"]'"
 check "Prometheus metrics" sh -c "curl -fsS $URL/metrics | grep -q '^dpw_dns_up'"
