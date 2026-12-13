@@ -60,7 +60,31 @@ class Server(unittest.TestCase):
         c.commit()
         c.close()
         open(os.path.join(base, "ftl_db"), "w").write(db)
-        env = dict(os.environ, DPW_WWW=os.path.join(base, "www"), DPW_BASE=base, DPW_LIB=os.path.join(SRC, "bin"))
+        # the blocklist database next to it, laid out like Pi-hole 6's
+        g = sqlite3.connect(os.path.join(base, "gravity.db"))
+        g.executescript("""create table adlist(id integer primary key, address text, enabled int, type int default 0);
+            create table gravity(domain text, adlist_id int); create table antigravity(domain text, adlist_id int);
+            create table domainlist(id integer primary key, type int, domain text, enabled int);
+            create table info(property text, value text);
+            insert into adlist values (1, 'https://lists.example/ads.txt', 1, 0), (2, 'https://lists.example/allow.txt', 1, 1);
+            insert into gravity values ('ads.example', 1); insert into antigravity values ('cdn.example', 2);
+            insert into domainlist values (1, 1, 'ads.example', 1), (2, 3, '(\\.|^)tracker\\.example$', 1);
+            insert into info values ('updated', '1700000000');""")
+        g.commit()
+        g.close()
+        # dig as Pi-hole answers it: a blocked name gets 0.0.0.0
+        cls.bin = os.path.join(base, "bin")
+        os.makedirs(cls.bin)
+        open(os.path.join(cls.bin, "dig"), "w").write("""#!/bin/sh
+for a; do n=$a; done
+[ "$n" = A ] && for a; do case $a in @*|+*|A) ;; *) n=$a ;; esac; done
+echo ";; ->>HEADER<<- opcode: QUERY, status: NOERROR, id: 1"
+if [ "$n" = ads.example ]; then echo "ads.example.		2	IN	A	0.0.0.0"; else echo "$n.		300	IN	A	93.184.216.34"; fi
+echo ";; Query time: 3 msec"
+""")
+        os.chmod(os.path.join(cls.bin, "dig"), 0o755)
+        env = dict(os.environ, DPW_WWW=os.path.join(base, "www"), DPW_BASE=base, DPW_LIB=os.path.join(SRC, "bin"),
+                   PATH=os.path.join(base, "bin") + os.pathsep + os.environ.get("PATH", ""))
         cls.proc = subprocess.Popen([sys.executable, os.path.join(SRC, "bin", "server.py")], env=env,
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         for _ in range(50):
@@ -213,6 +237,35 @@ class Server(unittest.TestCase):
         # the page may connect to every Pi, IPv6 ones in brackets
         self.assertIn("http://[fd00::3]:", self.call("/index.html")[2]["Content-Security-Policy"])
         self.assertEqual(self.call("/api/config", dict(with_mates, pis=with_mates["pis"][:1] * 2), tok)[0], 400, "the same Pi twice")
+
+
+    def test_8_lookup_and_rules(self):
+        code, b, _ = self.call("/api/lookup?name=ads.example")
+        self.assertEqual(code, 200, b)
+        self.assertTrue(b["blocked"])
+        self.assertEqual(b["lists"], [{"list": "https://lists.example/ads.txt", "kind": "block", "on": True}])
+        self.assertIn({"kind": "deny", "rule": "ads.example", "on": True}, b["rules"])
+        b = self.call("/api/lookup?name=www.tracker.example")[1]
+        self.assertEqual([r["kind"] for r in b["rules"]], ["deny regex"], "regex rules are matched too")
+        self.assertFalse(b["blocked"])
+        b = self.call("/api/lookup?name=cdn.example")[1]
+        self.assertEqual(b["lists"][0]["kind"], "allow", "subscribed allowlists")
+        self.assertEqual(self.call("/api/lookup?name=bad%20name%3Brm")[0], 400)
+        tok = self.signin("admin", "oldpin1")
+        spool = os.path.join(self.dir, "spool")
+        for n in os.listdir(spool):
+            os.remove(os.path.join(spool, n))
+        self.assertEqual(self.call("/api/action", {"action": "domain-rule", "domain": "evil.example;reboot", "op": "deny"}, tok)[0], 400)
+        self.assertEqual(self.call("/api/action", {"action": "domain-rule", "domain": "ads.example", "op": "wipe"}, tok)[0], 400)
+        cfg = self.call("/api/config")[1]
+        alone = {k: cfg[k] for k in ("port", "https", "hot", "alert")}
+        alone.update(pis=[{"name": "one", "ip": "127.0.0.1", "site": "Lab"}], sites=[{"name": "Lab", "shared_ip": ""}])
+        self.assertEqual(self.call("/api/config", alone, tok)[0], 200)
+        code, b, _ = self.call("/api/action", {"action": "domain-rule", "domain": "Ads.Example.", "op": "allow"}, tok)
+        self.assertEqual(code, 202, "a rule does not interrupt DNS, so a Pi alone at its site may change it")
+        req = json.load(open(os.path.join(spool, "action.request")))
+        self.assertEqual((req["domain"], req["op"]), ("ads.example", "allow"))
+        os.remove(os.path.join(spool, "action.request"))
 
 
 if __name__ == "__main__":

@@ -64,6 +64,37 @@ class Watch(unittest.TestCase):
         self.run_at(t + 180, [self.row(t + 120, vip=1), self.row(t + 180, vip=1)], peer_down=6, info=info2)
         self.assertEqual(len(self.sent), n + 1, "a second sync failure within the quiet period waits")
 
+    def test_stale_blocklists_and_one_reporter(self):
+        t = time.time()
+        rows = [self.row(t - 120), self.row(t)]
+        self.run_at(t, rows, info={"gravity_built": t - 3 * 86400})
+        self.assertEqual(self.sent, [], "three days old is normal")
+        self.run_at(t + 60, rows, info={"gravity_built": t - 10 * 86400})
+        self.assertIn("blocklists were last updated 10 days ago", self.sent[-1][1])
+        n = len(self.sent)
+        self.run_at(t + 7200, rows, info={"gravity_built": t - 10 * 86400})
+        self.assertEqual(len(self.sent), n, "said once for the same stale lists")
+        # several Pis: a Pi that is not the reporter keeps track without sending
+        peers = [{"ip": "10.0.0.2", "name": "b", "down": 5, "quiet": True}, {"ip": "10.0.0.3", "name": "c", "down": 5, "quiet": False}]
+        self.w.run_once("pi-hole", rows, {}, self.cfg, peers, self.audit, t + 9000)
+        texts = [x[1] for x in self.sent[n:]]
+        self.assertTrue(any("c (10.0.0.3)" in x for x in texts))
+        self.assertFalse(any("b (10.0.0.2)" in x for x in texts))
+
+    def test_weekly_summary(self):
+        a = self.w.load_alerts()
+        a["summary"] = True
+        self.w.save_alerts(a)
+        monday = time.mktime((2026, 12, 14, 8, 30, 0, 0, 0, -1))
+        self.assertIsNone(self.w.maybe_summary(lambda: "x", self.audit, monday - 86400), "not on Sunday")
+        self.assertIsNotNone(self.w.maybe_summary(lambda: "pi-hole, the last 7 days.", self.audit, monday))
+        self.assertEqual(self.sent[-1], ("DNS Pair Watch weekly summary", "pi-hole, the last 7 days."))
+        self.assertIsNone(self.w.maybe_summary(lambda: "again", self.audit, monday + 600), "once a week")
+        a["summary"] = False
+        self.w.save_alerts(a)
+        self.assertIsNone(self.w.maybe_summary(lambda: "x", self.audit, monday + 7 * 86400), "off")
+        self.assertFalse(self.w.clean_alerts(dict(a, summary=0))["summary"])
+
     def test_secrets_masked_and_kept(self):
         a = self.w.load_alerts()
         a["channels"]["telegram"].update(on=True, token="123:abc", chat="42")

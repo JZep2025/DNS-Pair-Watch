@@ -151,6 +151,12 @@ Toda tarea que puede interrumpir el DNS solo empieza cuando otra Pi de la misma 
 
 Actualice una Pi, espere a que su tarjeta muestre hecho, y solo entonces actualice la siguiente. La página rechaza una segunda tarea mientras una está en marcha. Una Pi sola en su sede puede seguir haciendo copias y actualizando el panel, pero las tareas que interrumpen el DNS esperan a que tenga compañera. El botón **Pi-hole** de cada tarjeta abre la interfaz web de Pi-hole de esa Pi. **Terminal** abre el terminal de su ordenador con `ssh` hacia esa Pi, con el usuario SSH de los ajustes.
 
+## Consultar, permitir y bloquear un nombre {#lookup}
+
+En **Consultar un nombre**, escriba un nombre como example.com y pulse **Consultar**. Cada Pi responde entonces por sí misma: si bloquea el nombre o lo responde, cuánto tardó, y cuáles de sus listas de bloqueo, listas de permitidos y reglas propias contienen el nombre, reglas regex incluidas. Una diferencia entre las Pi se ve al momento, por ejemplo cuando solo una de ellas tiene una regla.
+
+Un operador o un admin ve botones bajo la respuesta. **Permitir en cada Pi** y **Bloquear en cada Pi** añaden el nombre con las órdenes propias de Pi-hole, `pihole allow` y `pihole deny`, en cada Pi. Cuando una Pi ya tiene esa regla, un botón la quita de nuevo en cada Pi. Pi-hole recarga sus listas sin detener el DNS, así que funciona también en una Pi sola en su sede, y cada cambio figura en el registro de auditoría. En **Dispositivos ruidosos**, **consultar** junto a un nombre bloqueado rellena el nombre por usted.
+
 ## Idioma y colores {#language}
 
 El panel y esta ayuda están en inglés, alemán, francés, italiano y español. Elija el idioma al final del menú, y cada navegador recuerda su elección. La primera vez, la página sigue el idioma de su navegador. Fechas, números y duraciones siguen el idioma. Los nombres, dominios y direcciones que vienen de las Pi quedan tal cual. Claro, Oscuro o Sistema fija los colores.
@@ -208,6 +214,8 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin
 Un admin configura las alertas en **Alertas** y las guarda en cada Pi. Cada Pi comprueba una vez por minuto si el DNS responde en ella misma y en cada otra Pi, si supera la línea de alarma, si la dirección compartida pasó a ella, si nebula-sync falló, si su almacenamiento indica desgaste o errores, si una ventana de mantenimiento falló y si un certificado caduca en menos de tres semanas. Como cada Pi vigila a las demás, la alerta llega aunque una Pi esté del todo caída, y solo una Pi la envía: la primera de la lista que aún responde.
 
 Un problema recibe un mensaje, un recordatorio cada pocas horas mientras dura, y un mensaje de vuelta a la normalidad cuando termina. Una pausa y un límite por hora evitan que una mala hora inunde su teléfono. **Enviar una prueba** comprueba los canales guardados.
+
+Dos opciones más: una alerta cuando las listas de bloqueo de Pi-hole no se actualizaron en más de una semana, lo que suele significar que su actualización semanal falla, y un resumen cada lunes por la mañana en el que cada Pi dice cómo fue su semana: DNS respondido, consultas y parte bloqueada, el momento más caluroso, actualizaciones pendientes, su última copia, su registro de auditoría y si las otras Pi responden.
 
 | Canal | Cómo configurarlo |
 |---|---|

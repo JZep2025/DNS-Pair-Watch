@@ -1,5 +1,12 @@
 # Changes
 
+## Version 31, 13 December 2026
+
+* Look up a name: every Pi says whether it blocks or answers a name, how long it took, and which of its blocklists, allowlists and own rules hold it, regex rules included, so a difference between the Pis shows at once. Noisy devices has a look up link next to each blocked name.
+* Allow or block a name on every Pi from the same panel, or remove that rule again, with Pi-hole's own pihole allow and pihole deny commands. It needs an operator, does not stop DNS and is written to the audit trail.
+* An alert when Pi-hole's blocklists were not updated for over a week, which usually means its weekly update fails.
+* An optional weekly summary every Monday morning through the alert channels, in which each Pi says how its week went.
+
 ## Version 30, 13 December 2026
 
 * More than two Pis and more than one place: up to eight Pis, each at a site such as Home or Office. Pis at the same site cover for each other, and each site may have its own shared address. The cards are grouped by site, the top panel shows who serves each site, and the report counts availability per site. Settings has Add a Pi and Remove this Pi. Two Pi setups work as before.

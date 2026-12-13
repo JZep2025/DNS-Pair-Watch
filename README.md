@@ -101,6 +101,10 @@ The dashboard and its help are in English, German, French, Italian and Spanish. 
 
 Up to eight Pis can be watched together, each at a site such as Home or Office. Pis at the same site cover for each other during maintenance, and each site may have its own shared address. Pis and shared addresses may use IPv6. Run the installer with `DPW_FAILOVER=1` to have it set up keepalived for the shared address, with a health check on Pi-hole itself. It never touches a keepalived setup it did not write.
 
+## Look up, allow and block a name
+
+**Look up a name** asks every Pi at once whether it blocks a name and which list or rule holds it. Operators can allow or block the name on every Pi from there, with Pi-hole's own commands, and every change is in the audit trail.
+
 ## Self check
 
 `sudo dnspairwatch-doctor` checks everything DNS Pair Watch relies on, on this Pi and towards the others, and says what to do about anything wrong. Run it after installing and after every update.

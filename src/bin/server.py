@@ -49,8 +49,10 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup", "backup-test", "failover-drill"}
-NO_PEER = {"backup", "backup-test", "dpw-update"}      # tasks that cannot interrupt DNS
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup",
+           "backup-test", "failover-drill", "domain-rule"}
+NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule"}      # tasks that cannot interrupt DNS
+DOMAIN_RE = re.compile(r"(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?")
 _last_refresh = [0.0]
 
 
@@ -404,6 +406,86 @@ def report(month, token, peer_tokens, user):
                             sites=sites)
 
 
+# ---- look up a name: what this Pi answers, and which of its lists and rules contain the name
+
+def gravity_path():
+    return os.path.join(os.path.dirname(ftl_path()), "gravity.db")
+
+
+def lookup(name):
+    out = {"name": name, "answers": [], "status": None, "ms": None, "blocked": False, "lists": [], "rules": []}
+    try:
+        r = subprocess.run(["dig", "+time=2", "+tries=1", "@127.0.0.1", name, "A"], capture_output=True, text=True, timeout=8).stdout
+    except (OSError, subprocess.SubprocessError):
+        r = ""
+    m = re.search(r"status: (\w+)", r)
+    out["status"] = m.group(1) if m else "no answer"
+    m = re.search(r"Query time: (\d+)", r)
+    out["ms"] = int(m.group(1)) if m else None
+    out["answers"] = [f"{t} {v}" for t, v in re.findall(r"^\S+\s+\d+\s+IN\s+(A|AAAA|CNAME)\s+(\S+)\s*$", r, re.M)][:8]
+    ede = re.search(r"EDE: \d+ \(([^)]*)\)", r)
+    out["blocked"] = any(a.split()[-1] in ("0.0.0.0", "::") for a in out["answers"]) or bool(ede and re.search(r"Block|Filter|Prohibit", ede.group(1)))
+    try:
+        con = watch._open(gravity_path())
+    except Exception:
+        out["error"] = "not readable"
+        return out
+    try:
+        for addr, en in con.execute("select a.address, a.enabled from gravity g join adlist a on a.id = g.adlist_id where g.domain = ? limit 20", (name,)):
+            out["lists"].append({"list": addr, "kind": "block", "on": bool(en)})
+        try:
+            for addr, en in con.execute("select a.address, a.enabled from antigravity g join adlist a on a.id = g.adlist_id where g.domain = ? limit 20", (name,)):
+                out["lists"].append({"list": addr, "kind": "allow", "on": bool(en)})
+        except Exception:
+            pass                       # Pi-hole before version 6 has no subscribed allowlists
+        kinds = {0: "allow", 1: "deny", 2: "allow regex", 3: "deny regex"}
+        for t, d, en in con.execute("select type, domain, enabled from domainlist where domain = ? and type in (0, 1)", (name,)):
+            out["rules"].append({"kind": kinds[t], "rule": d, "on": bool(en)})
+        for t, d, en in con.execute("select type, domain, enabled from domainlist where type in (2, 3) limit 3000"):
+            try:
+                if re.search(d.split(";")[0], name):
+                    out["rules"].append({"kind": kinds[t], "rule": d, "on": bool(en)})
+            except re.error:
+                continue
+    except Exception as e:
+        out["error"] = str(e)[:120]
+    finally:
+        con.close()
+    return out
+
+
+def weekly_summary(c, me, now):
+    """The text of the weekly summary this Pi sends about itself."""
+    name = c["pis"][me]["name"]
+    rows = DATA.window(now - 7 * 86400, now)
+    oks = [r[2] for r in rows if r[2] is not None]
+    temps = [r[1] for r in rows if r[1] is not None]
+    st_ = stats(int(now) - 7 * 86400, int(now))
+    last = rows[-1] if rows else None
+    parts = [f"{name}, the last 7 days."]
+    if oks:
+        parts.append(f"DNS answered {100 * sum(1 for x in oks if x) / len(oks):.2f}% of its checks.")
+    if "total" in st_:
+        parts.append(f"{st_['total']:,} queries, {st_['blocked']:,} blocked ({100 * st_['blocked'] / (st_['total'] or 1):.1f}%).")
+    if temps:
+        parts.append(f"Warmest {max(temps):.0f} °C.")
+    if last:
+        waiting = [f"Pi-hole upgrade available" if last[5] else "", f"{int(last[6])} system updates waiting" if last[6] else ""]
+        waiting = [w for w in waiting if w]
+        parts.append(", ".join(waiting) + "." if waiting else "No updates waiting.")
+    b = backups()
+    if b:
+        parts.append(f"Last configuration backup {time.strftime('%d %b %H:%M', time.localtime(b[0]['time']))}.")
+    v = sec.audit_verify()
+    parts.append("Audit trail intact." if v["ok"] else f"Audit trail BROKEN at entry {v.get('broken_at')}.")
+    others = []
+    for j in cfgm.others(c, me):
+        others.append(f"{c['pis'][j]['name']} {'answers' if watch.dns_alive(c['pis'][j]['ip']) else 'does NOT answer'} DNS")
+    if others:
+        parts.append(", ".join(others) + ".")
+    return " ".join(parts)
+
+
 def metrics():
     """Prometheus text format: what a monitoring system needs to watch this Pi."""
     c = load_config()
@@ -579,6 +661,7 @@ def alert_loop():
                 info["cert"] = cert_info() or {}
             mine = dict(c, shared_ip=cfgm.shared_of(c, me))
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
+            watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
         except Exception as e:
             try:
                 sec.audit("alert.check", "failed", "system", "", str(e)[:200])
@@ -923,6 +1006,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(200, cached(("qs", frm // 300, to // 300), 120, lambda: qseries(frm, to, step)))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
+            if u.path == "/api/lookup":
+                name = q.get("name", [""])[0].strip().lower().rstrip(".")
+                if not DOMAIN_RE.fullmatch(name):
+                    return self._json(400, {"error": "That is not a name like example.com"})
+                return self._json(200, cached(("lookup", name), 10, lambda: lookup(name)))
             if u.path == "/api/device":
                 ip = q.get("ip", [""])[0]
                 try:
@@ -1056,6 +1144,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if action not in NO_PEER and not peer:
             return self._json(400, {"error": "No other Pi at this site is set up to answer DNS meanwhile"})
         req = {"action": action, "peer": peer, "user": self._user, "shared_ip": cfgm.shared_of(c, me)}
+        if action == "domain-rule":
+            dom, op = str(body.get("domain", "")).strip().lower().rstrip("."), body.get("op")
+            if not DOMAIN_RE.fullmatch(dom) or op not in ("allow", "deny", "allow-remove", "deny-remove"):
+                return self._json(400, {"error": "That is not a name like example.com"})
+            req["domain"], req["op"] = dom, op
         if action == "backup-test":
             dest = body.get("dest", "")
             if not isinstance(dest, str) or not re.fullmatch(r"[a-z0-9]{8}", dest):

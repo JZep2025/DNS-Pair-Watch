@@ -31,7 +31,8 @@ DEFAULT_ALERTS = {
         "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
         "whatsapp": {"on": False, "phone": "", "apikey": ""},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True},
+    "summary": False,
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
 
@@ -88,6 +89,7 @@ def clean_alerts(new):
     old = load_alerts()
     out = json.loads(json.dumps(DEFAULT_ALERTS))
     out["enabled"] = bool(new.get("enabled"))
+    out["summary"] = bool(new.get("summary"))
     for k, lo, hi in (("quiet_min", 5, 1440), ("reminder_h", 1, 72), ("max_per_hour", 1, 60)):
         try:
             out[k] = max(lo, min(hi, int(new.get(k, DEFAULT_ALERTS[k]))))
@@ -256,6 +258,11 @@ def evaluate(name, rows, info, cfg, peer, now=None):
             how = ("this Pi renews it by itself, so the renewal is failing, see the audit trail" if cert.get("by_ca")
                    else "press Make new certificates in Settings, or install a new certificate of your own")
             events.append(("cert", f"{name}: the HTTPS certificate " + (f"runs out in {days} days" if days >= 0 else "has run out") + f", {how}", f"cert{max(days, -1) // 7}"))
+    built = info.get("gravity_built") or info.get("gravity_updated")
+    if isinstance(built, (int, float)) and now - built > 8 * 86400:
+        days = int((now - built) // 86400)
+        events.append(("gravity", f"{name}: Pi-hole's blocklists were last updated {days} days ago, so its weekly update is probably failing. "
+                                  "Press Update gravity now on its card and look at the result.", f"g{int(built)}"))
     mt = info.get("maint") or {}
     if mt.get("state") in ("failed", "skipped") and mt.get("finished"):
         events.append(("maint", f"{name}: the maintenance window {mt['state']}. {mt.get('note', '')}", mt["finished"]))
@@ -331,6 +338,30 @@ def run_once(name, rows, info, cfg, peer, audit, now=None):
     st["seen"] = {k: t for k, t in st["seen"].items() if now - t < 30 * 86400}
     _save(STATE, st)
     return out
+
+
+# ---- the weekly summary: on Monday morning each Pi says how its week went, when the summary is switched on
+
+def maybe_summary(text_fn, audit, now=None):
+    now = now or time.time()
+    a = load_alerts()
+    if not (a["enabled"] and a.get("summary") and any(c["on"] for c in a["channels"].values())):
+        return None
+    t = time.localtime(now)
+    if t.tm_wday != 0 or not 8 <= t.tm_hour < 10:
+        return None
+    week = time.strftime("%G-%V", t)
+    st = _load(STATE, {"cond": {}, "seen": {}, "sent": []})
+    if st.get("summary_week") == week:
+        return None
+    text = text_fn()
+    res = send_all(a, "DNS Pair Watch weekly summary", text, False)
+    st = _load(STATE, {"cond": {}, "seen": {}, "sent": []})
+    st["summary_week"] = week
+    _save(STATE, st)
+    audit("alert.summary", "ok" if any(v == "sent" for v in res.values()) else "failed", "system", "",
+          text[:150] + " | " + ", ".join(f"{k} {v}" for k, v in res.items()))
+    return res
 
 
 # ---- noisy devices: a device asking for the same blocked name again and again, and what usually causes it

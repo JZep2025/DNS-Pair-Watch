@@ -87,6 +87,8 @@
   .sitehead { grid-column: 1 / -1; font-weight: 600; margin: 6px 2px 8px; }
   .sitehead .muted { font-weight: 400; }
   #s_pis { display: contents; }
+  ul.plain { margin: 0; padding-left: 16px; }
+  ul.plain li { overflow-wrap: anywhere; }
   .tobox { display: inline-flex; flex-wrap: wrap; gap: 4px 14px; align-items: center; }
   .tobox .chk { display: inline-flex; }
   .pihead { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
@@ -370,6 +372,8 @@
         <label class="chk"><input type="checkbox" id="a_e_storage"> The SSD or SD card shows wear or errors</label>
         <label class="chk"><input type="checkbox" id="a_e_maint"> The maintenance window finished, failed or was skipped</label>
         <label class="chk"><input type="checkbox" id="a_e_cert"> An HTTPS certificate runs out within three weeks</label>
+        <label class="chk"><input type="checkbox" id="a_e_gravity"> Pi-hole's blocklists were not updated for over a week</label>
+        <label class="chk"><input type="checkbox" id="a_summary"> Send a summary every Monday morning, each Pi about itself</label>
         <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
         <label>Remind about a problem that lasts, every so many hours <input type="number" id="a_rem" min="1" max="72"></label>
         <label>At most this many messages an hour <input type="number" id="a_max" min="1" max="60"></label>
@@ -518,6 +522,15 @@
     <div id="qchart"></div>
   </section>
 
+  <section class="panel" id="lookupsec">
+    <h3>Look up a name</h3>
+    <form id="lkform" class="pinform" autocomplete="off">
+      <label>Name <input type="text" id="lkname" placeholder="example.com" maxlength="253" autocapitalize="off" spellcheck="false" required></label>
+      <button type="submit" class="gbtn">Look up</button>
+    </form>
+    <div id="lkbox"></div>
+  </section>
+
   <section class="panel" id="noisysec">
     <h3>Noisy devices in this period</h3>
     <div id="noisy" class="muted">Looking…</div>
@@ -578,7 +591,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "30", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "31", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;
@@ -623,7 +636,7 @@ async function loadConfig() {
 }
 var proxySel = [null, null];         // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "domain-rule": "Allow or block rule", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -1160,7 +1173,7 @@ async function loadNoisy() {
   if (!res.some(x => x && !x.error)) { $("noisy").innerHTML = `<span class="muted">${res.some(x => x && x.error) ? "the Pis cannot read the query database yet" : "no answer from the Pis, or they run an older version"}</span>`; return; }
   $("noisy").innerHTML = items.length ? `<table class="ulist"><tr><th>Device</th><th>Keeps asking for</th><th>A day</th><th>What usually causes it</th><th>What to do</th></tr>` +
     items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
-      `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
+      `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span> <button type="button" class="linkbtn lkgo" data-d="${esc(it.domain)}">look up</button>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
     : `<span class="ok">No device keeps hammering a blocked name in this period.</span>`;
 }
 async function openDevice(ip) {
@@ -1193,15 +1206,17 @@ const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", 
              telegram: { on: "a_tg_on", token: "a_tg_token", chat: "a_tg_chat" },
              email: { on: "a_em_on", host: "a_em_host", port: "a_em_port", security: "a_em_sec", user: "a_em_user", password: "a_em_pw", from: "a_em_from", to: "a_em_to" },
              whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" } };
-const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert"];
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
-  AEV.forEach(k => $("a_e_" + k).checked = a.events[k]);
+  AEV.forEach(k => $("a_e_" + k).checked = a.events[k] !== false);
+  $("a_summary").checked = !!a.summary;
   Object.entries(AF).forEach(([ch, f]) => Object.entries(f).forEach(([k, id]) => { const el = $(id); if (el.type === "checkbox") el.checked = a.channels[ch][k]; else el.value = a.channels[ch][k]; }));
 }
 function readAlerts() {
   const a = { enabled: $("a_on").checked, quiet_min: +$("a_quiet").value, reminder_h: +$("a_rem").value, max_per_hour: +$("a_max").value, events: {}, channels: {} };
   AEV.forEach(k => a.events[k] = $("a_e_" + k).checked);
+  a.summary = $("a_summary").checked;
   Object.entries(AF).forEach(([ch, f]) => { a.channels[ch] = {}; Object.entries(f).forEach(([k, id]) => { const el = $(id); a.channels[ch][k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value.trim(); }); });
   return a;
 }
@@ -1296,6 +1311,73 @@ $("bkform").addEventListener("submit", async e => {
   }));
   $("bkmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
   bkRender();
+});
+
+// ---- look up a name on every Pi: the answer, and the lists and rules that hold it; operators can allow or block it everywhere
+const RULE_KINDS = { "allow": "allow rule", "deny": "block rule", "allow regex": "allow regex", "deny regex": "block regex" };
+async function lookupName(name) {
+  name = name.trim().toLowerCase().replace(/\.$/, "");
+  $("lkname").value = name;
+  if (!/^[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?(\.[a-z0-9_]([a-z0-9_-]*[a-z0-9_])?)*$/.test(name) || name.length > 253) {
+    $("lkbox").innerHTML = `<span class="bad">That is not a name like example.com</span>`; return;
+  }
+  $("lkbox").innerHTML = `<span class="muted">Looking…</span>`;
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try {
+      const r = await fetch(`${p.base}/api/lookup?name=${encodeURIComponent(name)}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) });
+      if (r.status === 401) return { i, err: "sign in to see this Pi" };
+      if (!r.ok) return { i, err: r.status === 404 ? "an older version, update this Pi" : "refused" };
+      return { i, b: await r.json() };
+    } catch (e) { return { i, err: "cannot reach" }; }
+  }));
+  const rows = res.filter(Boolean);
+  const cell = x => {
+    if (x.err) return `<td class="bad">${esc(x.err)}</td><td></td>`;
+    const b = x.b;
+    const ans = b.status === "NXDOMAIN" ? `<span class="muted">does not exist</span>` : b.blocked ? `<span class="bad">blocked</span>` : b.status === "NOERROR" ? `<span class="ok">allowed</span>` : `<span class="warn">${esc(b.status || "no answer")}</span>`;
+    const what = [...b.lists.map(l => `<li><span class="muted">${l.kind === "allow" ? "allow list" : "block list"}</span> ${esc(l.list)}${l.on ? "" : ` <span class="muted">off</span>`}</li>`),
+                  ...b.rules.map(r => `<li><span class="muted">${RULE_KINDS[r.kind] || esc(r.kind)}</span> ${esc(r.rule)}${r.on ? "" : ` <span class="muted">off</span>`}</li>`)];
+    return `<td>${ans}${b.ms != null ? ` <span class="muted">${b.ms} ms</span>` : ""}${b.answers.length ? `<br><span class="muted">${b.answers.map(esc).join("<br>")}</span>` : ""}</td>` +
+      `<td>${b.error ? `<span class="warn">its lists cannot be read yet, this works within 5 minutes after the update</span>` : what.length ? `<ul class="plain">${what.join("")}</ul>` : `<span class="muted">Not on any list or rule of this Pi.</span>`}</td>`;
+  };
+  const has = k => rows.some(x => x.b && x.b.rules.some(r => r.kind === k));
+  const btns = can("operator") ? `<div class="pinform" style="margin-top:8px">` +
+    `<button type="button" class="gbtn lkdo" data-op="allow">Allow on every Pi</button><button type="button" class="gbtn lkdo" data-op="deny">Block on every Pi</button>` +
+    (has("allow") ? `<button type="button" class="gbtn lkdo" data-op="allow-remove">Remove the allow rule on every Pi</button>` : "") +
+    (has("deny") ? `<button type="button" class="gbtn lkdo" data-op="deny-remove">Remove the block rule on every Pi</button>` : "") + `</div>` : "";
+  $("lkbox").innerHTML = `<table class="ulist"><tr><th>Pi</th><th>Answer</th><th>Lists and rules</th></tr>` +
+    rows.map(x => `<tr><td>${esc(PIS[x.i].name)}</td>${cell(x)}</tr>`).join("") + `</table>${btns}<div class="note" id="lkmsg"></div>`;
+  $("lkbox").dataset.name = name;
+}
+const LK_CONFIRM = {
+  "allow": n => `Allow ${n} on every Pi? Pi-hole then answers it normally, even when a blocklist contains it.`,
+  "deny": n => `Block ${n} on every Pi? Pi-hole then blocks it for every device.`,
+  "allow-remove": n => `Remove the allow rule for ${n} on every Pi?`,
+  "deny-remove": n => `Remove the block rule for ${n} on every Pi?`
+};
+$("lkform").addEventListener("submit", e => { e.preventDefault(); lookupName($("lkname").value); });
+$("lkbox").addEventListener("click", async e => {
+  const b = e.target.closest(".lkdo"); if (!b) return;
+  const name = $("lkbox").dataset.name, op = b.dataset.op;
+  if (!confirm(LK_CONFIRM[op](name))) return;
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    if (!can("operator", i)) return { i, ok: false, text: "not signed in here" };
+    try {
+      const r = await fetch(p.base + "/api/action", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ action: "domain-rule", domain: name, op }) });
+      const j = await r.json().catch(() => ({}));
+      return { i, ok: r.ok, text: r.ok ? "queued" : j.error || "refused" };
+    } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("lkmsg").innerHTML = resLine(res.filter(Boolean));
+  setTimeout(() => lookupName(name).then(() => { if ($("lkmsg")) $("lkmsg").innerHTML = resLine(res.filter(Boolean)); }), 6000);
+  fastPoll();
+});
+document.addEventListener("click", e => {
+  const g = e.target.closest(".lkgo"); if (!g) return;
+  lookupName(g.dataset.d);
+  $("lookupsec").scrollIntoView({ behavior: "smooth", block: "start" });
 });
 
 // ---- availability report: made on one Pi, which reads the other with the session this browser holds for it

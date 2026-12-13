@@ -151,6 +151,12 @@ Ogni attività che può interrompere il DNS parte solo se un altro Pi della stes
 
 Aggiorna un Pi, aspetta che la sua scheda mostri completato, e solo allora aggiorna il successivo. La pagina rifiuta una seconda attività mentre una è in corso. Un Pi da solo nella sua sede può comunque fare backup e aggiornare il pannello, ma le attività che interrompono il DNS aspettano che abbia un compagno. Il pulsante **Pi-hole** di ogni scheda apre l'interfaccia web di Pi-hole di quel Pi. **Terminale** apre il terminale del tuo computer con `ssh` verso quel Pi, con l'utente SSH delle impostazioni.
 
+## Cercare, consentire e bloccare un nome {#lookup}
+
+In **Cerca un nome**, scrivi un nome come example.com e premi **Cerca**. Ogni Pi risponde allora per sé: se blocca il nome o lo risolve, in quanto tempo, e quali delle sue liste di blocco, liste di consenso e regole proprie contengono il nome, regole regex comprese. Una differenza tra i Pi si vede subito, per esempio quando solo uno di loro ha una regola.
+
+Un operatore o un admin vede dei pulsanti sotto la risposta. **Consenti su ogni Pi** e **Blocca su ogni Pi** aggiungono il nome con i comandi propri di Pi-hole, `pihole allow` e `pihole deny`, su ogni Pi. Quando un Pi ha già una tale regola, un pulsante la rimuove di nuovo su ogni Pi. Pi-hole ricarica le sue liste senza fermare il DNS, quindi funziona anche su un Pi da solo nella sua sede, e ogni modifica è nel registro di audit. In **Dispositivi rumorosi**, **cerca** accanto a un nome bloccato inserisce il nome per te.
+
 ## Lingua e colori {#language}
 
 Il pannello e questa guida sono in inglese, tedesco, francese, italiano e spagnolo. Scegli la lingua in fondo al menu, e ogni browser ricorda la sua scelta. La prima volta la pagina segue la lingua del tuo browser. Date, numeri e durate seguono la lingua. Nomi, domini e indirizzi che arrivano dai Pi restano come sono. Chiaro, Scuro o Sistema imposta i colori.
@@ -208,6 +214,8 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin
 Un admin imposta gli avvisi in **Avvisi** e li salva su ogni Pi. Ogni Pi controlla una volta al minuto se il DNS risponde su sé stesso e su ogni altro Pi, se supera la linea di allarme, se l'indirizzo condiviso è passato a lui, se nebula-sync è fallito, se l'archiviazione segnala usura o errori, se una finestra di manutenzione è fallita e se un certificato scade entro tre settimane. Poiché ogni Pi controlla gli altri, un avviso arriva anche quando un Pi è del tutto spento, e lo invia un solo Pi: il primo dell'elenco che risponde ancora.
 
 Un problema riceve un messaggio, un promemoria ogni poche ore finché dura, e un messaggio di ritorno alla normalità quando finisce. Una pausa e un limite orario evitano che un'ora storta inondi il tuo telefono. **Invia un test** verifica i canali salvati.
+
+Altre due opzioni: un avviso quando le liste di blocco di Pi-hole non sono state aggiornate da oltre una settimana, il che di solito significa che il suo aggiornamento settimanale fallisce, e un riepilogo ogni lunedì mattina in cui ogni Pi dice com'è andata la sua settimana: DNS risposto, query e quota bloccata, il momento più caldo, gli aggiornamenti in attesa, il suo ultimo backup, il suo registro di audit e se gli altri Pi rispondono.
 
 | Canale | Come configurarlo |
 |---|---|

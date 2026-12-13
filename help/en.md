@@ -151,6 +151,12 @@ Every task that can interrupt DNS starts only when another Pi of the same site a
 
 Update one Pi, wait until its card says done, and only then update the next. The page refuses a second task while one runs. A Pi that is alone at its site can still make backups and update the dashboard, but tasks that interrupt DNS wait until it has a partner. The **Pi-hole** button in each card opens that Pi's own Pi-hole web interface. **Terminal** opens your computer's own terminal with `ssh` to that Pi, using the SSH user from Settings.
 
+## Looking up, allowing and blocking a name {#lookup}
+
+Under **Look up a name**, type a name such as example.com and press **Look up**. Every Pi then answers for itself: whether it blocks the name or answers it, how long that took, and which of its blocklists, allowlists and own rules hold the name, regex rules included. A difference between the Pis shows at once, for example when only one of them has a rule.
+
+An operator or admin sees buttons under the answer. **Allow on every Pi** and **Block on every Pi** add the name with Pi-hole's own commands, `pihole allow` and `pihole deny`, on every Pi. When a Pi already has such a rule, a button removes it again on every Pi. Pi-hole reloads its lists without stopping DNS, so this works on a Pi that is alone at its site too, and every change is in the audit trail. In **Noisy devices**, **look up** next to a blocked name fills in the name for you.
+
 ## Language and colours {#language}
 
 The dashboard and this help are in English, German, French, Italian and Spanish. Choose the language at the bottom of the menu, and each browser remembers its choice. The first time, the page follows your browser's language. Dates, numbers and durations follow the language. Names, domains and addresses that come from the Pis stay as they are. Light, Dark or System sets the colours.
@@ -208,6 +214,8 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin
 An admin sets alerts under **Alerts** and saves them to every Pi. Each Pi checks once a minute whether DNS answers on itself and on every other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, whether its storage reports wear or errors, whether a maintenance window failed and whether a certificate runs out within three weeks. Because each Pi watches the others, an alert still comes when a Pi is down completely, and only one Pi sends it: the first one in the list that still answers.
 
 A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour from flooding your phone. **Send a test** checks the channels you saved.
+
+Two further options: an alert when Pi-hole's blocklists were not updated for over a week, which usually means its weekly update fails, and a summary every Monday morning in which each Pi says how its week went: DNS answered, queries and the share blocked, the warmest moment, waiting updates, its last backup, its audit trail and whether the other Pis answer.
 
 | Channel | How to set it up |
 |---|---|

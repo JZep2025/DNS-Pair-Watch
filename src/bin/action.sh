@@ -52,10 +52,10 @@ probe_any() { local a; for a in ${1//,/ }; do probe "$a" && return 0; done; retu
 # true when every Pi in the list answers DNS
 probe_all() { local a; for a in ${1//,/ }; do probe "$a" || return 1; done; return 0; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
+if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && [ "$action" != domain-rule ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=no other Pi at this site (${peer:-none set up}) is answering DNS, so nothing was changed"
   exit 0
 fi
@@ -121,6 +121,24 @@ case "$action" in
     sleep 20
     after=$(versions)
     probe 127.0.0.1 || { st=failed; note="DNS is not answering after the upgrade, see $LOG"; }
+    ;;
+  domain-rule)
+    # allow or block one name with Pi-hole's own command, or take that rule away again. Pi-hole reloads its
+    # lists without stopping DNS, so this needs no other Pi to cover.
+    domain=$(field domain | tr -dc 'a-z0-9._-' | cut -c1-253)
+    op=$(field op | tr -dc 'a-z-')
+    case "$op" in
+      allow) args=(allow "$domain"); what="allowed" ;;
+      deny) args=(deny "$domain"); what="blocked" ;;
+      allow-remove) args=(allow remove "$domain"); what="no longer on the allow list" ;;
+      deny-remove) args=(deny remove "$domain"); what="no longer on the block list" ;;
+      *) args=() ;;
+    esac
+    if [ -z "$domain" ] || [ ${#args[@]} -eq 0 ]; then st=failed; note="no name or no rule given"
+    elif timeout 120 ph "${args[@]}" > "$LOG" 2>&1; then st=done; note="$domain $what"
+    else st=failed; note="pihole ${args[*]} failed, see $LOG"; fi
+    sleep 2
+    probe 127.0.0.1 || { st=failed; note="${note}, but DNS is not answering afterwards, see $LOG"; }
     ;;
   apt-update)
     if timeout 900 apt-get update > "$LOG" 2>&1; then st=done; else st=failed; fi

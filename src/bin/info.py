@@ -254,6 +254,10 @@ parts, detail = {}, {}
 try:
     con = db(GRAVITY)
     info["gravity_domains"] = con.execute("select count(*) from gravity").fetchone()[0]
+    try:
+        info["gravity_built"] = int(con.execute("select value from info where property = 'updated'").fetchone()[0])
+    except (sqlite3.Error, TypeError, ValueError):
+        info["gravity_built"] = None
     for key, sql in (("lists", "select address, enabled from adlist order by address"),
                      ("rules", "select type, domain, enabled from domainlist order by type, domain"),
                      ("groups", 'select name, enabled from "group" order by name')):
@@ -380,7 +384,10 @@ if os.path.exists(FTLDB) and shutil.which("setfacl"):
     dmode = os.stat(PIHOLE_DIR).st_mode
     if not dmode & 0o001:
         sh(f"setfacl -m u:nobody:x {shlex.quote(PIHOLE_DIR)}")
-    for f in (FTLDB, FTLDB + "-wal", FTLDB + "-shm"):
+    # the blocklist database too, so the page can say which list or rule holds a name. Pi-hole replaces this
+    # file at every gravity update, so the grant is renewed with every details run
+    GDB = os.path.join(PIHOLE_DIR, "gravity.db")
+    for f in (FTLDB, FTLDB + "-wal", FTLDB + "-shm", GDB, GDB + "-wal", GDB + "-shm"):
         if os.path.exists(f) and not os.stat(f).st_mode & 0o004 and "user:nobody:r" not in sh(f"getfacl -p {shlex.quote(f)}"):
             sh(f"setfacl -m u:nobody:r {shlex.quote(f)}")
 
