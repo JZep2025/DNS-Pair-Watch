@@ -11,4 +11,6 @@ try:
 except Exception:
     pass' "$DPW_DIR/local.json" 2>/dev/null)
 ph() { if [ -n "$PH_CONTAINER" ]; then docker exec "$PH_CONTAINER" pihole "$@"; else pihole "$@"; fi; }
+# timeout runs programs, not shell functions, so a time limit on a Pi-hole command goes through this
+pht() { local t=$1; shift; if [ -n "$PH_CONTAINER" ]; then timeout "$t" docker exec "$PH_CONTAINER" pihole "$@"; else timeout "$t" pihole "$@"; fi; }
 ftl() { if [ -n "$PH_CONTAINER" ]; then docker exec "$PH_CONTAINER" pihole-FTL "$@"; else pihole-FTL "$@"; fi; }

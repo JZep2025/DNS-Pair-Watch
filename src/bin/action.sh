@@ -117,7 +117,7 @@ after=
 case "$action" in
   pihole-up)
     before=$(versions)
-    if timeout 1800 ph -up > "$LOG" 2>&1; then st=done; else st=failed; fi
+    if pht 1800 -up > "$LOG" 2>&1; then st=done; else st=failed; fi
     sleep 20
     after=$(versions)
     probe 127.0.0.1 || { st=failed; note="DNS is not answering after the upgrade, see $LOG"; }
@@ -135,7 +135,7 @@ case "$action" in
       *) args=() ;;
     esac
     if [ -z "$domain" ] || [ ${#args[@]} -eq 0 ]; then st=failed; note="no name or no rule given"
-    elif timeout 120 ph "${args[@]}" > "$LOG" 2>&1; then st=done; note="$domain $what"
+    elif pht 120 "${args[@]}" > "$LOG" 2>&1; then st=done; note="$domain $what"
     else st=failed; note="pihole ${args[*]} failed, see $LOG"; fi
     sleep 2
     probe 127.0.0.1 || { st=failed; note="${note}, but DNS is not answering afterwards, see $LOG"; }

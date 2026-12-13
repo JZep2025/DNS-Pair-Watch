@@ -40,5 +40,21 @@ class Build(unittest.TestCase):
             self.assertFalse("\u2014" in txt, f + " has an em dash")
             self.assertIsNone(joined.search(txt), f + " has an en dash between words")
 
+class NoTimeoutOnFunctions(unittest.TestCase):
+    def test_timeout_only_runs_programs(self):
+        """timeout cannot run a shell function, it fails with No such file or directory. Found by the install test."""
+        import glob
+        import re
+        b = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "src", "bin")
+        funcs = set()
+        for p in glob.glob(os.path.join(b, "*.sh")):
+            funcs |= set(re.findall(r"^\s*([a-z_][a-z0-9_]*)\(\)\s*\{", open(p).read(), re.M))
+        self.assertIn("ph", funcs)
+        for p in glob.glob(os.path.join(b, "*.sh")):
+            for n, line in enumerate(open(p).read().splitlines(), 1):
+                for f in re.findall(r"\btimeout\s+(?:-\S+\s+)*\d+[smh]?\s+([a-z_][a-z0-9_]*)", line):
+                    self.assertNotIn(f, funcs, f"{os.path.basename(p)} line {n}")
+
+
 if __name__ == "__main__":
     unittest.main()
