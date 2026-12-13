@@ -44,3 +44,7 @@ python3 -m unittest discover -s tests -v
 ```
 
 The committed `install.sh` must be exactly what `build.py` makes, so run the build and commit its output together with your change. Releases are signed with the maintainer's release key, so a pull request never needs a signature.
+
+## Translations
+
+Every text the dashboard shows in German, French or Italian is one line in `i18n/strings.py`: the English text, then the three translations. `{0}`, `{1}` stand for names, times and numbers and must appear in every translation. Run `python3 build.py`, which writes `src/www/i18n.js`, and `python3 -m unittest tests/test_i18n.py`. A text missing from the list simply stays in English. To add a language, add a column to every line and the language to the switch in `src/www/index.html`.

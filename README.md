@@ -93,6 +93,10 @@ Everything that differs from one home to the next is a setting, changed from the
 
 ![The Settings panel](docs/settings.png)
 
+## Languages
+
+The dashboard is in English, German, French and Italian. The language switch sits at the bottom of the left menu and each browser remembers its own choice, so one person can read it in German while another reads it in Italian. Dates, numbers and durations follow the language. The help page is in English for now.
+
 ## Security
 
 DNS Pair Watch is built for a private home network.
@@ -124,6 +128,7 @@ python3 build.py
 | `src/bin` | The sampler, the details collector, the web server and the task runners |
 | `src/systemd` | The web service and the services that carry out the tasks |
 | `src/www` | The dashboard, the help page and the icons |
+| `i18n` | The German, French and Italian texts (`strings.py`), turned into `src/www/i18n.js` by the build |
 
 ## Contributing
 

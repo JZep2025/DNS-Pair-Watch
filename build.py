@@ -8,8 +8,11 @@ import base64
 import json
 import os
 
-VERSION, DATE = "28", "2026-12-13"
+VERSION, DATE = "29", "2026-12-13"
 HERE = os.path.dirname(os.path.abspath(__file__))
+# the translations are made from i18n/strings.py first
+import subprocess as _sp  # noqa: E402
+_sp.run(["python3", os.path.join(HERE, "i18n", "build_i18n.py")], check=True)
 SRC = os.path.join(HERE, "src")
 
 
@@ -28,7 +31,7 @@ BINS = {"collect": "collect.sh", "web": "server.py", "info": "info.py", "gravity
 UNITS = ["dnspairwatch-web.service", "dnspairwatch-gravity.path", "dnspairwatch-gravity.service",
          "dnspairwatch-refresh.path", "dnspairwatch-refresh.service", "dnspairwatch-action.path",
          "dnspairwatch-action.service"]
-TEXT_WWW = ["index.html", "help.html", "favicon.svg", "manifest.json"]
+TEXT_WWW = ["index.html", "help.html", "i18n.js", "favicon.svg", "manifest.json"]
 BIN_WWW = ["apple-touch-icon.png", "icon-192.png", "icon-512.png", "favicon.ico", "favicon-32.png"]
 
 head = f'''#!/bin/bash

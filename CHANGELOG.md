@@ -1,5 +1,12 @@
 # Changes
 
+## Version 29, 13 December 2026
+
+* The dashboard speaks German, French and Italian as well as English. Choose the language at the bottom of the left menu, and each browser remembers its choice. The first time, it follows the browser's own language.
+* Every menu, panel, card row, message, warning and confirmation question is translated, and dates, numbers and durations follow the chosen language. Names, domains and addresses that come from the Pis stay as they are.
+* The translations live in one list, i18n/strings.py, so a missing text or a fourth language is a single line to add. A text not in the list stays in English rather than breaking anything.
+* The help page is still in English.
+
 ## Version 28, 13 December 2026
 
 * A Pi-hole button on each card opens that Pi's own Pi-hole web interface, on the port and protocol Pi-hole uses, also in Docker.

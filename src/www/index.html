@@ -53,14 +53,15 @@
   .ni { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
   .nav .sec { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px 2px; }
   .side .who { margin: 0; }
-  .side .theme { margin-top: auto; align-self: flex-start; }
+  .side .langpick { margin-top: auto; font-size: 13px; display: flex; align-items: center; gap: 6px; color: var(--muted); }
+  .side .theme { align-self: flex-start; }
   .menubtn { display: none; }
   main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 40px; width: 100%; }
   @media (max-width: 900px) {
     .layout { grid-template-columns: minmax(0, 1fr); }
     .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
-    .side .nav, .side .theme { display: none; }
-    .side.open .nav { display: flex; }
+    .side .nav, .side .theme, .side .langpick { display: none; }
+    .side.open .nav, .side.open .langpick { display: flex; }
     .side.open .theme { display: inline-flex; }
     .menubtn { display: flex; align-items: center; gap: 8px; flex: none; }
     .side h1 { font-size: 17px; }
@@ -86,7 +87,8 @@
   @media (max-width: 760px) { .cards { grid-template-columns: minmax(0, 1fr); row-gap: 14px; } }
   .card { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px;
           display: grid; grid-template-rows: subgrid; align-content: start; }
-  .card h2 { font-size: 15px; margin: 0 0 6px; display: flex; align-items: center; gap: 8px; font-weight: 600; }
+  .card h2 { font-size: 15px; margin: 0 0 6px; display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-weight: 600; }
+  .card h2 .pname, .card h2 .gbtn, .card h2 .badge { white-space: nowrap; }
   .row { display: flex; justify-content: space-between; align-items: baseline; gap: 16px; padding: 3px 0; }
   .row > span:first-child { color: var(--muted); white-space: nowrap; }
   .row > span:last-child { text-align: right; font-variant-numeric: tabular-nums; }
@@ -206,6 +208,7 @@
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
     <a href="help.html" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
+  <label class="langpick notr"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option></select></label>
   <div class="theme" id="theme" role="group" aria-label="Colour theme">
     <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
   </div>
@@ -549,6 +552,7 @@
 </div>
 <div class="tip" id="tip"></div>
 
+<script src="i18n.js"></script>
 <script>
 // The two Pis, the shared address and the temperature limits come from /api/config (the Settings panel).
 const PIS = [];
@@ -565,7 +569,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "28", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "29", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -698,10 +702,11 @@ async function refreshPi(i) {
 }
 
 const H24 = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
-const fmtTime = ts => new Date(ts * 1000).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", ...H24 });
-const fmtClock = ts => new Date(ts * 1000).toLocaleTimeString("en-GB", H24);
-const fmtDay = ts => new Date(ts * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
-document.getElementById("appver").textContent = `Version ${APP_VERSION}, ${fmtDay(Date.parse(APP_DATE) / 1000)}`;
+const fmtTime = ts => new Date(ts * 1000).toLocaleString(DPW_LOC(), { day: "2-digit", month: "short", year: "numeric", ...H24 });
+const fmtClock = ts => new Date(ts * 1000).toLocaleTimeString(DPW_LOC(), H24);
+const fmtDay = ts => new Date(ts * 1000).toLocaleDateString(DPW_LOC(), { day: "numeric", month: "short", year: "numeric" });
+function showVer() { document.getElementById("appver").textContent = `Version ${APP_VERSION}, ${fmtDay(Date.parse(APP_DATE) / 1000)}`; }
+showVer();
 function fmtDur(s) {
   s = Math.round(s);
   if (s < 90) return s + " s";
@@ -709,11 +714,11 @@ function fmtDur(s) {
   if (m < 90) return m + " min";
   const h = Math.floor(m / 60);
   if (h < 48) return h + " h " + (m % 60) + " min";
-  return Math.floor(h / 24) + " d " + (h % 24) + " h";
+  return Math.floor(h / 24) + " " + DPW_I18N.unit("d") + " " + (h % 24) + " h";
 }
 function fmtUptime(s) {
   const d = Math.floor(s / 86400), h = Math.floor(s % 86400 / 3600), m = Math.floor(s % 3600 / 60);
-  return (d ? d + " d " : "") + (d || h ? h + " h " : "") + m + " min";
+  return (d ? d + " " + DPW_I18N.unit("d") + " " : "") + (d || h ? h + " h " : "") + m + " min";
 }
 function throttleText(hex) {
   if (!hex) return { text: "not reported on this machine", cls: "muted" };
@@ -825,7 +830,7 @@ function cards(now) {
     ["SD card", c => c.inf.sd && c.inf.sd !== "none" ? `<span class="muted">SD cards have no sensor</span>` : "no SD card"],
     ["Throttling now", c => { if (!c.has) return "–"; const t = throttleText(c.last.thr); return `<span class="${t.cls}">${t.text}</span>`; }],
     { cat: "Power and cooling" },
-    ["Fan", c => { const f = c.inf.fan || "–"; return c.last.fan != null ? `${esc(f)}<br>${c.last.fan.toLocaleString("en-GB")} rpm` : esc(f); }],
+    ["Fan", c => { const f = c.inf.fan || "–"; return c.last.fan != null ? `${esc(f)}<br>${c.last.fan.toLocaleString(DPW_LOC())} rpm` : esc(f); }],
     ["Input voltage", c => c.last.volts != null ? `<span class="${c.last.volts < 4.8 ? "bad" : "ok"}">${c.last.volts.toFixed(2)} V</span>` : `<span class="muted">${c.nomeas}</span>`],
     ["Power draw now", c => c.last.watts != null ? `${c.last.watts.toFixed(2)} W` : `<span class="muted">${c.nomeas}</span>`],
     ["Energy last 24 h", c => c.last.wh_24h != null ? `${c.last.wh_24h} Wh (average ${c.last.avg_w_24h} W)` : c.has && !c.pi5 ? `<span class="muted">${c.nomeas}</span>` : "–"],
@@ -855,7 +860,7 @@ function cards(now) {
         (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "") + slow;
     }],
     { cat: "Blocklists" },
-    ["Domains blocked", c => c.inf.gravity_domains != null ? c.inf.gravity_domains.toLocaleString("en-GB") : "–"],
+    ["Domains blocked", c => c.inf.gravity_domains != null ? c.inf.gravity_domains.toLocaleString(DPW_LOC()) : "–"],
     ["Last gravity update", c => c.inf.gravity_updated ? fmtTime(c.inf.gravity_updated) : "–"],
     ["Gravity status", c => {
       const g = c.g, running = g.state === "running" && now - (g.started || 0) < 1800;
@@ -897,7 +902,7 @@ function cards(now) {
     ["SSD writes", c => {
       const h = c.inf.ssd_health;
       if (!h || h.missing_tool) return h ? "–" : (c.inf.ssd && c.inf.ssd !== "none" ? "no reading" : "no SSD");
-      return `${h.written_tb ?? "–"} TB written in total<br><span class="muted">${h.power_on_hours != null ? Math.round(h.power_on_hours / 24).toLocaleString("en-GB") + " days powered on" : ""}</span>`;
+      return `${h.written_tb ?? "–"} TB written in total<br><span class="muted">${h.power_on_hours != null ? Math.round(h.power_on_hours / 24).toLocaleString(DPW_LOC()) + " days powered on" : ""}</span>`;
     }],
     { cat: "Backups" },
     ["Last configuration backup", c => {
@@ -934,7 +939,7 @@ function cards(now) {
     ["SSD details", c => {
       const d = c.inf.ssd_detail;
       if (!d) return c.inf.ssd && c.inf.ssd !== "none" ? `<span class="muted">details only for NVMe drives</span>` : "no SSD";
-      const link = l => `PCIe Gen&nbsp;${l.gen} x${l.lanes}, up to about ${l.mbs.toLocaleString("en-GB")}&nbsp;MB/s`;
+      const link = l => `PCIe Gen&nbsp;${l.gen} x${l.lanes}, up to about ${l.mbs.toLocaleString(DPW_LOC())}&nbsp;MB/s`;
       const out = [`made by ${esc(d.maker || "an unknown maker")}`, `NVMe${d.nvme ? " " + esc(d.nvme) : ""} SSD${d.model ? ", " + esc(d.model) : ""}`];
       if (d.max) out.push(`built for ${link(d.max)}`);
       if (d.now) out.push(`<span class="${d.max && d.now.mbs < d.max.mbs ? "warn" : "ok"}">connected at ${link(d.now)}</span>`);
@@ -975,7 +980,7 @@ function cards(now) {
       return `<div class="row"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
     }).join("");
     return `<div class="card" style="grid-row: span ${span}">
-      <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
+      <h2><span class="dot" style="background:${dot}"></span><span class="pname">${esc(c.p.name)}</span>${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
         <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip && c.inf.pihole_web ? `<a class="gbtn rbtn tbtn" href="${c.inf.pihole_web.scheme}://${esc(c.p.ip)}${[80, 443].includes(c.inf.pihole_web.port) ? "" : ":" + c.inf.pihole_web.port}/admin/" target="_blank" rel="noopener" title="Opens the Pi-hole web interface of ${esc(c.p.name)}">Pi-hole</a>` : ""}${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
   }).join("");
   PIS.forEach((p, i) => paintStats(i));
@@ -1001,7 +1006,7 @@ async function loadStats(i) {
     if (key === rangeKey()) qstats[i] = { error: "unreachable", key };
   }
 }
-const nf = n => Math.round(n).toLocaleString("en-GB");
+const nf = n => Math.round(n).toLocaleString(DPW_LOC());
 // a nebula-sync CRON schedule in words, for the common shapes
 function cronText(c) {
   if (!c) return "no schedule, syncs only when started";
@@ -1424,9 +1429,9 @@ function timeTicks(from, to) {
 }
 function tickLabel(ts, span) {
   const d = new Date(ts * 1000);
-  if (span > 120 * 86400) return d.toLocaleDateString("en-GB", { month: "short", year: "2-digit" });
+  if (span > 120 * 86400) return d.toLocaleDateString(DPW_LOC(), { month: "short", year: "2-digit" });
   if (span <= 36 * 3600) return fmtClock(ts);
-  const day = d.toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
+  const day = d.toLocaleDateString(DPW_LOC(), { day: "2-digit", month: "short" });
   return d.getHours() === 0 && d.getMinutes() === 0 ? day : day + " " + fmtClock(ts);
 }
 const fmtNum = v => Number.isInteger(v) ? v : v.toFixed(1);
@@ -2150,11 +2155,14 @@ function setTheme(t) {
 document.getElementById("theme").addEventListener("click", e => { const b = e.target.closest("button"); if (b) setTheme(b.dataset.t); });
 (function () { let t = "system"; try { t = localStorage.getItem("dpw-theme") || localStorage.getItem("piwatch-theme") || "system"; } catch (e) {} setTheme(t); })();
 function tick() {
-  document.getElementById("clock").textContent = new Date().toLocaleString("en-GB", { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
+  document.getElementById("clock").textContent = new Date().toLocaleString(DPW_LOC(), { weekday: "long", day: "numeric", month: "long", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23" });
 }
 tick();
 setInterval(tick, 1000);
 (async function boot() {
+  DPW_I18N.start();
+  $("langsel").value = DPW_I18N.get();
+  $("langsel").onchange = () => { DPW_I18N.set($("langsel").value); showVer(); tick(); render(); };
   applyConfig(await loadConfig());
   showWho();
   if (CFG.login_to_view && !me()) askSignIn("This dashboard asks everyone to sign in first.").then(ok => { if (ok) load(); });

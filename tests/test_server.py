@@ -146,6 +146,11 @@ class Server(unittest.TestCase):
         self.assertEqual(self.call("/info.json")[0], 401)
         self.assertEqual(self.call("/api/stats")[0], 401)
         self.assertEqual(self.call("/index.html")[0], 200)
+        # the translations load before anyone signs in, so the sign in box is in the chosen language too
+        code, body, h = self.call("/i18n.js")
+        self.assertEqual(code, 200)
+        self.assertIn("javascript", h["Content-Type"])
+        self.assertIn(b"I18N_DATA", body)
         self.assertEqual(self.call("/info.json", token=tok)[0], 200)
         cfg["login_to_view"] = False
         self.assertEqual(self.call("/api/config", cfg, tok)[0], 200)

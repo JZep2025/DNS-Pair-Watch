@@ -1,0 +1,83 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+"""Checks the German, French and Italian texts and the engine that shows them."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import unittest
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.join(ROOT, "i18n"))
+from strings import S  # noqa: E402
+
+PH = re.compile(r"\{\d\}")
+
+
+class Texts(unittest.TestCase):
+    def test_every_row_complete(self):
+        seen = {}
+        for row in S:
+            self.assertEqual(len(row), 4, row[0])
+            for t in row:
+                self.assertTrue(t.strip(), row[0])
+            # the same English text must not be given two different translations
+            if row[0] in seen:
+                self.assertEqual(seen[row[0]], row, row[0])
+            seen[row[0]] = row
+
+    def test_placeholders_kept(self):
+        for row in S:
+            want = sorted(PH.findall(row[0]))
+            for t in row[1:]:
+                self.assertEqual(sorted(PH.findall(t)), want, t)
+
+    def test_no_dashes_between_words(self):
+        for row in S:
+            for t in row:
+                self.assertNotIn("—", t)
+                self.assertIsNone(re.search(r"\w – \w", t), t)
+
+    def test_file_current(self):
+        js = open(os.path.join(ROOT, "src", "www", "i18n.js"), encoding="utf-8").read()
+        data = json.loads(js.split("const I18N_DATA = ", 1)[1].split(";\n", 1)[0])
+        for row in S:
+            self.assertEqual(data["de"][row[0]], row[1])
+            self.assertEqual(data["fr"][row[0]], row[2])
+            self.assertEqual(data["it"][row[0]], row[3])
+
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_engine(self):
+        js = os.path.join(ROOT, "src", "www", "i18n.js")
+        prog = """
+global.window = {confirm: m => m, alert: m => m, prompt: m => m};
+global.localStorage = {getItem: () => "fr", setItem: () => {}};
+global.navigator = {language: "en"}; global.NodeFilter = {SHOW_TEXT: 4};
+global.document = {documentElement: {}, body: {}, createTreeWalker: () => ({nextNode: () => null}), querySelectorAll: () => []};
+document.body.querySelectorAll = () => [];
+require("fs"); eval(require("fs").readFileSync(process.argv[1], "utf8"));
+const out = {};
+for (const l of ["de", "fr", "it", "en"]) {
+  window.DPW_I18N.set(l);
+  out[l] = ["Sign in", "Restart pi-hole now?", "blocklists, groups match", "Queries, last 24 hours",
+            "Upgrade Pi-hole on pi-hole now?\\n\\nIts DNS stops for a minute or two while pi-backup answers. It only starts if pi-backup is answering DNS. Upgrade the other Pi only after this one shows done.",
+            "a sentence nobody wrote down"].map(t => window.confirm(t));
+  out[l + "_loc"] = window.DPW_LOC();
+}
+console.log(JSON.stringify(out));
+"""
+        r = subprocess.run(["node", "-e", prog, js], capture_output=True, text=True, check=True)
+        o = json.loads(r.stdout)
+        self.assertEqual(o["de"][0], "Anmelden")
+        self.assertEqual(o["fr"][1], "Redémarrer pi-hole maintenant ?")
+        self.assertEqual(o["it"][2], "liste di blocco, gruppi coincidono")
+        self.assertEqual(o["de"][3], "Abfragen, letzte 24 Stunden")
+        self.assertTrue(o["de"][4].startswith("Pi-hole auf pi-hole jetzt aktualisieren?\n\nSein DNS stoppt"))
+        self.assertEqual(o["fr"][5], "a sentence nobody wrote down")
+        self.assertEqual(o["en"][0], "Sign in")
+        self.assertEqual((o["de_loc"], o["fr_loc"], o["it_loc"], o["en_loc"]), ("de-DE", "fr-FR", "it-IT", "en-GB"))
+
+
+if __name__ == "__main__":
+    unittest.main()

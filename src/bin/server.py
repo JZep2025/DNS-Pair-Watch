@@ -723,7 +723,7 @@ def busy(now):
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
 
-PUBLIC_FILES = {"/", "/index.html", "/help.html", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
+PUBLIC_FILES = {"/", "/index.html", "/help.html", "/i18n.js", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
                 "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"}
 _csp = [None]
 
