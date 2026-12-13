@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 25 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 26 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -22,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=25
+VERSION=26
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -145,6 +145,7 @@ cat > /usr/local/lib/dnspairwatch/dpw_sec.py <<'DPW_SEC'
 # a hash chained audit trail and a private certificate authority for HTTPS.
 # The web service imports it, and the root scripts call it from the command line to add audit entries.
 import base64
+import datetime
 import fcntl
 import hashlib
 import hmac
@@ -169,6 +170,7 @@ LEGACY_TOKEN = os.path.join(AUTH, "token")
 AUDIT_DIR = os.path.join(BASE, "audit")
 AUDIT = os.path.join(AUDIT_DIR, "audit.jsonl")
 TLS = os.path.join(BASE, "tls")
+INTEGRATIONS = os.path.join(BASE, "conf", "integrations.json")
 
 ROLES = {"viewer": 1, "operator": 2, "admin": 3}
 ITER = 150_000
@@ -469,7 +471,32 @@ def audit(event, result="ok", user="", ip="", detail="", target=""):
         f.flush()
         os.fsync(f.fileno())
         fcntl.flock(f, fcntl.LOCK_UN)
+    forward(e)
     return e
+
+
+def integrations():
+    return _load(INTEGRATIONS, {"syslog": {"on": False, "host": "", "port": 514, "proto": "udp"}, "metrics_token": ""})
+
+
+def forward(e):
+    """RFC 5424 syslog to a SIEM such as Wazuh, Splunk or Graylog. A slow or missing receiver never holds up the dashboard."""
+    sl = integrations().get("syslog") or {}
+    if not sl.get("on") or not sl.get("host"):
+        return
+    sev = 4 if e.get("result") in ("failed", "locked", "refused", "held") else 6
+    ts = datetime.datetime.fromtimestamp(e["ts"]).astimezone().isoformat()
+    msg = f"<{16 * 8 + sev}>1 {ts} {e['host']} dnspairwatch - {e['event']} - " + json.dumps(e, sort_keys=True, ensure_ascii=False)
+    try:
+        if sl.get("proto") == "tcp":
+            with socket.create_connection((sl["host"], int(sl.get("port", 514))), timeout=3) as s:
+                data = msg.encode()
+                s.sendall(str(len(data)).encode() + b" " + data)
+        else:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.sendto(msg.encode()[:8000], (sl["host"], int(sl.get("port", 514))))
+    except (OSError, ValueError):
+        pass
 
 
 def audit_read(frm=0, to=None, limit=None):
@@ -1580,8 +1607,301 @@ def qr_svg(text, scale=6, border=4):
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
             f'<rect width="100%" height="100%" fill="#fff"/><g fill="#000">{rects}</g></svg>')
 DPW_QR
+cat > /usr/local/lib/dnspairwatch/dpw_pdf.py <<'DPW_PDF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# A small PDF writer for the availability report: A4 pages, headings, wrapped text and tables,
+# in the PDF standard fonts, so nothing has to be installed on the Pi.
+import time
+
+W, H, M = 595.28, 841.89, 50
+WIDTHS = {}
+# average Helvetica widths per character class, close enough to wrap text and fit table cells
+for ch in "il.,:;|!'`":
+    WIDTHS[ch] = 0.28
+for ch in "fjrt()[]-/ ":
+    WIDTHS[ch] = 0.33
+for ch in "mwMW%@":
+    WIDTHS[ch] = 0.85
+for ch in "ABCDEFGHKNOPQRSUVXYZ&":
+    WIDTHS[ch] = 0.68
+
+
+def tw(text, size, bold=False):
+    return sum(WIDTHS.get(c, 0.56) for c in text) * size * (1.05 if bold else 1)
+
+
+def _esc(t):
+    return t.encode("cp1252", "replace").replace(b"\\", b"\\\\").replace(b"(", b"\\(").replace(b")", b"\\)")
+
+
+class Pdf:
+    def __init__(self, title, subtitle=""):
+        self.title, self.subtitle = title, subtitle
+        self.pages, self.ops, self.y = [], [], 0
+        self.new_page()
+
+    def new_page(self):
+        if self.ops:
+            self.pages.append(self.ops)
+        self.ops, self.y = [], H - M
+        self.text(M, H - 30, self.title, 8, gray=0.45)
+        self.y -= 6
+
+    def text(self, x, y, t, size, bold=False, gray=0.0):
+        self.ops.append(b"BT /%s %d Tf %.2f g %.2f %.2f Td (" % (b"F2" if bold else b"F1", size, gray, x, y) + _esc(t) + b") Tj ET")
+
+    def line(self, x1, y1, x2, y2, gray=0.8, width=0.6):
+        self.ops.append(b"%.2f G %.2f w %.2f %.2f m %.2f %.2f l S" % (gray, width, x1, y1, x2, y2))
+
+    def box(self, x, y, w, h, gray):
+        self.ops.append(b"%.2f g %.2f %.2f %.2f %.2f re f" % (gray, x, y, w, h))
+
+    def need(self, h):
+        if self.y - h < M + 20:
+            self.new_page()
+
+    def wrap(self, t, size, width, bold=False):
+        lines, cur = [], ""
+        for word in str(t).split():
+            trial = (cur + " " + word).strip()
+            if tw(trial, size, bold) <= width or not cur:
+                cur = trial
+            else:
+                lines.append(cur)
+                cur = word
+        return lines + ([cur] if cur else [""])
+
+    def h1(self, t):
+        self.need(40)
+        self.text(M, self.y - 20, t, 18, True)
+        self.y -= 32
+
+    def h2(self, t):
+        self.need(34)
+        self.y -= 8
+        self.text(M, self.y - 13, t, 12, True)
+        self.y -= 20
+
+    def p(self, t, size=10, gray=0.0):
+        for ln in self.wrap(t, size, W - 2 * M):
+            self.need(size + 4)
+            self.text(M, self.y - size, ln, size, gray=gray)
+            self.y -= size + 4
+        self.y -= 4
+
+    def kv(self, rows, size=10):
+        for k, v in rows:
+            lines = self.wrap(v, size, W - 2 * M - 190)
+            self.need((size + 4) * len(lines))
+            self.text(M, self.y - size, k, size, gray=0.35)
+            for ln in lines:
+                self.text(M + 190, self.y - size, ln, size)
+                self.y -= size + 4
+        self.y -= 4
+
+    def table(self, head, rows, widths, size=8.5):
+        total = W - 2 * M
+        ws = [total * w / sum(widths) for w in widths]
+
+        def row(cells, bold, shade):
+            wrapped = [self.wrap(c, size, ws[i] - 8, bold) for i, c in enumerate(cells)]
+            h = max(len(w) for w in wrapped) * (size + 3) + 6
+            if self.y - h < M + 20:
+                self.new_page()
+                if not bold:
+                    row(head, True, 0.92)
+            if shade is not None:
+                self.box(M, self.y - h, total, h, shade)
+            x = M
+            for i, lines in enumerate(wrapped):
+                yy = self.y - 3 - size
+                for ln in lines:
+                    self.text(x + 4, yy, ln, size, bold)
+                    yy -= size + 3
+                x += ws[i]
+            self.line(M, self.y - h, M + total, self.y - h)
+            self.y -= h
+        row(head, True, 0.92)
+        for n, r in enumerate(rows):
+            row([str(c) for c in r], False, None)
+        self.y -= 8
+
+    def render(self, footer=""):
+        self.pages.append(self.ops)
+        n = len(self.pages)
+        objs = [b"<< /Type /Catalog /Pages 2 0 R >>", None,
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+                b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"]
+        kids = []
+        for i, ops in enumerate(self.pages, 1):
+            foot = [b"BT /F1 7 Tf 0.45 g %.2f %.2f Td (" % (M, 28) + _esc(footer) + b") Tj ET",
+                    b"BT /F1 7 Tf 0.45 g %.2f %.2f Td (" % (W - M - 40, 28) + _esc(f"Page {i} of {n}") + b") Tj ET"]
+            stream = b"\n".join(ops + foot)
+            objs.append(b"<< /Length %d >>\nstream\n" % len(stream) + stream + b"\nendstream")
+            content = len(objs)
+            objs.append(b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 %.2f %.2f] /Contents %d 0 R "
+                        b"/Resources << /Font << /F1 3 0 R /F2 4 0 R >> >> >>" % (W, H, content))
+            kids.append(len(objs))
+        objs[1] = b"<< /Type /Pages /Kids [" + b" ".join(b"%d 0 R" % k for k in kids) + b"] /Count %d >>" % n
+        info = (b"<< /Title (" + _esc(self.title) + b") /Producer (DNS Pair Watch) /CreationDate (D:" +
+                time.strftime("%Y%m%d%H%M%S").encode() + b") >>")
+        objs.append(info)
+        out, offs = b"%PDF-1.4\n%\xe2\xe3\xcf\xd3\n", []
+        for i, o in enumerate(objs, 1):
+            offs.append(len(out))
+            out += b"%d 0 obj\n" % i + o + b"\nendobj\n"
+        xref = len(out)
+        out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
+        out += b"trailer\n<< /Size %d /Root 1 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, len(objs), xref)
+        return out
+DPW_PDF
+cat > /usr/local/lib/dnspairwatch/dpw_report.py <<'DPW_REPORT'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# The monthly availability report for the pair: DNS availability, outages and the time to recover,
+# failovers of the shared address, failover drills and every maintenance task, as JSON and as a PDF.
+import calendar
+import datetime
+import hashlib
+import json
+import time
+
+SLOT = 120  # the readings are taken every 2 minutes
+
+
+def month_range(month):
+    y, m = (int(x) for x in month.split("-"))
+    start = int(datetime.datetime(y, m, 1).timestamp())
+    end = int(datetime.datetime(y + (m == 12), m % 12 + 1, 1).timestamp())
+    return start, end
+
+
+def build(month, pis, rows, drills, audits, chains, shared_ip, who):
+    """pis: names. rows: per Pi a list of (ts, dns_ok, vip). drills, audits: per Pi lists. chains: per Pi verify result."""
+    start, end = month_range(month)
+    upto = min(end, int(time.time()))
+    slots = {}
+    for i, rs in enumerate(rows):
+        for ts, ok, vip in rs:
+            if start <= ts < upto and ok is not None:
+                s = slots.setdefault(int((ts - start) // SLOT), [None] * len(pis))
+                s[i] = bool(ok) or bool(s[i])
+    total = max(0, (upto - start) // SLOT)
+    up = sum(1 for s in slots.values() if any(s))
+    down_slots = sorted(k for k, s in slots.items() if not any(s) and any(x is not None for x in s))
+    measured = up + len(down_slots)
+    outages, cur = [], None
+    for k in down_slots:
+        if cur and k == cur[1] + 1:
+            cur[1] = k
+        else:
+            if cur:
+                outages.append(cur)
+            cur = [k, k]
+    if cur:
+        outages.append(cur)
+    out = [{"start": start + a * SLOT, "end": start + (b + 1) * SLOT, "minutes": (b - a + 1) * SLOT // 60} for a, b in outages]
+    per_pi = []
+    for i, rs in enumerate(rows):
+        r = [(ts, ok) for ts, ok, _ in rs if start <= ts < upto and ok is not None]
+        per_pi.append({"name": pis[i], "samples": len(r), "ok": sum(1 for _, ok in r if ok),
+                       "pct": round(100 * sum(1 for _, ok in r if ok) / len(r), 3) if r else None})
+    moves = []
+    for i, rs in enumerate(rows):
+        prev = None
+        for ts, ok, vip in sorted(rs):
+            if start <= ts < upto and vip is not None:
+                if prev == 0 and vip == 1:
+                    moves.append({"when": ts, "to": pis[i]})
+                prev = vip
+    moves.sort(key=lambda m: m["when"])
+    dr = sorted([dict(d, pi=pis[i]) for i, ds in enumerate(drills) for d in ds if start <= d.get("when", 0) < end], key=lambda d: d["when"])
+    tasks = sorted([dict(e, pi=pis[i]) for i, es in enumerate(audits) for e in es
+                    if start <= e.get("ts", 0) < end and e.get("event") in ("task.result", "config.save", "user.set", "user.delete",
+                                                                           "cert.make", "cert.renew", "install", "mfa.on", "mfa.off",
+                                                                           "backup.targets", "alerts.save")],
+                   key=lambda e: e["ts"])
+    mins = sum(o["minutes"] for o in out)
+    hand = [d["handover_ms"] for d in dr if d.get("ok") and d.get("handover_ms")]
+    rep = {
+        "month": month, "pis": pis, "shared_ip": shared_ip, "from": start, "to": upto, "complete": upto >= end,
+        "slots": total, "measured": measured, "up": up, "availability": round(100 * up / measured, 4) if measured else None,
+        "coverage": min(100.0, round(100 * measured / total, 2)) if total else None, "downtime_min": mins, "outages": out,
+        "longest_min": max((o["minutes"] for o in out), default=0),
+        "mttr_min": round(mins / len(out), 1) if out else 0, "per_pi": per_pi, "failovers": moves, "drills": dr,
+        "drill_avg_s": round(sum(hand) / len(hand) / 1000, 1) if hand else None, "tasks": tasks, "chains": chains,
+        "generated": int(time.time()), "by": who,
+    }
+    rep["sha256"] = hashlib.sha256(json.dumps({k: v for k, v in rep.items() if k not in ("generated", "by")}, sort_keys=True).encode()).hexdigest()
+    return rep
+
+
+def _t(ts):
+    return time.strftime("%d %b %Y %H:%M", time.localtime(ts))
+
+
+def pdf(rep):
+    from dpw_pdf import Pdf
+    y, m = (int(x) for x in rep["month"].split("-"))
+    title = f"DNS availability report, {calendar.month_name[m]} {y}"
+    d = Pdf("DNS Pair Watch for Pi-hole", title)
+    d.h1(title)
+    d.p(f"The DNS service of {' and '.join(rep['pis'])}" + (f", reached on the shared address {rep['shared_ip']}" if rep["shared_ip"] else "")
+        + f". Period {_t(rep['from'])} to {_t(rep['to'])}" + ("" if rep["complete"] else ", the month is not over yet") + ".", 10, 0.25)
+    d.h2("Summary")
+    av = rep["availability"]
+    d.kv([("DNS availability", f"{av:.3f}%" if av is not None else "not measured"),
+          ("Downtime", f"{rep['downtime_min']} minutes in {len(rep['outages'])} outage" + ("" if len(rep["outages"]) == 1 else "s")),
+          ("Longest outage", f"{rep['longest_min']} minutes"),
+          ("Mean time to recover", f"{rep['mttr_min']} minutes" if rep["outages"] else "no outage"),
+          ("Failovers of the shared address", str(len(rep["failovers"]))),
+          ("Failover drills", f"{len(rep['drills'])}" + (f", handover on average in {rep['drill_avg_s']} s" if rep["drill_avg_s"] is not None else "")),
+          ("Maintenance and changes", str(len(rep["tasks"]))),
+          ("Measured", f"{rep['coverage']}% of the period" if rep["coverage"] is not None else "nothing")])
+    d.h2("How it is measured")
+    d.p("Each Pi asks itself a fresh DNS question every 2 minutes and records whether it was answered. The service counts as up in a "
+        "2 minute slot when at least one Pi answered, because the network can always use the other one. A slot counts as down when every "
+        "Pi that reported in that slot could not answer. Slots without any reading are left out of the availability and shown as coverage.", 9, 0.25)
+    d.h2("Per Pi")
+    d.table(["Pi", "Readings", "Answered", "Availability"],
+            [[p["name"], p["samples"], p["ok"], f"{p['pct']:.3f}%" if p["pct"] is not None else "no data"] for p in rep["per_pi"]], [3, 2, 2, 2])
+    d.h2("Outages of the service")
+    if rep["outages"]:
+        d.table(["Start", "End", "Minutes"], [[_t(o["start"]), _t(o["end"]), o["minutes"]] for o in rep["outages"]], [3, 3, 1])
+    else:
+        d.p("None. At least one Pi answered DNS in every measured slot.", 10)
+    d.h2("Failovers of the shared address")
+    if rep["failovers"]:
+        d.table(["When", "Moved to"], [[_t(f["when"]), f["to"]] for f in rep["failovers"]], [3, 3])
+    else:
+        d.p("None.", 10)
+    d.h2("Failover drills")
+    if rep["drills"]:
+        d.table(["When", "On", "Result", "Handover", "By"],
+                [[_t(x["when"]), x["pi"], "passed" if x.get("ok") else "failed",
+                  f"{x['handover_ms'] / 1000:.1f} s" if x.get("handover_ms") else "none", x.get("user") or ""] for x in rep["drills"]], [3, 2, 2, 2, 2])
+    else:
+        d.p("No drill in this period. A monthly drill proves the handover works.", 10)
+    d.h2("Maintenance and changes")
+    if rep["tasks"]:
+        d.table(["When", "Pi", "User", "What", "Result", "Detail"],
+                [[_t(e["ts"]), e["pi"], e.get("user") or "", (e.get("target") or e["event"]), e.get("result", ""), (e.get("detail") or "")[:120]]
+                 for e in rep["tasks"]], [2.6, 1.6, 1.4, 2, 1.2, 4.5])
+    else:
+        d.p("None recorded.", 10)
+    d.h2("Evidence")
+    d.kv([("Audit trail, " + n, ("intact, " if c.get("ok") else "BROKEN, ") + f"{c.get('entries', 0)} entries" +
+           (f", head {c.get('head', '')[:16]}" if c.get("ok") else f", at entry {c.get('broken_at')}")) for n, c in zip(rep["pis"], rep["chains"])] +
+         [("Report fingerprint", "SHA-256 " + rep["sha256"]), ("Generated", f"{_t(rep['generated'])} by {rep['by']}")], 9)
+    d.p("The fingerprint covers every figure in this report and is written to the audit trail when the report is made, "
+        "so a later copy can be checked against it.", 8, 0.35)
+    return d.render(f"{title}. Fingerprint {rep['sha256'][:16]}")
+DPW_REPORT
 echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
-chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/allowed_signers
+chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -1698,6 +2018,9 @@ import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the
 import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill down
 import dpw_backup as bkp  # noqa: E402  backup destinations
 import dpw_qr  # noqa: E402  the QR code an authenticator app scans
+import dpw_report  # noqa: E402  the monthly availability report
+import ssl as _ssl  # noqa: E402
+import urllib.request  # noqa: E402
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -1710,7 +2033,7 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup", "backup-test"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup", "backup-test", "failover-drill"}
 NO_PEER = {"backup", "backup-test", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
@@ -2067,6 +2390,107 @@ def cached(key, ttl, fn):
     return val
 
 
+# ---- the other Pi, asked with the session the page holds for it. Its CA is pinned the first time.
+PEER_CA = os.path.join(BASE, "conf", "peer_ca.pem")
+
+
+def peer_get(c, me, path, token):
+    p = c["pis"][1 - me]
+    if not p["ip"]:
+        return None
+    scheme = "https" if c["https"] else "http"
+    url = f"{scheme}://{p['ip']}:{p.get('port') or c['port']}{path}"
+    ctx = None
+    if scheme == "https":
+        if not os.path.exists(PEER_CA):
+            raw = _ssl.create_default_context()
+            raw.check_hostname, raw.verify_mode = False, _ssl.CERT_NONE
+            with urllib.request.urlopen(url.split(path)[0] + "/api/ca", timeout=10, context=raw) as r:
+                open(PEER_CA, "wb").write(r.read())
+        ctx = _ssl.create_default_context(cafile=PEER_CA)
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token} if token else {})
+    with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+        return r.read()
+
+
+def report(month, token, peer_token, user):
+    c = load_config()
+    me = whoami(c)
+    frm, to = dpw_report.month_range(month)
+    names = [c["pis"][0]["name"], c["pis"][1]["name"]]
+    rows, drills, audits, chains = [[], []], [[], []], [[], []], [{}, {}]
+    rows[me] = [(r[0], r[2], r[12]) for r in DATA.window(frm, to)]
+    try:
+        drills[me] = json.load(open(os.path.join(WWW, "drills.json")))
+    except (OSError, ValueError):
+        pass
+    audits[me] = sec.audit_read(frm, to)
+    chains[me] = sec.audit_verify()
+    other = 1 - me
+    if c["pis"][other]["ip"]:
+        try:
+            for line in peer_get(c, me, f"/api/raw?from={frm}&to={to}", peer_token).decode().splitlines()[1:]:
+                v = dict(zip(COLS, line.split(",")))
+                rows[other].append((int(v["ts"]), v.get("dns_ok") == "1", int(v["vip"]) if v.get("vip") not in (None, "") else None))
+            try:
+                drills[other] = json.loads(peer_get(c, me, "/drills.json", peer_token))
+            except Exception:
+                pass
+            a = json.loads(peer_get(c, me, f"/api/audit?from={frm}&to={to}&limit=5000", peer_token))
+            audits[other], chains[other] = a.get("entries", []), a.get("verify", {})
+        except Exception as e:
+            chains[other] = {"ok": False, "entries": 0, "broken_at": 0, "why": f"not reachable: {str(e)[:80]}"}
+    return dpw_report.build(month, names, rows, drills, audits, chains, c["shared_ip"], user)
+
+
+def metrics():
+    """Prometheus text format: what a monitoring system needs to watch this Pi."""
+    c = load_config()
+    me = whoami(c)
+    name = c["pis"][me]["name"].replace('"', "")
+    lab = f'pi="{name}"'
+    out = ["# HELP dpw_dns_up 1 when this Pi answered its last DNS check", "# TYPE dpw_dns_up gauge"]
+    rs = DATA.get()
+    last = rs[-1] if rs else None
+    out.append(f"dpw_dns_up{{{lab}}} {1 if last and last[2] and time.time() - last[0] < 600 else 0}")
+    if last:
+        for key, i, help_ in (("dns_latency_ms", 3, "time of the last DNS check"), ("temperature_celsius", 1, "processor temperature"),
+                              ("holds_shared_address", 12, "1 when this Pi holds the shared address"), ("uptime_seconds", 7, "time since boot"),
+                              ("os_updates_pending", 6, "system updates waiting"), ("sample_timestamp_seconds", 0, "time of the last reading")):
+            if last[i] is not None:
+                val = float(last[i])
+                out += [f"# HELP dpw_{key} {help_}", f"# TYPE dpw_{key} gauge", f"dpw_{key}{{{lab}}} {int(val) if val.is_integer() else round(val, 3)}"]
+    st_ = stats(int(time.time()) - 86400, int(time.time()))
+    if "total" in st_:
+        out += ["# HELP dpw_queries_24h queries in the last 24 hours", "# TYPE dpw_queries_24h gauge", f"dpw_queries_24h{{{lab}}} {st_['total']}",
+                "# HELP dpw_blocked_24h blocked queries in the last 24 hours", "# TYPE dpw_blocked_24h gauge", f"dpw_blocked_24h{{{lab}}} {st_['blocked']}"]
+    b = backups()
+    if b:
+        out += ["# HELP dpw_last_backup_timestamp_seconds time of the newest configuration backup", "# TYPE dpw_last_backup_timestamp_seconds gauge",
+                f"dpw_last_backup_timestamp_seconds{{{lab}}} {b[0]['time']}"]
+    try:
+        for did, d in json.load(open(os.path.join(WWW, "backup_dest.json"))).items():
+            dn = str(d.get("name", did)).replace('"', "")
+            out.append(f'dpw_backup_copy_ok{{{lab},dest="{dn}"}} {1 if d.get("ok") else 0}')
+    except (OSError, ValueError):
+        pass
+    try:
+        neb = (json.load(open(os.path.join(WWW, "info.json"))).get("nebula") or {})
+        if neb.get("last_ok"):
+            out += ["# TYPE dpw_nebula_last_ok_timestamp_seconds gauge", f"dpw_nebula_last_ok_timestamp_seconds{{{lab}}} {neb['last_ok']}"]
+    except (OSError, ValueError):
+        pass
+    v = sec.audit_verify()
+    out += ["# HELP dpw_audit_chain_ok 1 when the audit trail is intact", "# TYPE dpw_audit_chain_ok gauge", f"dpw_audit_chain_ok{{{lab}}} {1 if v['ok'] else 0}",
+            "# TYPE dpw_audit_entries gauge", f"dpw_audit_entries{{{lab}}} {v['entries']}"]
+    try:
+        ver = json.load(open(os.path.join(WWW, "version.json")))["version"]
+        out += ["# TYPE dpw_info gauge", f'dpw_info{{{lab},version="{ver}"}} 1']
+    except (OSError, ValueError, KeyError):
+        pass
+    return "\n".join(out) + "\n"
+
+
 def whoami(c):
     """Which of the two Pis this is, found from this machine's own addresses."""
     try:
@@ -2283,6 +2707,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/metrics":
+            tok = sec.integrations().get("metrics_token", "")
+            if load_config()["login_to_view"] or tok:
+                given = self._token()
+                ok = bool(tok) and hmac.compare_digest(hashlib.sha256(given.encode()).hexdigest(), tok) or sec.session(given)
+                if not ok:
+                    return self._json(401, {"error": "Send the metrics token as a Bearer token"})
+            return self._send(metrics(), "text/plain; version=0.0.4")
         if u.path == "/api/ca":
             ca, _ = sec.ca_paths()
             try:
@@ -2324,6 +2756,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path in ("/api/report", "/api/report.pdf"):
+                s = self._auth("admin")
+                if not s:
+                    return
+                month = q.get("month", [time.strftime("%Y-%m")])[0]
+                if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", month):
+                    return self._json(400, {"error": "Give the month as YYYY-MM"})
+                rep = report(month, self._token(), self.headers.get("X-DPW-Peer", ""), s["user"])
+                if u.path == "/api/report":
+                    return self._json(200, rep)
+                data = dpw_report.pdf(rep)
+                sec.audit("report.make", "ok", s["user"], self._ip(), f"availability {rep['availability']}%, fingerprint {rep['sha256']}", month)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'attachment; filename="DNS-availability-{month}.pdf"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            if u.path == "/api/integrations":
+                if not self._auth("admin"):
+                    return
+                i = sec.integrations()
+                return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token"))})
             if u.path == "/api/backup-targets":
                 if not self._auth("admin"):
                     return
@@ -2337,7 +2792,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not s:
                     return
                 if u.path == "/api/audit":
-                    return self._json(200, {"entries": sec.audit_read(frm, to, 300), "verify": sec.audit_verify()})
+                    try:
+                        lim = max(1, min(5000, int(q.get("limit", ["300"])[0])))
+                    except ValueError:
+                        lim = 300
+                    return self._json(200, {"entries": sec.audit_read(frm, to, lim), "verify": sec.audit_verify()})
                 rows = sec.audit_read(frm, to)
                 sec.audit("audit.export", "ok", s["user"], self._ip(), f"{len(rows)} entries as {u.path[-4:].strip('.')}")
                 body = sec.audit_csv(rows) if u.path.endswith(".csv") else "".join(json.dumps(e, sort_keys=True) + "\n" for e in rows)
@@ -2389,7 +2848,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-DPW-Peer")
         self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
@@ -2545,7 +3004,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -2565,6 +3024,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/mfa":
             with LOGIN_LOCK:
                 return self._mfa(s, body)
+        if path == "/api/integrations":
+            i = sec.integrations()
+            if body.get("op") == "metrics-token":
+                tok = os.urandom(24).hex()
+                i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()
+                sec._save(sec.INTEGRATIONS, i)
+                sec.audit("metrics.token", "ok", s["user"], self._ip(), "new metrics token")
+                return self._json(200, {"token": tok})
+            sl = body.get("syslog") or {}
+            host = str(sl.get("host", "")).strip()
+            if host and not re.fullmatch(r"[A-Za-z0-9.:-]{1,100}", host):
+                return self._json(400, {"error": "Not saved: the syslog host does not look right"})
+            try:
+                port = max(1, min(65535, int(sl.get("port", 514))))
+            except (TypeError, ValueError):
+                return self._json(400, {"error": "Not saved: the syslog port must be a number"})
+            i["syslog"] = {"on": bool(sl.get("on")) and bool(host), "host": host, "port": port, "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
+            sec._save(sec.INTEGRATIONS, i)
+            sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}")
+            return self._json(200, {"saved": True})
         if path == "/api/backup-targets":
             try:
                 t = bkp.clean_targets(body)
@@ -3465,7 +3944,7 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
 if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
@@ -3580,6 +4059,58 @@ case "$action" in
       sleep 15
       probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
       [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
+    ;;
+  failover-drill)
+    # proves the handover: pause keepalived here, time how long until the other Pi answers on the shared
+    # address, then resume keepalived and time the way back. keepalived is always resumed, whatever happens.
+    VIP=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("shared_ip") or "")' "$D/conf/config.json" 2>/dev/null)
+    has_vip() { ip -o -4 addr show 2>/dev/null | grep -qw "$VIP"; }
+    answers() { dig +time=1 +tries=1 @"$VIP" pi.hole A 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)'; }
+    ms() { date +%s%3N; }
+    : > "$LOG"
+    if [ -z "$VIP" ]; then st=failed; note="no shared address is set, so there is no failover to test"
+    elif ! systemctl is-active --quiet keepalived; then st=failed; note="keepalived is not running on this Pi"
+    elif ! has_vip; then st=failed; note="this Pi does not hold $VIP right now, run the drill on the Pi that does"
+    else
+      trap 'systemctl start keepalived >/dev/null 2>&1; audit_result' EXIT
+      t0=$(ms); systemctl stop keepalived >> "$LOG" 2>&1
+      gone=; took=
+      for k in $(seq 1 120); do
+        has_vip || gone=1
+        if [ -n "$gone" ] && answers; then took=$(( $(ms) - t0 )); break; fi
+        sleep 0.5
+      done
+      sleep 5
+      ok_later=; answers && ok_later=1
+      t1=$(ms); systemctl start keepalived >> "$LOG" 2>&1
+      back=
+      for k in $(seq 1 120); do
+        if has_vip && answers; then back=$(( $(ms) - t1 )); break; fi
+        sleep 0.5
+      done
+      if [ -z "$took" ]; then st=failed; note="the other Pi did not answer on $VIP within 60 seconds of the pause, keepalived is running here again"
+      elif [ -z "$ok_later" ]; then st=failed; note="the other Pi took $VIP after $((took / 1000)).$(( took % 1000 / 100 )) s but stopped answering"
+      else
+        st=done
+        note="handover in $((took / 1000)).$(( took % 1000 / 100 )) s, "
+        if [ -n "$back" ]; then note="${note}back on this Pi $((back / 1000)).$(( back % 1000 / 100 )) s after keepalived resumed"
+        else note="${note}$VIP stays on the other Pi (keepalived without preemption), DNS answers"; fi
+      fi
+      python3 - "$D/www/drills.json" "$st" "$start" "${took:-}" "${back:-}" "$note" "$user" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+try:
+    d = json.load(open(p))
+except (OSError, ValueError):
+    d = []
+num = lambda v: int(v) if v.isdigit() else None
+d.append({"when": int(sys.argv[3]), "ok": sys.argv[2] == "done", "handover_ms": num(sys.argv[4]), "back_ms": num(sys.argv[5]),
+          "note": sys.argv[6], "user": sys.argv[7]})
+json.dump(d[-60:], open(p + ".tmp", "w"))
+os.chmod(p + ".tmp", 0o644)
+os.replace(p + ".tmp", p)
+PY
     fi
     ;;
   nebula-sync)
@@ -3792,11 +4323,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=25" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=25">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=25">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=25">
-<link rel="manifest" href="manifest.json?v=25">
+<link rel="icon" href="favicon.ico?v=26" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=26">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=26">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=26">
+<link rel="manifest" href="manifest.json?v=26">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -3823,7 +4354,35 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 40px; }
+  .layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
+  .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; background: var(--card); border-right: 1px solid var(--line);
+          padding: 20px 16px; display: flex; flex-direction: column; gap: 14px; }
+  .side h1 { font-size: 18px; line-height: 1.2; }
+  .side h1 .for { display: block; margin: 2px 0 0; font-size: 13px; }
+  .side .appver { display: inline-block; margin: 8px 0 0; }
+  .sstat { font-size: 12px; display: flex; flex-direction: column; gap: 5px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .sstat .k { color: var(--muted); }
+  .sstat .row2 { display: flex; justify-content: space-between; gap: 8px; }
+  .nav { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .nav button, .nav a { display: flex; align-items: center; gap: 9px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px;
+                        padding: 7px 8px; border-radius: 6px; cursor: pointer; text-decoration: none; text-align: left; }
+  .nav button:hover, .nav a:hover, .nav .on { background: var(--bg); }
+  .ni { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+  .nav .sec { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px 2px; }
+  .side .who { margin: 0; }
+  .side .theme { margin-top: auto; align-self: flex-start; }
+  .menubtn { display: none; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 40px; width: 100%; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    .side .nav, .side .theme { display: none; }
+    .side.open .nav { display: flex; }
+    .side.open .theme { display: inline-flex; }
+    .menubtn { display: flex; align-items: center; gap: 8px; flex: none; }
+    .side h1 { font-size: 17px; }
+    .sidetop { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  }
   header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
   h1 { font-size: 20px; margin: 0; font-weight: 600; }
   .clock { font-size: 15px; font-variant-numeric: tabular-nums; margin: 2px 0 1px; }
@@ -3936,16 +4495,40 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 </style>
 </head>
 <body>
+<div class="layout">
+<aside class="side" id="side">
+  <div class="sidetop">
+    <div>
+      <h1>DNS Pair Watch<span class="for">for Pi-hole</span></h1>
+      <span class="appver" id="appver"></span>
+    </div>
+    <button type="button" class="gbtn menubtn" id="menubtn" aria-label="Menu"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Menu</button>
+  </div>
+  <div class="sstat" id="sstat"></div>
+  <div class="who" id="who"></div>
+  <nav class="nav" id="nav">
+    <button type="button" id="homebtn"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10l7-6 7 6v7H3z"/><path d="M8 17v-5h4v5"/></svg>Dashboard</button>
+    <button type="button" id="signbtn"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6.5" cy="13.5" r="3"/><path d="M8.6 11.4L16 4M13 7l2 2"/></svg><span id="signlbl">Sign in</span></button>
+    <button type="button" id="pwopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="7" r="3"/><path d="M4 17c.8-3.3 3.2-5 6-5s5.2 1.7 6 5"/></svg>My account</button>
+    <div class="sec" id="adminsec" hidden>Administration</div>
+    <button type="button" id="setopen"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>Settings</button>
+    <button type="button" id="usersopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7.5" cy="7" r="2.6"/><path d="M2.5 16c.6-3 2.6-4.5 5-4.5s4.4 1.5 5 4.5"/><circle cx="14" cy="7.5" r="2"/><path d="M14 11.5c1.9 0 3.2 1.2 3.6 3.5"/></svg>Users</button>
+    <button type="button" id="alertsopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 14V9a5 5 0 0110 0v5l1.5 1.5h-13z"/><path d="M8.5 17.5a1.7 1.7 0 003 0"/></svg>Alerts</button>
+    <button type="button" id="bkopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l7-3 7 3v8l-7 3-7-3z"/><path d="M3 6l7 3 7-3M10 9v8"/></svg>Backups</button>
+    <button type="button" id="repopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z"/><path d="M12 2.5v3h3M7.5 10h5M7.5 13h5"/></svg>Report</button>
+    <button type="button" id="auditopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Audit trail</button>
+    <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
+    <a href="help.html" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
+  </nav>
+  <div class="theme" id="theme" role="group" aria-label="Colour theme">
+    <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
+  </div>
+</aside>
 <main>
   <header>
     <div>
-      <h1>DNS Pair Watch<span class="for">for Pi-hole</span><span class="appver" id="appver"></span></h1>
       <div class="clock" id="clock"></div>
       <div class="sub" id="updated">Loading…</div>
-      <div class="theme" id="theme" role="group" aria-label="Colour theme">
-        <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
-      </div>
-      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="bkopen" type="button" hidden>Backups</button><button class="linkbtn" id="pwopen" type="button" hidden>My account</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -4136,6 +4719,36 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <div class="note" id="bkkeys"></div>
   </section>
 
+  <section class="panel" id="reppanel" hidden>
+    <h3>Availability report</h3>
+    <div class="pinform">
+      <label>Month <select id="repmonth"></select></label>
+      <button type="button" class="gbtn" id="repshow">Show</button>
+      <button type="button" class="gbtn" id="reppdf">Download PDF</button>
+      <button type="button" class="gbtn" id="repclose">Close</button>
+    </div>
+    <div id="repbox" class="note">DNS availability of the pair, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Both Pis must be reachable for a complete report.</div>
+  </section>
+
+  <section class="panel" id="intpanel" hidden>
+    <h3>Integrations</h3>
+    <form id="intform" class="afs" autocomplete="off">
+      <fieldset><legend>Syslog to a SIEM</legend>
+        <label class="chk"><input type="checkbox" id="i_on"> Send every audit entry by syslog (RFC 5424)</label>
+        <label>Receiver, for example Wazuh, Splunk or Graylog <input type="text" id="i_host" placeholder="192.168.2.20"></label>
+        <label>Port <input type="number" id="i_port" min="1" max="65535"></label>
+        <label>Protocol <select id="i_proto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+      </fieldset>
+      <fieldset><legend>Prometheus</legend>
+        <div class="note" id="i_murl"></div>
+        <div class="note" id="i_tok"></div>
+        <div class="pinform"><button type="button" class="gbtn" id="i_newtok">Make a new metrics token</button></div>
+      </fieldset>
+      <div class="wide pinform"><button type="submit" class="gbtn">Save to both Pis</button><button type="button" class="gbtn" id="intclose">Close</button></div>
+    </form>
+    <div class="note" id="intmsg"></div>
+  </section>
+
   <section class="panel" id="driftpanel" hidden>
     <h3>What differs between the two Pis</h3>
     <div id="driftbox"></div>
@@ -4202,6 +4815,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   </section>
   <footer class="foot" id="foot"></footer>
 </main>
+</div>
 <div class="tip" id="tip"></div>
 
 <script>
@@ -4220,7 +4834,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "25", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "26", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -4250,7 +4864,7 @@ async function loadConfig() {
 }
 const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -4292,7 +4906,7 @@ async function loadPi(i) {
       return json ? r.json() : r.text();
     };
     try {
-      const [latest, info, gravity, action, backups, version, bdest, series, events] = await Promise.all([
+      const [latest, info, gravity, action, backups, version, bdest, drills, series, events] = await Promise.all([
         get("/api/latest", true),
         get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
@@ -4300,13 +4914,14 @@ async function loadPi(i) {
         get("/api/backups", true).catch(() => []),
         get("/version.json", true).catch(() => null),
         get("/backup_dest.json", true).catch(() => ({})),
+        get("/drills.json", true).catch(() => []),
         get(`/api/${hourly ? "hourly" : "raw"}?from=${from}&to=${to}`, false),
         get(`/api/events?from=${from}&to=${to}`, true)
       ]);
       const rows = csvRows(series).map(r => hourly
         ? { ts: +r.ts, temp: num(r.temp_avg), tmax: num(r.temp_max), pct: +r.dns_ok_pct, ok: +r.dns_ok_pct === 100, ms: num(r.ms_avg), msmax: num(r.ms_max) }
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
-      st[i] = { latest, info, gravity, action, backups, version, bdest, series: rows, hourly, events, err: null };
+      st[i] = { latest, info, gravity, action, backups, version, bdest, drills, series: rows, hourly, events, err: null };
     } catch (e) {
       st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
@@ -4396,6 +5011,17 @@ function cards(now) {
       : c.s.err === "signin" ? `<span class="warn">sign in to see this Pi</span>`
       : c.s.err && location.protocol === "https:" ? `<span class="bad">cannot reach</span><br><a href="${esc(c.p.base)}/" target="_blank" rel="noopener">open it once to accept its certificate</a>`
       : c.s.err ? `<span class="bad">cannot reach</span>` : !c.has ? "no data yet" : c.stale ? `<span class="warn">no recent data</span>` : c.last.ok ? `<span class="ok">answering</span>` : `<span class="bad">NOT answering</span>`],
+    ["DNS answered", c => {
+      const r = (c.s.series || []).filter(x => x.pct != null);
+      if (!r.length) return "–";
+      const pct = r.reduce((a, x) => a + x.pct, 0) / r.length;
+      return `<span class="${pct >= 99.9 ? "ok" : pct >= 99 ? "warn" : "bad"}">${pct >= 99.995 ? "100" : pct.toFixed(pct >= 99 ? 2 : 1)}%</span> <span class="muted">of checks, ${rangeLabel()}</span>`;
+    }],
+    ["Failover drill", c => {
+      const d = (c.s.drills || []).slice(-1)[0];
+      if (!d) return SHARED ? `<span class="muted">none yet</span>` : "–";
+      return `<span class="${d.ok ? (now - d.when > 35 * 86400 ? "warn" : "ok") : "bad"}">${d.ok ? "passed" : "failed"} ${fmtTime(d.when)}</span><br><span class="muted">${esc(d.note || "")}</span>`;
+    }],
     ["Last lookup time", c => c.has && c.last.ok && c.last.ms != null ? c.last.ms + " ms" : "–"],
     ["Up for", c => c.has && c.last.up != null && !c.stale ? fmtUptime(c.last.up + c.age) : "–"],
     ["Last sample", c => c.has ? `${fmtClock(c.last.ts)} (${fmtDur(c.age)} ago)` : "–"],
@@ -4449,7 +5075,8 @@ function cards(now) {
       const dpw = `<button class="gbtn abtn" data-pi="${c.i}" data-act="dpw-update" ${off || mine || !newerRelease(c) ? "disabled" : ""}>Update dashboard</button>`;
       return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}` +
         (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
-        (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") + dpw + `${btn("reboot", "Restart")}</span>` +
+        (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") +
+        (SHARED && c.last.vip === 1 ? btn("failover-drill", "Failover drill") : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (viewer ? `<br><span class="muted">you are a viewer, an operator or admin can run these</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
@@ -4850,6 +5477,75 @@ $("bkform").addEventListener("submit", async e => {
   bkRender();
 });
 
+// ---- availability report: made on one Pi, which reads the other with the session this browser holds for it
+const repPi = () => [0, 1].find(i => PIS[i].base && can("admin", i));
+const repHeaders = i => authH(i, sessionOf(1 - i) ? { "X-DPW-Peer": sessionOf(1 - i).token } : {});
+$("repopen").onclick = () => {
+  closeAll(); $("reppanel").hidden = false;
+  const d = new Date(); const opts = [];
+  for (let k = 0; k < 13; k++) { const x = new Date(d.getFullYear(), d.getMonth() - k, 1); opts.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`); }
+  $("repmonth").innerHTML = opts.map(m => `<option>${m}</option>`).join("");
+};
+$("repclose").onclick = () => { $("reppanel").hidden = true; };
+$("repshow").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  $("repbox").textContent = "Working it out…";
+  try {
+    const r = await fetch(`${PIS[i].base}/api/report?month=${$("repmonth").value}`, { headers: repHeaders(i) });
+    const b = await r.json();
+    if (!r.ok) { $("repbox").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+    const av = b.availability;
+    $("repbox").innerHTML = `<table class="ulist"><tr><td>DNS availability</td><td><b class="${av >= 99.9 ? "ok" : av >= 99 ? "warn" : "bad"}">${av != null ? av.toFixed(3) + "%" : "not measured"}</b>${b.complete ? "" : " <span class='muted'>so far this month</span>"}</td></tr>` +
+      `<tr><td>Downtime</td><td>${b.downtime_min} min in ${b.outages.length} outages, longest ${b.longest_min} min, mean time to recover ${b.mttr_min} min</td></tr>` +
+      `<tr><td>Failovers</td><td>${b.failovers.length}</td></tr><tr><td>Failover drills</td><td>${b.drills.length}${b.drill_avg_s != null ? `, handover on average in ${b.drill_avg_s} s` : ""}</td></tr>` +
+      `<tr><td>Maintenance and changes</td><td>${b.tasks.length}</td></tr><tr><td>Measured</td><td>${b.coverage}% of the period</td></tr>` +
+      `<tr><td>Audit trails</td><td>${b.pis.map((n, k) => `${esc(n)} <span class="${b.chains[k].ok ? "ok" : "bad"}">${b.chains[k].ok ? "intact" : esc(b.chains[k].why || "not checked")}</span>`).join(", ")}</td></tr></table>`;
+  } catch (e) { $("repbox").innerHTML = `<span class="bad">Cannot reach ${esc(PIS[i].name)}.</span>`; }
+};
+$("reppdf").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  const m = $("repmonth").value;
+  try {
+    const r = await fetch(`${PIS[i].base}/api/report.pdf?month=${m}`, { headers: repHeaders(i) });
+    if (!r.ok) { const b = await r.json().catch(() => ({})); alert(b.error || "Refused."); return; }
+    const blob = await r.blob(), a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = `DNS-availability-${m}.pdf`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { alert(`Cannot reach ${PIS[i].name}.`); }
+};
+
+// ---- integrations: syslog to a SIEM and the Prometheus metrics token
+$("intopen").onclick = async () => {
+  closeAll(); $("intpanel").hidden = false; $("intmsg").textContent = ""; $("i_tok").textContent = "";
+  const i = repPi(); if (i == null) return;
+  const r = await api(i, "/api/integrations", null, "GET"); if (!r || !r.ok) return;
+  const b = await r.json(), sl = b.syslog || {};
+  $("i_on").checked = !!sl.on; $("i_host").value = sl.host || ""; $("i_port").value = sl.port || 514; $("i_proto").value = sl.proto || "udp";
+  $("i_murl").innerHTML = `Scrape <code>${PIS.filter(p => p.base).map(p => esc(p.base) + "/metrics").join("</code> and <code>")}</code>` +
+    (b.metrics_token_set || CFG.login_to_view ? ", with the metrics token as a Bearer token." : ". Anyone on your network can read it until you make a token.");
+};
+$("intclose").onclick = () => { $("intpanel").hidden = true; };
+$("intform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = { syslog: { on: $("i_on").checked, host: $("i_host").value.trim(), port: +$("i_port").value, proto: $("i_proto").value } };
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "saved" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("intmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+});
+$("i_newtok").onclick = async () => {
+  if (!confirm("Make a new metrics token on both Pis? A token made earlier stops working.")) return;
+  const out = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return "";
+    try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "metrics-token" }) });
+          const b = await r.json(); return r.ok ? `${esc(p.name)}: <code>${esc(b.token)}</code>` : ""; } catch (e) { return ""; }
+  }));
+  $("i_tok").innerHTML = `Copy these now, they are shown only once:<br>${out.filter(Boolean).join("<br>")}`;
+};
+
 let statsBusy = false;
 async function statsTick() {
   if (statsBusy || document.hidden) return;
@@ -5017,7 +5713,24 @@ function driftDetail() {
   }).join("");
   return out || `<span class="muted">The details are not available yet. They arrive with the next reading of both Pis, at most 5 minutes after the update.</span>`;
 }
+function sideStatus(now) {
+  const rows = PIS.map((p, i) => {
+    const l = st[i].latest, fresh = l && !st[i].err && now - l.ts <= RAW_GAP;
+    const dot = !p.base ? "var(--gap)" : fresh ? (l.ok ? "var(--ok)" : "var(--bad)") : "var(--gap)";
+    const up = fresh && l.up != null ? "up " + fmtUptime(l.up + (now - l.ts)) : p.base ? (st[i].err === "signin" ? "sign in to see" : "no recent data") : "not set up";
+    return `<div class="row2"><span><span class="dot" style="background:${dot}"></span> ${esc(p.name)}</span><span class="k">${esc(up)}</span></div>`;
+  });
+  const [a, b] = [0, 1].map(i => (st[i].info || {}).fp);
+  const diff = a && b ? Object.keys(DRIFT_NAMES).filter(k => (a[k] || b[k]) && a[k] !== b[k]) : null;
+  const lists = !diff ? `<span class="k">waiting for both Pis</span>` : diff.length ? `<span class="hot">drifted</span>` : `<span class="ok">in step</span>`;
+  const n = (st[0].info || {}).nebula || (st[1].info || {}).nebula;
+  const fail = n && (n.last_fail || n.last_err);
+  const neb = !n ? `<span class="k">not seen</span>` : fail && (!n.last_ok || fail > n.last_ok) ? `<span class="bad">failed ${fmtClock(fail)}</span>`
+    : n.last_ok ? `<span class="${now - n.last_ok > 2 * 3600 + 600 ? "warn" : "ok"}">synced ${fmtClock(n.last_ok)}</span>` : `<span class="k">no run yet</span>`;
+  $("sstat").innerHTML = rows.join("") + `<div class="row2"><span class="k">Lists on both Pis</span>${lists}</div><div class="row2"><span class="k">nebula-sync</span>${neb}</div>`;
+}
 function pairPanel(now) {
+  sideStatus(now);
   const C = PIS.map((p, i) => ({ p, s: st[i], l: st[i].latest, inf: st[i].info || {} }));
   const live = c => c.l && !c.s.err && now - c.l.ts <= RAW_GAP;
   const holders = C.filter(c => live(c) && c.l.vip === 1).map(c => c.p.short);
@@ -5161,13 +5874,13 @@ const can = (need, i) => { const s = i == null ? me() : sessionOf(i); return !!s
 function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
-  $("signbtn").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = !can("admin");
+  $("signlbl").textContent = s ? "Sign out" : "Sign in";
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -5208,6 +5921,9 @@ $("signform").addEventListener("submit", async e => {
   }
   load();
 });
+$("homebtn").onclick = () => { closeAll(); window.scrollTo({ top: 0, behavior: "smooth" }); $("side").classList.remove("open"); };
+$("menubtn").onclick = () => $("side").classList.toggle("open");
+$("nav").addEventListener("click", e => { if (e.target.closest("button, a") && e.target.closest("#nav") && window.innerWidth <= 900 && !e.target.closest("#homebtn")) { $("side").classList.remove("open"); window.scrollTo({ top: 0 }); } });
 $("signbtn").onclick = async () => {
   if (!me()) return askSignIn();
   await Promise.all(PIS.map(async (p, i) => {
@@ -5251,6 +5967,7 @@ const ACTION_CONFIRM = {
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?\n\nIt is also copied to every backup destination that is on.`,
+  "failover-drill": (p, o) => `Run a failover drill on ${p.name} now?\n\nkeepalived pauses here, so ${o.name} should take over ${SHARED} within seconds. The drill times how long until DNS answers there, then resumes keepalived here. DNS keeps answering throughout, except for those seconds. It only starts if ${o.name} is answering DNS.`,
   "backup-test": (p, o, d) => `Test the backup destination ${d} from ${p.name}?\n\nA small test file is copied there, checked and removed again.`
 };
 async function runAction(i, act, extra) {
@@ -5306,7 +6023,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
 // two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -5647,6 +6364,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <li><a href="#settings">Settings</a></li>
   <li><a href="#pin">Users, roles and the audit trail</a></li>
   <li><a href="#backups">Backups in more than one place</a></li>
+  <li><a href="#proof">Proving resilience</a></li>
   <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
@@ -5720,7 +6438,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your users, the audit trail and all history.</p>
 
 <h2 id="settings">6. Settings</h2>
-<p>Open <b>Settings</b> at the top left of the dashboard. Saving needs an admin. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
+<p>Every function sits in the menu on the left, under the name, version and the status of both Pis. On a phone it folds into the Menu button. Open <b>Settings</b> there. Saving needs an admin. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
 <table>
   <tr><th>Setting</th><th>What it is for</th></tr>
   <tr><td>Name</td><td>How the Pi is called on its card and in the charts, for example its host name.</td></tr>
@@ -5805,6 +6523,15 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <p>Tick <b>Encrypt before it leaves the Pi</b> for any destination you do not fully control, such as a cloud service. The copy is then encrypted with AES 256 and your passphrase, and can be opened only with that passphrase:</p>
 <pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Keep the passphrase somewhere other than the Pis. Passwords and passphrases stay on the Pis and show as stars on the page. Every copy, test and failure is written to the audit trail.</p>
+
+<h2 id="proof">Proving resilience</h2>
+<h3>Failover drill</h3>
+<p>On the Pi that holds the shared address, <b>Failover drill</b> pauses keepalived there and times how long the other Pi takes to answer DNS on the shared address. It waits five seconds to confirm DNS stays up, resumes keepalived, and times the way back. keepalived is always resumed, whatever happens. The card shows the last drill and its times. It needs an operator or admin, and starts only when the other Pi answers DNS. Run it once a month: it turns "it should fail over" into a measured result.</p>
+<h3>Availability report</h3>
+<p>Under <b>Report</b> an admin picks a month and sees, or downloads as a PDF, the DNS availability of the pair, every outage with its duration, the mean time to recover, every move of the shared address, every failover drill and every maintenance task and change from both audit trails. The service counts as up in a 2 minute slot when at least one Pi answered its DNS check. The report carries a SHA-256 fingerprint of its figures, which is written to the audit trail when the PDF is made, so a copy can be checked later. Both Pis must be reachable and you must be signed in on both for a complete report.</p>
+<h3>Monitoring and SIEM</h3>
+<p>Each Pi serves Prometheus metrics at <code>/metrics</code>: DNS up, lookup time, temperature, which Pi holds the shared address, queries and blocked queries in the last 24 hours, backup times and copies, nebula-sync, and whether the audit trail is intact. Under <b>Integrations</b> an admin makes a metrics token, which Prometheus then sends as a Bearer token. Without a token, and while the dashboard does not ask everyone to sign in, anyone on your network can read the metrics.</p>
+<p>Under <b>Integrations</b> every audit entry can also go by syslog (RFC 5424, UDP or TCP) to Wazuh, Splunk, Graylog or another SIEM. That also keeps a copy of the audit trail outside the Pis, which protects it best.</p>
 
 <h2 id="alerts">Alerts</h2>
 <p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>
@@ -6940,7 +7667,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "25", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "26", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given
@@ -7048,7 +7775,7 @@ elif [ ! -s "$D/auth/users.json" ]; then
   echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
 fi
 for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
-for f in alerts.json alert_state.json backup_targets.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
+for f in alerts.json alert_state.json backup_targets.json integrations.json peer_ca.pem; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
 chown nobody:nogroup "$D/audit/audit.jsonl"
 DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 

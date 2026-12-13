@@ -1,5 +1,13 @@
 # Changes
 
+## Version 26, 13 December 2026
+
+* A left menu with the name, version and date, both Pis' uptime and whether their lists and nebula-sync are in step, then every function. On a phone it folds into a Menu button.
+* Failover drill: pauses keepalived on the Pi that holds the shared address, times the handover and the way back, and always resumes keepalived.
+* Monthly availability report, on screen and as a PDF with a fingerprint in the audit trail.
+* Each card shows the share of DNS checks answered in the chosen period and the last failover drill.
+* Prometheus metrics at /metrics, with an optional token, and syslog of every audit entry to a SIEM.
+
 ## Version 25, 13 December 2026
 
 * Optional two factor sign in with Microsoft Authenticator or any app that shows six digit codes. The page shows a QR code drawn on the Pi itself, eight one time recovery codes, and admins can reset it for someone who lost their phone.

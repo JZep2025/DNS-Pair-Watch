@@ -46,7 +46,7 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
 if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
@@ -161,6 +161,58 @@ case "$action" in
       sleep 15
       probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
       [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
+    ;;
+  failover-drill)
+    # proves the handover: pause keepalived here, time how long until the other Pi answers on the shared
+    # address, then resume keepalived and time the way back. keepalived is always resumed, whatever happens.
+    VIP=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1])).get("shared_ip") or "")' "$D/conf/config.json" 2>/dev/null)
+    has_vip() { ip -o -4 addr show 2>/dev/null | grep -qw "$VIP"; }
+    answers() { dig +time=1 +tries=1 @"$VIP" pi.hole A 2>/dev/null | grep -qE 'status: (NOERROR|NXDOMAIN)'; }
+    ms() { date +%s%3N; }
+    : > "$LOG"
+    if [ -z "$VIP" ]; then st=failed; note="no shared address is set, so there is no failover to test"
+    elif ! systemctl is-active --quiet keepalived; then st=failed; note="keepalived is not running on this Pi"
+    elif ! has_vip; then st=failed; note="this Pi does not hold $VIP right now, run the drill on the Pi that does"
+    else
+      trap 'systemctl start keepalived >/dev/null 2>&1; audit_result' EXIT
+      t0=$(ms); systemctl stop keepalived >> "$LOG" 2>&1
+      gone=; took=
+      for k in $(seq 1 120); do
+        has_vip || gone=1
+        if [ -n "$gone" ] && answers; then took=$(( $(ms) - t0 )); break; fi
+        sleep 0.5
+      done
+      sleep 5
+      ok_later=; answers && ok_later=1
+      t1=$(ms); systemctl start keepalived >> "$LOG" 2>&1
+      back=
+      for k in $(seq 1 120); do
+        if has_vip && answers; then back=$(( $(ms) - t1 )); break; fi
+        sleep 0.5
+      done
+      if [ -z "$took" ]; then st=failed; note="the other Pi did not answer on $VIP within 60 seconds of the pause, keepalived is running here again"
+      elif [ -z "$ok_later" ]; then st=failed; note="the other Pi took $VIP after $((took / 1000)).$(( took % 1000 / 100 )) s but stopped answering"
+      else
+        st=done
+        note="handover in $((took / 1000)).$(( took % 1000 / 100 )) s, "
+        if [ -n "$back" ]; then note="${note}back on this Pi $((back / 1000)).$(( back % 1000 / 100 )) s after keepalived resumed"
+        else note="${note}$VIP stays on the other Pi (keepalived without preemption), DNS answers"; fi
+      fi
+      python3 - "$D/www/drills.json" "$st" "$start" "${took:-}" "${back:-}" "$note" "$user" <<'PY'
+import json, os, sys
+p = sys.argv[1]
+try:
+    d = json.load(open(p))
+except (OSError, ValueError):
+    d = []
+num = lambda v: int(v) if v.isdigit() else None
+d.append({"when": int(sys.argv[3]), "ok": sys.argv[2] == "done", "handover_ms": num(sys.argv[4]), "back_ms": num(sys.argv[5]),
+          "note": sys.argv[6], "user": sys.argv[7]})
+json.dump(d[-60:], open(p + ".tmp", "w"))
+os.chmod(p + ".tmp", 0o644)
+os.replace(p + ".tmp", p)
+PY
     fi
     ;;
   nebula-sync)

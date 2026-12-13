@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=25" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=25">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=25">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=25">
-<link rel="manifest" href="manifest.json?v=25">
+<link rel="icon" href="favicon.ico?v=26" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=26">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=26">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=26">
+<link rel="manifest" href="manifest.json?v=26">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -37,7 +37,35 @@
   * { box-sizing: border-box; }
   body { margin: 0; background: var(--bg); color: var(--text);
          font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
-  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 40px; }
+  .layout { display: grid; grid-template-columns: 236px minmax(0, 1fr); min-height: 100vh; }
+  .side { position: sticky; top: 0; height: 100vh; overflow-y: auto; background: var(--card); border-right: 1px solid var(--line);
+          padding: 20px 16px; display: flex; flex-direction: column; gap: 14px; }
+  .side h1 { font-size: 18px; line-height: 1.2; }
+  .side h1 .for { display: block; margin: 2px 0 0; font-size: 13px; }
+  .side .appver { display: inline-block; margin: 8px 0 0; }
+  .sstat { font-size: 12px; display: flex; flex-direction: column; gap: 5px; border-top: 1px solid var(--line); padding-top: 12px; }
+  .sstat .k { color: var(--muted); }
+  .sstat .row2 { display: flex; justify-content: space-between; gap: 8px; }
+  .nav { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 10px; }
+  .nav button, .nav a { display: flex; align-items: center; gap: 9px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px;
+                        padding: 7px 8px; border-radius: 6px; cursor: pointer; text-decoration: none; text-align: left; }
+  .nav button:hover, .nav a:hover, .nav .on { background: var(--bg); }
+  .ni { width: 16px; height: 16px; flex: none; fill: none; stroke: currentColor; stroke-width: 1.5; stroke-linecap: round; stroke-linejoin: round; color: var(--muted); }
+  .nav .sec { font-size: 11px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; padding: 10px 8px 2px; }
+  .side .who { margin: 0; }
+  .side .theme { margin-top: auto; align-self: flex-start; }
+  .menubtn { display: none; }
+  main { max-width: 1100px; margin: 0 auto; padding: 24px 20px 40px; width: 100%; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .side { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); }
+    .side .nav, .side .theme { display: none; }
+    .side.open .nav { display: flex; }
+    .side.open .theme { display: inline-flex; }
+    .menubtn { display: flex; align-items: center; gap: 8px; flex: none; }
+    .side h1 { font-size: 17px; }
+    .sidetop { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+  }
   header { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; margin-bottom: 18px; }
   h1 { font-size: 20px; margin: 0; font-weight: 600; }
   .clock { font-size: 15px; font-variant-numeric: tabular-nums; margin: 2px 0 1px; }
@@ -150,16 +178,40 @@
 </style>
 </head>
 <body>
+<div class="layout">
+<aside class="side" id="side">
+  <div class="sidetop">
+    <div>
+      <h1>DNS Pair Watch<span class="for">for Pi-hole</span></h1>
+      <span class="appver" id="appver"></span>
+    </div>
+    <button type="button" class="gbtn menubtn" id="menubtn" aria-label="Menu"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Menu</button>
+  </div>
+  <div class="sstat" id="sstat"></div>
+  <div class="who" id="who"></div>
+  <nav class="nav" id="nav">
+    <button type="button" id="homebtn"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 10l7-6 7 6v7H3z"/><path d="M8 17v-5h4v5"/></svg>Dashboard</button>
+    <button type="button" id="signbtn"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="6.5" cy="13.5" r="3"/><path d="M8.6 11.4L16 4M13 7l2 2"/></svg><span id="signlbl">Sign in</span></button>
+    <button type="button" id="pwopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="7" r="3"/><path d="M4 17c.8-3.3 3.2-5 6-5s5.2 1.7 6 5"/></svg>My account</button>
+    <div class="sec" id="adminsec" hidden>Administration</div>
+    <button type="button" id="setopen"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>Settings</button>
+    <button type="button" id="usersopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7.5" cy="7" r="2.6"/><path d="M2.5 16c.6-3 2.6-4.5 5-4.5s4.4 1.5 5 4.5"/><circle cx="14" cy="7.5" r="2"/><path d="M14 11.5c1.9 0 3.2 1.2 3.6 3.5"/></svg>Users</button>
+    <button type="button" id="alertsopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 14V9a5 5 0 0110 0v5l1.5 1.5h-13z"/><path d="M8.5 17.5a1.7 1.7 0 003 0"/></svg>Alerts</button>
+    <button type="button" id="bkopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l7-3 7 3v8l-7 3-7-3z"/><path d="M3 6l7 3 7-3M10 9v8"/></svg>Backups</button>
+    <button type="button" id="repopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z"/><path d="M12 2.5v3h3M7.5 10h5M7.5 13h5"/></svg>Report</button>
+    <button type="button" id="auditopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Audit trail</button>
+    <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
+    <a href="help.html" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
+  </nav>
+  <div class="theme" id="theme" role="group" aria-label="Colour theme">
+    <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
+  </div>
+</aside>
 <main>
   <header>
     <div>
-      <h1>DNS Pair Watch<span class="for">for Pi-hole</span><span class="appver" id="appver"></span></h1>
       <div class="clock" id="clock"></div>
       <div class="sub" id="updated">Loading…</div>
-      <div class="theme" id="theme" role="group" aria-label="Colour theme">
-        <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
-      </div>
-      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="bkopen" type="button" hidden>Backups</button><button class="linkbtn" id="pwopen" type="button" hidden>My account</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -350,6 +402,36 @@
     <div class="note" id="bkkeys"></div>
   </section>
 
+  <section class="panel" id="reppanel" hidden>
+    <h3>Availability report</h3>
+    <div class="pinform">
+      <label>Month <select id="repmonth"></select></label>
+      <button type="button" class="gbtn" id="repshow">Show</button>
+      <button type="button" class="gbtn" id="reppdf">Download PDF</button>
+      <button type="button" class="gbtn" id="repclose">Close</button>
+    </div>
+    <div id="repbox" class="note">DNS availability of the pair, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Both Pis must be reachable for a complete report.</div>
+  </section>
+
+  <section class="panel" id="intpanel" hidden>
+    <h3>Integrations</h3>
+    <form id="intform" class="afs" autocomplete="off">
+      <fieldset><legend>Syslog to a SIEM</legend>
+        <label class="chk"><input type="checkbox" id="i_on"> Send every audit entry by syslog (RFC 5424)</label>
+        <label>Receiver, for example Wazuh, Splunk or Graylog <input type="text" id="i_host" placeholder="192.168.2.20"></label>
+        <label>Port <input type="number" id="i_port" min="1" max="65535"></label>
+        <label>Protocol <select id="i_proto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+      </fieldset>
+      <fieldset><legend>Prometheus</legend>
+        <div class="note" id="i_murl"></div>
+        <div class="note" id="i_tok"></div>
+        <div class="pinform"><button type="button" class="gbtn" id="i_newtok">Make a new metrics token</button></div>
+      </fieldset>
+      <div class="wide pinform"><button type="submit" class="gbtn">Save to both Pis</button><button type="button" class="gbtn" id="intclose">Close</button></div>
+    </form>
+    <div class="note" id="intmsg"></div>
+  </section>
+
   <section class="panel" id="driftpanel" hidden>
     <h3>What differs between the two Pis</h3>
     <div id="driftbox"></div>
@@ -416,6 +498,7 @@
   </section>
   <footer class="foot" id="foot"></footer>
 </main>
+</div>
 <div class="tip" id="tip"></div>
 
 <script>
@@ -434,7 +517,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "25", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "26", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -464,7 +547,7 @@ async function loadConfig() {
 }
 const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -506,7 +589,7 @@ async function loadPi(i) {
       return json ? r.json() : r.text();
     };
     try {
-      const [latest, info, gravity, action, backups, version, bdest, series, events] = await Promise.all([
+      const [latest, info, gravity, action, backups, version, bdest, drills, series, events] = await Promise.all([
         get("/api/latest", true),
         get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
@@ -514,13 +597,14 @@ async function loadPi(i) {
         get("/api/backups", true).catch(() => []),
         get("/version.json", true).catch(() => null),
         get("/backup_dest.json", true).catch(() => ({})),
+        get("/drills.json", true).catch(() => []),
         get(`/api/${hourly ? "hourly" : "raw"}?from=${from}&to=${to}`, false),
         get(`/api/events?from=${from}&to=${to}`, true)
       ]);
       const rows = csvRows(series).map(r => hourly
         ? { ts: +r.ts, temp: num(r.temp_avg), tmax: num(r.temp_max), pct: +r.dns_ok_pct, ok: +r.dns_ok_pct === 100, ms: num(r.ms_avg), msmax: num(r.ms_max) }
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
-      st[i] = { latest, info, gravity, action, backups, version, bdest, series: rows, hourly, events, err: null };
+      st[i] = { latest, info, gravity, action, backups, version, bdest, drills, series: rows, hourly, events, err: null };
     } catch (e) {
       st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
@@ -610,6 +694,17 @@ function cards(now) {
       : c.s.err === "signin" ? `<span class="warn">sign in to see this Pi</span>`
       : c.s.err && location.protocol === "https:" ? `<span class="bad">cannot reach</span><br><a href="${esc(c.p.base)}/" target="_blank" rel="noopener">open it once to accept its certificate</a>`
       : c.s.err ? `<span class="bad">cannot reach</span>` : !c.has ? "no data yet" : c.stale ? `<span class="warn">no recent data</span>` : c.last.ok ? `<span class="ok">answering</span>` : `<span class="bad">NOT answering</span>`],
+    ["DNS answered", c => {
+      const r = (c.s.series || []).filter(x => x.pct != null);
+      if (!r.length) return "–";
+      const pct = r.reduce((a, x) => a + x.pct, 0) / r.length;
+      return `<span class="${pct >= 99.9 ? "ok" : pct >= 99 ? "warn" : "bad"}">${pct >= 99.995 ? "100" : pct.toFixed(pct >= 99 ? 2 : 1)}%</span> <span class="muted">of checks, ${rangeLabel()}</span>`;
+    }],
+    ["Failover drill", c => {
+      const d = (c.s.drills || []).slice(-1)[0];
+      if (!d) return SHARED ? `<span class="muted">none yet</span>` : "–";
+      return `<span class="${d.ok ? (now - d.when > 35 * 86400 ? "warn" : "ok") : "bad"}">${d.ok ? "passed" : "failed"} ${fmtTime(d.when)}</span><br><span class="muted">${esc(d.note || "")}</span>`;
+    }],
     ["Last lookup time", c => c.has && c.last.ok && c.last.ms != null ? c.last.ms + " ms" : "–"],
     ["Up for", c => c.has && c.last.up != null && !c.stale ? fmtUptime(c.last.up + c.age) : "–"],
     ["Last sample", c => c.has ? `${fmtClock(c.last.ts)} (${fmtDur(c.age)} ago)` : "–"],
@@ -663,7 +758,8 @@ function cards(now) {
       const dpw = `<button class="gbtn abtn" data-pi="${c.i}" data-act="dpw-update" ${off || mine || !newerRelease(c) ? "disabled" : ""}>Update dashboard</button>`;
       return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}` +
         (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
-        (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") + dpw + `${btn("reboot", "Restart")}</span>` +
+        (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") +
+        (SHARED && c.last.vip === 1 ? btn("failover-drill", "Failover drill") : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (viewer ? `<br><span class="muted">you are a viewer, an operator or admin can run these</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
@@ -1064,6 +1160,75 @@ $("bkform").addEventListener("submit", async e => {
   bkRender();
 });
 
+// ---- availability report: made on one Pi, which reads the other with the session this browser holds for it
+const repPi = () => [0, 1].find(i => PIS[i].base && can("admin", i));
+const repHeaders = i => authH(i, sessionOf(1 - i) ? { "X-DPW-Peer": sessionOf(1 - i).token } : {});
+$("repopen").onclick = () => {
+  closeAll(); $("reppanel").hidden = false;
+  const d = new Date(); const opts = [];
+  for (let k = 0; k < 13; k++) { const x = new Date(d.getFullYear(), d.getMonth() - k, 1); opts.push(`${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, "0")}`); }
+  $("repmonth").innerHTML = opts.map(m => `<option>${m}</option>`).join("");
+};
+$("repclose").onclick = () => { $("reppanel").hidden = true; };
+$("repshow").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  $("repbox").textContent = "Working it out…";
+  try {
+    const r = await fetch(`${PIS[i].base}/api/report?month=${$("repmonth").value}`, { headers: repHeaders(i) });
+    const b = await r.json();
+    if (!r.ok) { $("repbox").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+    const av = b.availability;
+    $("repbox").innerHTML = `<table class="ulist"><tr><td>DNS availability</td><td><b class="${av >= 99.9 ? "ok" : av >= 99 ? "warn" : "bad"}">${av != null ? av.toFixed(3) + "%" : "not measured"}</b>${b.complete ? "" : " <span class='muted'>so far this month</span>"}</td></tr>` +
+      `<tr><td>Downtime</td><td>${b.downtime_min} min in ${b.outages.length} outages, longest ${b.longest_min} min, mean time to recover ${b.mttr_min} min</td></tr>` +
+      `<tr><td>Failovers</td><td>${b.failovers.length}</td></tr><tr><td>Failover drills</td><td>${b.drills.length}${b.drill_avg_s != null ? `, handover on average in ${b.drill_avg_s} s` : ""}</td></tr>` +
+      `<tr><td>Maintenance and changes</td><td>${b.tasks.length}</td></tr><tr><td>Measured</td><td>${b.coverage}% of the period</td></tr>` +
+      `<tr><td>Audit trails</td><td>${b.pis.map((n, k) => `${esc(n)} <span class="${b.chains[k].ok ? "ok" : "bad"}">${b.chains[k].ok ? "intact" : esc(b.chains[k].why || "not checked")}</span>`).join(", ")}</td></tr></table>`;
+  } catch (e) { $("repbox").innerHTML = `<span class="bad">Cannot reach ${esc(PIS[i].name)}.</span>`; }
+};
+$("reppdf").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  const m = $("repmonth").value;
+  try {
+    const r = await fetch(`${PIS[i].base}/api/report.pdf?month=${m}`, { headers: repHeaders(i) });
+    if (!r.ok) { const b = await r.json().catch(() => ({})); alert(b.error || "Refused."); return; }
+    const blob = await r.blob(), a = document.createElement("a");
+    a.href = URL.createObjectURL(blob); a.download = `DNS-availability-${m}.pdf`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) { alert(`Cannot reach ${PIS[i].name}.`); }
+};
+
+// ---- integrations: syslog to a SIEM and the Prometheus metrics token
+$("intopen").onclick = async () => {
+  closeAll(); $("intpanel").hidden = false; $("intmsg").textContent = ""; $("i_tok").textContent = "";
+  const i = repPi(); if (i == null) return;
+  const r = await api(i, "/api/integrations", null, "GET"); if (!r || !r.ok) return;
+  const b = await r.json(), sl = b.syslog || {};
+  $("i_on").checked = !!sl.on; $("i_host").value = sl.host || ""; $("i_port").value = sl.port || 514; $("i_proto").value = sl.proto || "udp";
+  $("i_murl").innerHTML = `Scrape <code>${PIS.filter(p => p.base).map(p => esc(p.base) + "/metrics").join("</code> and <code>")}</code>` +
+    (b.metrics_token_set || CFG.login_to_view ? ", with the metrics token as a Bearer token." : ". Anyone on your network can read it until you make a token.");
+};
+$("intclose").onclick = () => { $("intpanel").hidden = true; };
+$("intform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = { syslog: { on: $("i_on").checked, host: $("i_host").value.trim(), port: +$("i_port").value, proto: $("i_proto").value } };
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "saved" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("intmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+});
+$("i_newtok").onclick = async () => {
+  if (!confirm("Make a new metrics token on both Pis? A token made earlier stops working.")) return;
+  const out = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return "";
+    try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "metrics-token" }) });
+          const b = await r.json(); return r.ok ? `${esc(p.name)}: <code>${esc(b.token)}</code>` : ""; } catch (e) { return ""; }
+  }));
+  $("i_tok").innerHTML = `Copy these now, they are shown only once:<br>${out.filter(Boolean).join("<br>")}`;
+};
+
 let statsBusy = false;
 async function statsTick() {
   if (statsBusy || document.hidden) return;
@@ -1231,7 +1396,24 @@ function driftDetail() {
   }).join("");
   return out || `<span class="muted">The details are not available yet. They arrive with the next reading of both Pis, at most 5 minutes after the update.</span>`;
 }
+function sideStatus(now) {
+  const rows = PIS.map((p, i) => {
+    const l = st[i].latest, fresh = l && !st[i].err && now - l.ts <= RAW_GAP;
+    const dot = !p.base ? "var(--gap)" : fresh ? (l.ok ? "var(--ok)" : "var(--bad)") : "var(--gap)";
+    const up = fresh && l.up != null ? "up " + fmtUptime(l.up + (now - l.ts)) : p.base ? (st[i].err === "signin" ? "sign in to see" : "no recent data") : "not set up";
+    return `<div class="row2"><span><span class="dot" style="background:${dot}"></span> ${esc(p.name)}</span><span class="k">${esc(up)}</span></div>`;
+  });
+  const [a, b] = [0, 1].map(i => (st[i].info || {}).fp);
+  const diff = a && b ? Object.keys(DRIFT_NAMES).filter(k => (a[k] || b[k]) && a[k] !== b[k]) : null;
+  const lists = !diff ? `<span class="k">waiting for both Pis</span>` : diff.length ? `<span class="hot">drifted</span>` : `<span class="ok">in step</span>`;
+  const n = (st[0].info || {}).nebula || (st[1].info || {}).nebula;
+  const fail = n && (n.last_fail || n.last_err);
+  const neb = !n ? `<span class="k">not seen</span>` : fail && (!n.last_ok || fail > n.last_ok) ? `<span class="bad">failed ${fmtClock(fail)}</span>`
+    : n.last_ok ? `<span class="${now - n.last_ok > 2 * 3600 + 600 ? "warn" : "ok"}">synced ${fmtClock(n.last_ok)}</span>` : `<span class="k">no run yet</span>`;
+  $("sstat").innerHTML = rows.join("") + `<div class="row2"><span class="k">Lists on both Pis</span>${lists}</div><div class="row2"><span class="k">nebula-sync</span>${neb}</div>`;
+}
 function pairPanel(now) {
+  sideStatus(now);
   const C = PIS.map((p, i) => ({ p, s: st[i], l: st[i].latest, inf: st[i].info || {} }));
   const live = c => c.l && !c.s.err && now - c.l.ts <= RAW_GAP;
   const holders = C.filter(c => live(c) && c.l.vip === 1).map(c => c.p.short);
@@ -1375,13 +1557,13 @@ const can = (need, i) => { const s = i == null ? me() : sessionOf(i); return !!s
 function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
-  $("signbtn").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = !can("admin");
+  $("signlbl").textContent = s ? "Sign out" : "Sign in";
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -1422,6 +1604,9 @@ $("signform").addEventListener("submit", async e => {
   }
   load();
 });
+$("homebtn").onclick = () => { closeAll(); window.scrollTo({ top: 0, behavior: "smooth" }); $("side").classList.remove("open"); };
+$("menubtn").onclick = () => $("side").classList.toggle("open");
+$("nav").addEventListener("click", e => { if (e.target.closest("button, a") && e.target.closest("#nav") && window.innerWidth <= 900 && !e.target.closest("#homebtn")) { $("side").classList.remove("open"); window.scrollTo({ top: 0 }); } });
 $("signbtn").onclick = async () => {
   if (!me()) return askSignIn();
   await Promise.all(PIS.map(async (p, i) => {
@@ -1465,6 +1650,7 @@ const ACTION_CONFIRM = {
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?\n\nIt is also copied to every backup destination that is on.`,
+  "failover-drill": (p, o) => `Run a failover drill on ${p.name} now?\n\nkeepalived pauses here, so ${o.name} should take over ${SHARED} within seconds. The drill times how long until DNS answers there, then resumes keepalived here. DNS keeps answering throughout, except for those seconds. It only starts if ${o.name} is answering DNS.`,
   "backup-test": (p, o, d) => `Test the backup destination ${d} from ${p.name}?\n\nA small test file is copied there, checked and removed again.`
 };
 async function runAction(i, act, extra) {
@@ -1520,7 +1706,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
 // two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

@@ -54,6 +54,7 @@
   <li><a href="#settings">Settings</a></li>
   <li><a href="#pin">Users, roles and the audit trail</a></li>
   <li><a href="#backups">Backups in more than one place</a></li>
+  <li><a href="#proof">Proving resilience</a></li>
   <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
@@ -127,7 +128,7 @@
 <p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your users, the audit trail and all history.</p>
 
 <h2 id="settings">6. Settings</h2>
-<p>Open <b>Settings</b> at the top left of the dashboard. Saving needs an admin. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
+<p>Every function sits in the menu on the left, under the name, version and the status of both Pis. On a phone it folds into the Menu button. Open <b>Settings</b> there. Saving needs an admin. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
 <table>
   <tr><th>Setting</th><th>What it is for</th></tr>
   <tr><td>Name</td><td>How the Pi is called on its card and in the charts, for example its host name.</td></tr>
@@ -212,6 +213,15 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <p>Tick <b>Encrypt before it leaves the Pi</b> for any destination you do not fully control, such as a cloud service. The copy is then encrypted with AES 256 and your passphrase, and can be opened only with that passphrase:</p>
 <pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Keep the passphrase somewhere other than the Pis. Passwords and passphrases stay on the Pis and show as stars on the page. Every copy, test and failure is written to the audit trail.</p>
+
+<h2 id="proof">Proving resilience</h2>
+<h3>Failover drill</h3>
+<p>On the Pi that holds the shared address, <b>Failover drill</b> pauses keepalived there and times how long the other Pi takes to answer DNS on the shared address. It waits five seconds to confirm DNS stays up, resumes keepalived, and times the way back. keepalived is always resumed, whatever happens. The card shows the last drill and its times. It needs an operator or admin, and starts only when the other Pi answers DNS. Run it once a month: it turns "it should fail over" into a measured result.</p>
+<h3>Availability report</h3>
+<p>Under <b>Report</b> an admin picks a month and sees, or downloads as a PDF, the DNS availability of the pair, every outage with its duration, the mean time to recover, every move of the shared address, every failover drill and every maintenance task and change from both audit trails. The service counts as up in a 2 minute slot when at least one Pi answered its DNS check. The report carries a SHA-256 fingerprint of its figures, which is written to the audit trail when the PDF is made, so a copy can be checked later. Both Pis must be reachable and you must be signed in on both for a complete report.</p>
+<h3>Monitoring and SIEM</h3>
+<p>Each Pi serves Prometheus metrics at <code>/metrics</code>: DNS up, lookup time, temperature, which Pi holds the shared address, queries and blocked queries in the last 24 hours, backup times and copies, nebula-sync, and whether the audit trail is intact. Under <b>Integrations</b> an admin makes a metrics token, which Prometheus then sends as a Bearer token. Without a token, and while the dashboard does not ask everyone to sign in, anyone on your network can read the metrics.</p>
+<p>Under <b>Integrations</b> every audit entry can also go by syslog (RFC 5424, UDP or TCP) to Wazuh, Splunk, Graylog or another SIEM. That also keeps a copy of the audit trail outside the Pis, which protects it best.</p>
 
 <h2 id="alerts">Alerts</h2>
 <p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>

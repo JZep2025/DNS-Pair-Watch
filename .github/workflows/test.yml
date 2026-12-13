@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Tools
-        run: sudo apt-get install -y shellcheck openssl openssh-client && pip install opencv-python-headless numpy
+        run: sudo apt-get install -y shellcheck openssl openssh-client && pip install opencv-python-headless numpy pypdfium2
       - name: Shell scripts, errors only
         run: shellcheck --severity=error src/bin/*.sh install.sh
       - name: Build, syntax and style
@@ -24,5 +24,7 @@ jobs:
         run: python -m unittest tests/test_sec.py -v
       - name: Alerts and noisy devices
         run: python -m unittest tests/test_watch.py -v
+      - name: Availability report
+        run: python -m unittest tests/test_report.py -v
       - name: Web service end to end
         run: python -m unittest tests/test_server.py -v

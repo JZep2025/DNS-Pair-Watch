@@ -5,6 +5,7 @@
 # a hash chained audit trail and a private certificate authority for HTTPS.
 # The web service imports it, and the root scripts call it from the command line to add audit entries.
 import base64
+import datetime
 import fcntl
 import hashlib
 import hmac
@@ -29,6 +30,7 @@ LEGACY_TOKEN = os.path.join(AUTH, "token")
 AUDIT_DIR = os.path.join(BASE, "audit")
 AUDIT = os.path.join(AUDIT_DIR, "audit.jsonl")
 TLS = os.path.join(BASE, "tls")
+INTEGRATIONS = os.path.join(BASE, "conf", "integrations.json")
 
 ROLES = {"viewer": 1, "operator": 2, "admin": 3}
 ITER = 150_000
@@ -329,7 +331,32 @@ def audit(event, result="ok", user="", ip="", detail="", target=""):
         f.flush()
         os.fsync(f.fileno())
         fcntl.flock(f, fcntl.LOCK_UN)
+    forward(e)
     return e
+
+
+def integrations():
+    return _load(INTEGRATIONS, {"syslog": {"on": False, "host": "", "port": 514, "proto": "udp"}, "metrics_token": ""})
+
+
+def forward(e):
+    """RFC 5424 syslog to a SIEM such as Wazuh, Splunk or Graylog. A slow or missing receiver never holds up the dashboard."""
+    sl = integrations().get("syslog") or {}
+    if not sl.get("on") or not sl.get("host"):
+        return
+    sev = 4 if e.get("result") in ("failed", "locked", "refused", "held") else 6
+    ts = datetime.datetime.fromtimestamp(e["ts"]).astimezone().isoformat()
+    msg = f"<{16 * 8 + sev}>1 {ts} {e['host']} dnspairwatch - {e['event']} - " + json.dumps(e, sort_keys=True, ensure_ascii=False)
+    try:
+        if sl.get("proto") == "tcp":
+            with socket.create_connection((sl["host"], int(sl.get("port", 514))), timeout=3) as s:
+                data = msg.encode()
+                s.sendall(str(len(data)).encode() + b" " + data)
+        else:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+                s.sendto(msg.encode()[:8000], (sl["host"], int(sl.get("port", 514))))
+    except (OSError, ValueError):
+        pass
 
 
 def audit_read(frm=0, to=None, limit=None):

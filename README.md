@@ -32,6 +32,9 @@ The full user guide is built in: open **Help** at the top of the dashboard, or r
 * **Alerts** to ntfy, Telegram, email or WhatsApp when DNS stops answering on either Pi, the shared address moves, nebula-sync fails, a Pi runs hot or storage shows wear. Each Pi also watches the other, every problem gets a back to normal message, and a quiet period stops floods.
 * **Noisy device finder.** Spots a device asking for the same blocked name hundreds of times a day, or scanning every address, names the likely cause in plain words and says what to do. Click any device to see what it asks for.
 * **Backups in more than one place.** Each nightly backup also goes to a NAS share, another machine over rsync, cloud storage through rclone (SharePoint, OneDrive, Google Drive, S3 and more) or a USB disk, up to six at once, each copy checked after it arrives and optionally encrypted.
+* **Failover drill.** One button pauses keepalived on the Pi that serves the network, times the handover to the other Pi and the way back, and records the result.
+* **Monthly availability report** as a PDF: DNS availability of the pair, outages and time to recover, failovers, drills and every maintenance task, with a fingerprint in the audit trail.
+* **Prometheus metrics** at `/metrics` and **syslog** of every audit entry to a SIEM such as Wazuh or Splunk.
 * **Drift check.** Compares blocklists, allow and deny rules, groups, local DNS records and DNS servers on both Pis, and lists exactly what only one of them has.
 
 ## What you need

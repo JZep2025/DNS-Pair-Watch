@@ -32,6 +32,9 @@ import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the
 import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill down
 import dpw_backup as bkp  # noqa: E402  backup destinations
 import dpw_qr  # noqa: E402  the QR code an authenticator app scans
+import dpw_report  # noqa: E402  the monthly availability report
+import ssl as _ssl  # noqa: E402
+import urllib.request  # noqa: E402
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -44,7 +47,7 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup", "backup-test"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup", "backup-test", "failover-drill"}
 NO_PEER = {"backup", "backup-test", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
@@ -401,6 +404,107 @@ def cached(key, ttl, fn):
     return val
 
 
+# ---- the other Pi, asked with the session the page holds for it. Its CA is pinned the first time.
+PEER_CA = os.path.join(BASE, "conf", "peer_ca.pem")
+
+
+def peer_get(c, me, path, token):
+    p = c["pis"][1 - me]
+    if not p["ip"]:
+        return None
+    scheme = "https" if c["https"] else "http"
+    url = f"{scheme}://{p['ip']}:{p.get('port') or c['port']}{path}"
+    ctx = None
+    if scheme == "https":
+        if not os.path.exists(PEER_CA):
+            raw = _ssl.create_default_context()
+            raw.check_hostname, raw.verify_mode = False, _ssl.CERT_NONE
+            with urllib.request.urlopen(url.split(path)[0] + "/api/ca", timeout=10, context=raw) as r:
+                open(PEER_CA, "wb").write(r.read())
+        ctx = _ssl.create_default_context(cafile=PEER_CA)
+    req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token} if token else {})
+    with urllib.request.urlopen(req, timeout=20, context=ctx) as r:
+        return r.read()
+
+
+def report(month, token, peer_token, user):
+    c = load_config()
+    me = whoami(c)
+    frm, to = dpw_report.month_range(month)
+    names = [c["pis"][0]["name"], c["pis"][1]["name"]]
+    rows, drills, audits, chains = [[], []], [[], []], [[], []], [{}, {}]
+    rows[me] = [(r[0], r[2], r[12]) for r in DATA.window(frm, to)]
+    try:
+        drills[me] = json.load(open(os.path.join(WWW, "drills.json")))
+    except (OSError, ValueError):
+        pass
+    audits[me] = sec.audit_read(frm, to)
+    chains[me] = sec.audit_verify()
+    other = 1 - me
+    if c["pis"][other]["ip"]:
+        try:
+            for line in peer_get(c, me, f"/api/raw?from={frm}&to={to}", peer_token).decode().splitlines()[1:]:
+                v = dict(zip(COLS, line.split(",")))
+                rows[other].append((int(v["ts"]), v.get("dns_ok") == "1", int(v["vip"]) if v.get("vip") not in (None, "") else None))
+            try:
+                drills[other] = json.loads(peer_get(c, me, "/drills.json", peer_token))
+            except Exception:
+                pass
+            a = json.loads(peer_get(c, me, f"/api/audit?from={frm}&to={to}&limit=5000", peer_token))
+            audits[other], chains[other] = a.get("entries", []), a.get("verify", {})
+        except Exception as e:
+            chains[other] = {"ok": False, "entries": 0, "broken_at": 0, "why": f"not reachable: {str(e)[:80]}"}
+    return dpw_report.build(month, names, rows, drills, audits, chains, c["shared_ip"], user)
+
+
+def metrics():
+    """Prometheus text format: what a monitoring system needs to watch this Pi."""
+    c = load_config()
+    me = whoami(c)
+    name = c["pis"][me]["name"].replace('"', "")
+    lab = f'pi="{name}"'
+    out = ["# HELP dpw_dns_up 1 when this Pi answered its last DNS check", "# TYPE dpw_dns_up gauge"]
+    rs = DATA.get()
+    last = rs[-1] if rs else None
+    out.append(f"dpw_dns_up{{{lab}}} {1 if last and last[2] and time.time() - last[0] < 600 else 0}")
+    if last:
+        for key, i, help_ in (("dns_latency_ms", 3, "time of the last DNS check"), ("temperature_celsius", 1, "processor temperature"),
+                              ("holds_shared_address", 12, "1 when this Pi holds the shared address"), ("uptime_seconds", 7, "time since boot"),
+                              ("os_updates_pending", 6, "system updates waiting"), ("sample_timestamp_seconds", 0, "time of the last reading")):
+            if last[i] is not None:
+                val = float(last[i])
+                out += [f"# HELP dpw_{key} {help_}", f"# TYPE dpw_{key} gauge", f"dpw_{key}{{{lab}}} {int(val) if val.is_integer() else round(val, 3)}"]
+    st_ = stats(int(time.time()) - 86400, int(time.time()))
+    if "total" in st_:
+        out += ["# HELP dpw_queries_24h queries in the last 24 hours", "# TYPE dpw_queries_24h gauge", f"dpw_queries_24h{{{lab}}} {st_['total']}",
+                "# HELP dpw_blocked_24h blocked queries in the last 24 hours", "# TYPE dpw_blocked_24h gauge", f"dpw_blocked_24h{{{lab}}} {st_['blocked']}"]
+    b = backups()
+    if b:
+        out += ["# HELP dpw_last_backup_timestamp_seconds time of the newest configuration backup", "# TYPE dpw_last_backup_timestamp_seconds gauge",
+                f"dpw_last_backup_timestamp_seconds{{{lab}}} {b[0]['time']}"]
+    try:
+        for did, d in json.load(open(os.path.join(WWW, "backup_dest.json"))).items():
+            dn = str(d.get("name", did)).replace('"', "")
+            out.append(f'dpw_backup_copy_ok{{{lab},dest="{dn}"}} {1 if d.get("ok") else 0}')
+    except (OSError, ValueError):
+        pass
+    try:
+        neb = (json.load(open(os.path.join(WWW, "info.json"))).get("nebula") or {})
+        if neb.get("last_ok"):
+            out += ["# TYPE dpw_nebula_last_ok_timestamp_seconds gauge", f"dpw_nebula_last_ok_timestamp_seconds{{{lab}}} {neb['last_ok']}"]
+    except (OSError, ValueError):
+        pass
+    v = sec.audit_verify()
+    out += ["# HELP dpw_audit_chain_ok 1 when the audit trail is intact", "# TYPE dpw_audit_chain_ok gauge", f"dpw_audit_chain_ok{{{lab}}} {1 if v['ok'] else 0}",
+            "# TYPE dpw_audit_entries gauge", f"dpw_audit_entries{{{lab}}} {v['entries']}"]
+    try:
+        ver = json.load(open(os.path.join(WWW, "version.json")))["version"]
+        out += ["# TYPE dpw_info gauge", f'dpw_info{{{lab},version="{ver}"}} 1']
+    except (OSError, ValueError, KeyError):
+        pass
+    return "\n".join(out) + "\n"
+
+
 def whoami(c):
     """Which of the two Pis this is, found from this machine's own addresses."""
     try:
@@ -617,6 +721,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/metrics":
+            tok = sec.integrations().get("metrics_token", "")
+            if load_config()["login_to_view"] or tok:
+                given = self._token()
+                ok = bool(tok) and hmac.compare_digest(hashlib.sha256(given.encode()).hexdigest(), tok) or sec.session(given)
+                if not ok:
+                    return self._json(401, {"error": "Send the metrics token as a Bearer token"})
+            return self._send(metrics(), "text/plain; version=0.0.4")
         if u.path == "/api/ca":
             ca, _ = sec.ca_paths()
             try:
@@ -658,6 +770,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path in ("/api/report", "/api/report.pdf"):
+                s = self._auth("admin")
+                if not s:
+                    return
+                month = q.get("month", [time.strftime("%Y-%m")])[0]
+                if not re.fullmatch(r"20\d\d-(0[1-9]|1[0-2])", month):
+                    return self._json(400, {"error": "Give the month as YYYY-MM"})
+                rep = report(month, self._token(), self.headers.get("X-DPW-Peer", ""), s["user"])
+                if u.path == "/api/report":
+                    return self._json(200, rep)
+                data = dpw_report.pdf(rep)
+                sec.audit("report.make", "ok", s["user"], self._ip(), f"availability {rep['availability']}%, fingerprint {rep['sha256']}", month)
+                self.send_response(200)
+                self.send_header("Content-Type", "application/pdf")
+                self.send_header("Content-Disposition", f'attachment; filename="DNS-availability-{month}.pdf"')
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            if u.path == "/api/integrations":
+                if not self._auth("admin"):
+                    return
+                i = sec.integrations()
+                return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token"))})
             if u.path == "/api/backup-targets":
                 if not self._auth("admin"):
                     return
@@ -671,7 +806,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not s:
                     return
                 if u.path == "/api/audit":
-                    return self._json(200, {"entries": sec.audit_read(frm, to, 300), "verify": sec.audit_verify()})
+                    try:
+                        lim = max(1, min(5000, int(q.get("limit", ["300"])[0])))
+                    except ValueError:
+                        lim = 300
+                    return self._json(200, {"entries": sec.audit_read(frm, to, lim), "verify": sec.audit_verify()})
                 rows = sec.audit_read(frm, to)
                 sec.audit("audit.export", "ok", s["user"], self._ip(), f"{len(rows)} entries as {u.path[-4:].strip('.')}")
                 body = sec.audit_csv(rows) if u.path.endswith(".csv") else "".join(json.dumps(e, sort_keys=True) + "\n" for e in rows)
@@ -723,7 +862,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-DPW-Peer")
         self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
@@ -879,7 +1018,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -899,6 +1038,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/mfa":
             with LOGIN_LOCK:
                 return self._mfa(s, body)
+        if path == "/api/integrations":
+            i = sec.integrations()
+            if body.get("op") == "metrics-token":
+                tok = os.urandom(24).hex()
+                i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()
+                sec._save(sec.INTEGRATIONS, i)
+                sec.audit("metrics.token", "ok", s["user"], self._ip(), "new metrics token")
+                return self._json(200, {"token": tok})
+            sl = body.get("syslog") or {}
+            host = str(sl.get("host", "")).strip()
+            if host and not re.fullmatch(r"[A-Za-z0-9.:-]{1,100}", host):
+                return self._json(400, {"error": "Not saved: the syslog host does not look right"})
+            try:
+                port = max(1, min(65535, int(sl.get("port", 514))))
+            except (TypeError, ValueError):
+                return self._json(400, {"error": "Not saved: the syslog port must be a number"})
+            i["syslog"] = {"on": bool(sl.get("on")) and bool(host), "host": host, "port": port, "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
+            sec._save(sec.INTEGRATIONS, i)
+            sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}")
+            return self._json(200, {"saved": True})
         if path == "/api/backup-targets":
             try:
                 t = bkp.clean_targets(body)
