@@ -109,6 +109,12 @@ Up to eight Pis can be watched together, each at a site such as Home or Office. 
 
 `sudo dnspairwatch-doctor` checks everything DNS Pair Watch relies on, on this Pi and towards the others, and says what to do about anything wrong. Run it after installing and after every update.
 
+For an uptime monitor such as Uptime Kuma, `/api/health` answers 200 while the Pi answers DNS and has a fresh reading, and 503 when not.
+
+## How it is tested
+
+Every change runs the unit tests, and a second workflow installs Pi-hole 6 and DNS Pair Watch for real on fresh Ubuntu machines, on x86 and on ARM like a Raspberry Pi. It checks the readings, the self check, look ups, Pi-hole's own allow and deny commands, tasks and their safeguards, the audit trail, an install over an existing one, a real keepalived failover with Pi-hole stopped and started again, and the uninstall. It runs again every Monday, so a new Pi-hole release that changes something DNS Pair Watch relies on shows up within a week. Releases are additionally tried on a real pair of Raspberry Pis before they are signed, see [RELEASING.md](RELEASING.md). Security problems are reported privately, see [SECURITY.md](SECURITY.md).
+
 ## Security
 
 DNS Pair Watch is built for a private home network.
@@ -116,9 +122,9 @@ DNS Pair Watch is built for a private home network.
 * **Never forward its port on your router.** To see it away from home, use a private network link such as Tailscale with a subnet route, or a WireGuard VPN.
 * **Named users with roles.** Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Passwords are stored as salted PBKDF2 hashes, five wrong attempts lock a user for 15 minutes, and sessions travel as a header, never as a cookie. Settings can require sign in before anyone sees the dashboard.
 * **Optional two factor sign in** with Microsoft Authenticator or any app that shows six digit codes, with one time recovery codes.
-* **Tamper evident audit trail.** Every sign in, task, change and download is recorded with who, when, from where and the result. Each entry carries the hash of the one before, so an edited, removed or inserted entry is detected. Export it as CSV or JSON lines.
+* **Tamper evident audit trail.** Every sign in, task, change and download is recorded with who, when, from where and the result. Each entry carries the hash of the one before, so an edited, removed or inserted entry is detected. Past 10 MB it is sealed into compressed archives whose fingerprints are checked too, so it never fills the card. Export it as CSV or JSON lines.
 * **Signed releases.** The Update dashboard button installs only a release signed with the release key the Pi already holds.
-* **Web hardening.** A strict Content Security Policy lets only the page's own script run and only talk to the two Pis and GitHub. The page cannot be framed, and no referrer leaves it.
+* **Web hardening.** A strict Content Security Policy lets only the page's own script run and only talk to your Pis and GitHub. The page cannot be framed, and no referrer leaves it.
 * The web server runs as the unprivileged user `nobody`. Tasks that need administrator rights are run by separate system services, which only accept a fixed list of tasks.
 * **HTTPS from a private certificate authority.** Switch HTTPS on in Settings and each Pi creates its own authority, limited by name constraints to your home networks and its own names, so a stolen authority cannot fake other websites. Trust each Pi's authority once on each device and the browser never warns again. The Pi renews its certificate by itself.
 * Nothing is sent to the author or any other service. The Pis create outside traffic only for a test lookup every 2 minutes, the tests of three public DNS services every 5 minutes, and the updates you start. Your browser asks GitHub whether a newer release exists.

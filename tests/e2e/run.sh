@@ -62,7 +62,7 @@ task() {  # posts a task, then waits for that task's own result
   curl -sS -X POST -H 'Content-Type: application/json' -H "$A" -d "$1" -o /tmp/task.out -w '%{http_code}' "$URL/api/action" | grep -q '^202$' || { echo "refused: $(cat /tmp/task.out)"; return 1; }
   for _ in $(seq 1 90); do
     s=$(python3 -c 'import json,sys; d=json.load(open("/var/lib/dnspairwatch/www/action.json")); print(d.get("state","") if d.get("started", 0) >= int(sys.argv[1]) else "")' "$t0" 2>/dev/null)
-    case "$s" in done) return 0 ;; failed|refused) cat /var/lib/dnspairwatch/www/action.json; return 1 ;; esac
+    case "$s" in done) return 0 ;; failed|refused) cat /var/lib/dnspairwatch/www/action.json; echo; tail -20 /var/lib/dnspairwatch/action.log; return 1 ;; esac
     sleep 2
   done
   echo "no result after 3 minutes"; return 1

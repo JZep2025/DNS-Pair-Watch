@@ -32,10 +32,11 @@ jobs:
         run: |
           IFACE=$(ip route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1); exit}')
           sudo mkdir -p /etc/pihole
-          printf '[dns]\nupstreams = ["1.1.1.1", "9.9.9.9"]\ninterface = "%s"\nlisteningMode = "ALL"\n[webserver]\nport = "8080o"\n' "$IFACE" | sudo tee /etc/pihole/pihole.toml
+          printf '[dns]\nupstreams = ["1.1.1.1", "9.9.9.9"]\ninterface = "%s"\nlisteningMode = "ALL"\n' "$IFACE" | sudo tee /etc/pihole/pihole.toml
           curl -sSL https://install.pi-hole.net -o /tmp/pihole-install.sh
           sudo PIHOLE_SKIP_OS_CHECK=true bash /tmp/pihole-install.sh --unattended
           pihole -v
+          sudo pihole allow --help | head -20
           echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
       - name: Build the installer
         run: python3 build.py
