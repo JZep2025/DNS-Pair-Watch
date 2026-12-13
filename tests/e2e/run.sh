@@ -86,7 +86,9 @@ check "Prometheus metrics" sh -c "curl -fsS $URL/metrics | grep -q '^dpw_dns_up'
 
 step "Install again: everything stays"
 users_before=$(md5sum < /var/lib/dnspairwatch/auth/users.json)
-DPW_PI1_IP="$ME" timeout 900 bash install.sh > /tmp/install2.log 2>&1 && ok "the second install finishes" || { bad "the second install finishes"; tail -20 /tmp/install2.log; }
+DPW_PI1_IP="$ME" timeout 900 bash install.sh > /tmp/install2.log 2>&1; code=$?
+tail -3 /tmp/install2.log | sed 's/^/        /'
+check "the second install finishes" sh -c "[ $code -eq 0 ] && grep -q 'DNS Pair Watch version [0-9]* is installed' /tmp/install2.log"
 check "users kept" sh -c "[ \"\$(md5sum < /var/lib/dnspairwatch/auth/users.json)\" = '$users_before' ]"
 check "the audit chain is still intact" sh -c "python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify 2>/dev/null | grep -q '\"ok\": true' || python3 -c 'import sys; sys.path.insert(0,\"/usr/local/lib/dnspairwatch\"); import dpw_sec; assert dpw_sec.audit_verify()[\"ok\"]'"
 
