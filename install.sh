@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 19 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 20 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -19,7 +19,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=19
+VERSION=20
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -1809,11 +1809,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=19" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=19">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=19">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=19">
-<link rel="manifest" href="manifest.json?v=19">
+<link rel="icon" href="favicon.ico?v=20" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=20">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=20">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=20">
+<link rel="manifest" href="manifest.json?v=20">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1896,6 +1896,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .hlinks { margin-top: 8px; font-size: 12px; }
   .hlinks .linkbtn, .hlinks a { margin-left: 0; margin-right: 12px; color: var(--muted); font-size: 12px; }
   h1 .for { font-weight: 400; color: var(--muted); font-size: 15px; margin-left: 6px; }
+  h1 .appver { font-weight: 500; font-size: 12px; color: var(--muted); border: 1px solid var(--line); border-radius: 10px; padding: 1px 8px; margin-left: 10px; vertical-align: 3px; white-space: nowrap; }
   .setform { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px 24px; }
   @media (max-width: 760px) { .setform { grid-template-columns: minmax(0, 1fr); } }
   .setform fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px 12px; margin: 0; min-width: 0; }
@@ -1927,7 +1928,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <main>
   <header>
     <div>
-      <h1>DNS Pair Watch<span class="for">for Pi-hole</span></h1>
+      <h1>DNS Pair Watch<span class="for">for Pi-hole</span><span class="appver" id="appver"></span></h1>
       <div class="clock" id="clock"></div>
       <div class="sub" id="updated">Loading…</div>
       <div class="theme" id="theme" role="group" aria-label="Colour theme">
@@ -2065,7 +2066,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "19", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "20", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -2199,6 +2200,7 @@ const H24 = { hour: "2-digit", minute: "2-digit", hourCycle: "h23" };
 const fmtTime = ts => new Date(ts * 1000).toLocaleString("en-GB", { day: "2-digit", month: "short", year: "numeric", ...H24 });
 const fmtClock = ts => new Date(ts * 1000).toLocaleTimeString("en-GB", H24);
 const fmtDay = ts => new Date(ts * 1000).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric" });
+document.getElementById("appver").textContent = `Version ${APP_VERSION}, ${fmtDay(Date.parse(APP_DATE) / 1000)}`;
 function fmtDur(s) {
   s = Math.round(s);
   if (s < 90) return s + " s";
@@ -4236,7 +4238,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "19", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "20", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

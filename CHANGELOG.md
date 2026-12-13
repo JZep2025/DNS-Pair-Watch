@@ -1,5 +1,9 @@
 # Changes
 
+## Version 20, 13 December 2026
+
+* The version number and its release date sit beside the title at the top left, so you can see at a glance which version the page you are looking at runs.
+
 ## Version 19, 13 December 2026
 
 * Proxy servers: a tick box for every encrypted server dnscrypt-proxy knows, with its answer time from your line and the fastest one marked. Apply changes the list on that Pi, checks that DNS still answers and puts the previous list back if it does not.
