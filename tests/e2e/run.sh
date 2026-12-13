@@ -8,7 +8,10 @@ cd "$(dirname "$0")/../.."
 PASS=0; FAIL=0
 ok() { echo "  ok    $1"; PASS=$((PASS + 1)); }
 bad() { echo "  FAIL  $1"; FAIL=$((FAIL + 1)); }
-check() { local what=$1; shift; if "$@" >/dev/null 2>&1; then ok "$what"; else bad "$what"; fi; }
+check() {  # runs a check quietly, and shows what it said only when it fails
+  local what=$1; shift
+  if "$@" > /tmp/check.out 2>&1; then ok "$what"; else bad "$what"; sed 's/^/        /' /tmp/check.out | tail -15; fi
+}
 step() { echo; echo "== $1"; }
 j() { python3 -c "import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {'d': d}))" "$1"; }
 ME=$(hostname -I | awk '{print $1}')
@@ -56,7 +59,7 @@ check "lookup: the blocklist that holds it" sh -c "python3 -c 'import json; d=js
 step "Allow and remove a name with Pi-hole's own commands"
 task() {  # posts a task, then waits for that task's own result
   local t0; t0=$(date +%s)
-  curl -fsS -X POST -H 'Content-Type: application/json' -H "$A" -d "$1" "$URL/api/action" >/dev/null || return 1
+  curl -sS -X POST -H 'Content-Type: application/json' -H "$A" -d "$1" -o /tmp/task.out -w '%{http_code}' "$URL/api/action" | grep -q '^202$' || { echo "refused: $(cat /tmp/task.out)"; return 1; }
   for _ in $(seq 1 90); do
     s=$(python3 -c 'import json,sys; d=json.load(open("/var/lib/dnspairwatch/www/action.json")); print(d.get("state","") if d.get("started", 0) >= int(sys.argv[1]) else "")' "$t0" 2>/dev/null)
     case "$s" in done) return 0 ;; failed|refused) cat /var/lib/dnspairwatch/www/action.json; return 1 ;; esac

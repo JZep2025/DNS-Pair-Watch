@@ -16,15 +16,16 @@ Open an issue with the **Feature request** form and describe the problem you wan
 
 1. Fork the repository and make your change in `src/`.
 2. Run `python3 build.py` to rebuild `install.sh`, and commit both.
-3. Test on a real Pi if you can, or at least check the scripts with `bash -n` and the Python files with `python3 -m pyflakes`.
+3. Run the tests with `cd tests && python3 -m unittest`, and `shellcheck --severity=error install.sh src/bin/*.sh`. Test on a real Pi if you can. GitHub runs the unit tests and a full install on Ubuntu for every pull request.
 4. Open a pull request that says what you changed and how you tested it.
 
 A few rules keep the dashboard safe and simple:
 
 * The web server runs as the unprivileged user `nobody`. Anything that needs administrator rights goes through the request files in `spool/` and a dedicated system service, never through the web server itself.
-* Every action that changes a Pi asks for the PIN, and every task that can interrupt DNS first checks that the other Pi answers.
+* Every action that changes a Pi needs a signed in operator or admin and is written to the audit trail, and every task that can interrupt DNS first checks that another Pi of the same site answers.
 * The page has no build step and no outside libraries. It stays a single HTML file.
-* Nothing is sent to any outside service apart from the DNS tests the dashboard already makes.
+* Nothing leaves the Pis unless the owner switched it on: alerts, backup copies, syslog and the update check (made by the browser, not the Pi) are each opt in or limited to GitHub, and the DNS tests only ask the public resolvers a name.
+* A change that touches the installer must pass the install test in `.github/workflows/install.yml`, which installs Pi-hole and DNS Pair Watch for real on a fresh machine.
 
 ## Good first issues
 

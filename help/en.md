@@ -291,9 +291,13 @@ Under **Report** an admin picks a month and sees, or downloads as a PDF, the DNS
 
 Each Pi serves Prometheus metrics at `/metrics`: DNS up, lookup time, temperature, the shared address, queries in the last 24 hours, backups, nebula-sync and whether the audit trail is intact. Under **Integrations** an admin makes a metrics token, which Prometheus sends as a Bearer token. There every audit entry can also go by syslog (RFC 5424, UDP or TCP) to Wazuh, Splunk, Graylog or another SIEM, which also keeps a copy of the audit trail away from the Pis.
 
+For an uptime monitor such as Uptime Kuma, `/api/health` answers 200 while the Pi answers DNS and its last reading is under ten minutes old, and 503 otherwise. It needs no sign in and tells nothing else.
+
 ## The audit trail {#audit}
 
 Each Pi records every sign in, failed sign in and lock, every task with who asked for it and how it ended, every change of settings, users and certificates, every backup download and every update. Each entry carries the hash of the one before it, so changing, removing or inserting an entry breaks the chain from that point. **Audit trail** shows the newest entries with the result of that check, and exports the whole record as CSV or JSON lines. Keep regular exports elsewhere: someone with full rights on a Pi could rewrite its chain, but not the copies you already hold.
+
+When the trail on a Pi passes 10 MB, it is compressed into a sealed archive beside it and the chain carries on in a fresh file. The fingerprint of every archive and the last link of the chain are kept in `anchor.json`, so the check notices an archive that was changed or removed. Exports and the PDF report still read the archives, and `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` walks every archive line by line as well.
 
 @ Security
 
@@ -388,6 +392,19 @@ Write it in square brackets in the browser, for example `http://[fd00::10]:8099`
 
 To update, press **Update dashboard** on each card when a new version is out, or run the new `install.sh` on each Pi, one after the other. Everything you set stays. To remove it, run `sudo bash install.sh --uninstall`. It removes the services and programs, and a keepalived setup it created. Your history and backups stay in `/var/lib/dnspairwatch` until you delete that folder.
 
+## Replacing a Pi {#replace}
+
+When a Pi dies or its SD card or SSD fails, the other Pis of its site keep answering DNS and the dashboard shows it as down. To put a replacement in its place:
+
+1. Install Raspberry Pi OS on the new hardware and give it the old Pi's address, with a reservation in the router or a fixed address. If it gets a new address, change it in **Settings** on the other Pis afterwards.
+2. Install Pi-hole. If nebula-sync runs on the main Pi, it brings the lists, rules and settings across at its next run. Otherwise restore the latest Teleporter backup, which is in `/var/lib/dnspairwatch/backups` on the other Pis and in every place listed under **Backups**.
+3. Run the installer with the same answers and the same admin password as on the other Pis. Users and two factor sign in are kept on each Pi, so set them again under **Users**, or copy `/var/lib/dnspairwatch/auth/users.json` from another Pi.
+4. If HTTPS is on, the new Pi has made a new certificate authority. Trust it on your devices, see [HTTPS](#https), and on each other Pi run `sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem` so they learn the new one at their next reading.
+5. If DNS Pair Watch set up keepalived, run the installer with `DPW_FAILOVER=1` so the new Pi takes its old place in the order.
+6. Run `sudo dnspairwatch-doctor` on every Pi of the site, then the **Failover drill**.
+
+The old Pi's history goes with its card unless you kept a copy of `/var/lib/dnspairwatch`. Its audit trail goes the same way unless it was sent to a SIEM by syslog, which is a good reason to switch syslog on.
+
 ## Command reference {#commands}
 
 | Command | What it does |
@@ -397,6 +414,7 @@ To update, press **Update dashboard** on each card when a new version is out, or
 | `sudo bash install.sh --uninstall` | Removes DNS Pair Watch |
 | `sudo /usr/local/bin/dnspairwatch-collect` | Takes a reading now |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check` | Shows what the failover setup would do |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` | Checks the whole audit trail, archives included |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock` | Lifts every sign in lock |
 | `systemctl status dnspairwatch-web` | Shows whether the dashboard runs |
 

@@ -104,7 +104,7 @@ def check():
     # ---- readings
     try:
         with open(os.path.join(WWW, "data.csv"), "rb") as f:
-            f.seek(-200, 2)
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 200))
             last = int(f.read().decode(errors="replace").strip().splitlines()[-1].split(",")[0])
         a = time.time() - last
         add(OK if a < 300 else FAIL, "Readings every 2 minutes", f"last one {age(a)} ago",

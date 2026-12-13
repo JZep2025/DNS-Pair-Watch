@@ -291,9 +291,13 @@ Unter **Bericht** wählt ein admin einen Monat und sieht oder lädt als PDF die 
 
 Jeder Pi liefert Prometheus-Metriken unter `/metrics`: DNS verfügbar, Abfragezeit, Temperatur, die gemeinsame Adresse, Abfragen der letzten 24 Stunden, Sicherungen, nebula-sync und ob das Prüfprotokoll intakt ist. Unter **Integrationen** erstellt ein admin ein Metrik-Token, das Prometheus als Bearer-Token sendet. Dort kann auch jeder Protokolleintrag per Syslog (RFC 5424, UDP oder TCP) an Wazuh, Splunk, Graylog oder ein anderes SIEM gehen, was zudem eine Kopie des Prüfprotokolls ausserhalb der Pis bewahrt.
 
+Für eine Verfügbarkeitsüberwachung wie Uptime Kuma antwortet `/api/health` mit 200, solange der Pi DNS beantwortet und seine letzte Messung jünger als zehn Minuten ist, sonst mit 503. Dafür braucht es keine Anmeldung, und mehr verrät die Antwort nicht.
+
 ## Das Prüfprotokoll {#audit}
 
 Jeder Pi zeichnet jede Anmeldung, jeden Fehlversuch und jede Sperre auf, jede Aufgabe mit wer sie angefordert hat und wie sie endete, jede Änderung an Einstellungen, Benutzern und Zertifikaten, jeden Download einer Sicherung und jedes Update. Jeder Eintrag trägt den Hash des vorherigen, so unterbricht ein geänderter, entfernter oder eingefügter Eintrag die Kette ab dieser Stelle. **Prüfprotokoll** zeigt die neuesten Einträge mit dem Ergebnis dieser Prüfung und exportiert den ganzen Bestand als CSV oder JSON-Zeilen. Bewahren Sie regelmässige Exporte anderswo auf: Wer volle Rechte auf einem Pi hat, könnte dessen Kette neu schreiben, aber nicht die Kopien, die Sie bereits haben.
+
+Wird das Protokoll auf einem Pi grösser als 10 MB, wird es zu einem versiegelten Archiv daneben komprimiert, und die Kette läuft in einer neuen Datei weiter. Der Fingerabdruck jedes Archivs und das letzte Glied der Kette stehen in `anchor.json`, so bemerkt die Prüfung ein Archiv, das geändert oder entfernt wurde. Exporte und der PDF Bericht lesen die Archive weiterhin, und `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` prüft zusätzlich jedes Archiv Zeile für Zeile.
 
 @ Sicherheit
 
@@ -388,6 +392,19 @@ Schreiben Sie sie im Browser in eckige Klammern, zum Beispiel `http://[fd00::10]
 
 Zum Aktualisieren drücken Sie **Dashboard aktualisieren** auf jeder Karte, wenn eine neue Version erschienen ist, oder führen das neue `install.sh` auf jedem Pi nacheinander aus. Alles, was Sie eingestellt haben, bleibt. Zum Entfernen führen Sie `sudo bash install.sh --uninstall` aus. Es entfernt die Dienste und Programme und eine keepalived-Einrichtung, die es erstellt hat. Ihr Verlauf und Ihre Sicherungen bleiben in `/var/lib/dnspairwatch`, bis Sie diesen Ordner löschen.
 
+## Einen Pi ersetzen {#replace}
+
+Fällt ein Pi aus oder geht seine SD Karte oder SSD kaputt, beantworten die anderen Pis seines Standorts weiter DNS, und das Dashboard zeigt ihn als ausgefallen. So setzen Sie einen Ersatz an seine Stelle:
+
+1. Installieren Sie Raspberry Pi OS auf der neuen Hardware und geben Sie ihr die Adresse des alten Pi, mit einer Reservierung im Router oder einer festen Adresse. Bekommt er eine neue Adresse, ändern Sie diese danach in den **Einstellungen** auf den anderen Pis.
+2. Installieren Sie Pi-hole. Läuft nebula-sync auf dem Haupt Pi, bringt es Listen, Regeln und Einstellungen beim nächsten Lauf herüber. Sonst stellen Sie die neueste Teleporter Sicherung wieder her. Sie liegt in `/var/lib/dnspairwatch/backups` auf den anderen Pis und an jedem Ort, der unter **Sicherungen** steht.
+3. Führen Sie das Installationsprogramm mit denselben Antworten und demselben Admin Passwort aus wie auf den anderen Pis. Benutzer und Zwei Faktor Anmeldung liegen auf jedem Pi einzeln. Legen Sie sie unter **Benutzer** neu an oder kopieren Sie `/var/lib/dnspairwatch/auth/users.json` von einem anderen Pi.
+4. Ist HTTPS eingeschaltet, hat der neue Pi eine neue Zertifizierungsstelle erstellt. Vertrauen Sie ihr auf Ihren Geräten, siehe [HTTPS](#https), und führen Sie auf jedem anderen Pi `sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem` aus, damit sie die neue bei der nächsten Messung übernehmen.
+5. Hat DNS Pair Watch keepalived eingerichtet, führen Sie das Installationsprogramm mit `DPW_FAILOVER=1` aus, damit der neue Pi seinen alten Platz in der Reihenfolge einnimmt.
+6. Führen Sie `sudo dnspairwatch-doctor` auf jedem Pi des Standorts aus und danach die **Failover-Übung**.
+
+Der Verlauf des alten Pi geht mit seiner Karte verloren, ausser Sie haben eine Kopie von `/var/lib/dnspairwatch`. Dasselbe gilt für sein Prüfprotokoll, ausser es ging per syslog an ein SIEM. Das ist ein guter Grund, syslog einzuschalten.
+
 ## Befehlsübersicht {#commands}
 
 | Befehl | Was er tut |
@@ -397,6 +414,7 @@ Zum Aktualisieren drücken Sie **Dashboard aktualisieren** auf jeder Karte, wenn
 | `sudo bash install.sh --uninstall` | Entfernt DNS Pair Watch |
 | `sudo /usr/local/bin/dnspairwatch-collect` | Nimmt jetzt eine Messung |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check` | Zeigt, was die Failover-Einrichtung tun würde |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` | Prüft das ganze Prüfprotokoll mit den Archiven |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock` | Hebt jede Anmeldesperre auf |
 | `systemctl status dnspairwatch-web` | Zeigt, ob das Dashboard läuft |
 

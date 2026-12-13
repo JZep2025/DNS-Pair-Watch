@@ -291,9 +291,13 @@ En **Informe** un admin elige un mes y ve, o descarga en PDF, la disponibilidad 
 
 Cada Pi sirve métricas de Prometheus en `/metrics`: DNS activo, tiempo de resolución, temperatura, dirección compartida, consultas de las últimas 24 horas, copias, nebula-sync y si el registro de auditoría está intacto. En **Integraciones** un admin crea un token de métricas que Prometheus envía como token Bearer. Allí cada entrada de auditoría puede ir también por syslog (RFC 5424, UDP o TCP) a Wazuh, Splunk, Graylog u otro SIEM, lo que además guarda una copia del registro de auditoría fuera de las Pi.
 
+Para un monitor de disponibilidad como Uptime Kuma, `/api/health` responde 200 mientras la Pi responde al DNS y su última lectura tiene menos de diez minutos, y 503 si no. No pide iniciar sesión y no dice nada más.
+
 ## El registro de auditoría {#audit}
 
 Cada Pi registra cada inicio de sesión, intento fallido y bloqueo, cada tarea con quién la pidió y cómo terminó, cada cambio de ajustes, usuarios y certificados, cada descarga de copia y cada actualización. Cada entrada lleva el hash de la anterior, así que cambiar, quitar o insertar una entrada rompe la cadena desde ese punto. **Registro de auditoría** muestra las entradas más recientes con el resultado de esa comprobación, y exporta el registro completo en CSV o líneas JSON. Guarde exportaciones regulares en otro lugar: alguien con todos los derechos en una Pi podría reescribir su cadena, pero no las copias que usted ya tiene.
+
+Cuando el registro de una Pi supera 10 MB, se comprime en un archivo sellado a su lado y la cadena sigue en un fichero nuevo. La huella de cada archivo y el último eslabón de la cadena se guardan en `anchor.json`, así la comprobación nota un archivo cambiado o borrado. Las exportaciones y el informe PDF siguen leyendo los archivos, y `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` recorre además cada archivo línea por línea.
 
 @ Seguridad
 
@@ -388,6 +392,19 @@ Escríbala entre corchetes en el navegador, por ejemplo `http://[fd00::10]:8099`
 
 Para actualizar, pulse **Actualizar panel** en cada tarjeta cuando salga una versión nueva, o ejecute el nuevo `install.sh` en cada Pi, una tras otra. Todo lo que configuró se mantiene. Para quitarlo, ejecute `sudo bash install.sh --uninstall`. Quita los servicios y los programas, y una configuración de keepalived que haya creado. Su historial y sus copias quedan en `/var/lib/dnspairwatch` hasta que borre esa carpeta.
 
+## Sustituir una Pi {#replace}
+
+Cuando una Pi se estropea o falla su tarjeta SD o su SSD, las demás Pi de su sitio siguen respondiendo al DNS y el panel la muestra caída. Para poner una sustituta en su lugar:
+
+1. Instale Raspberry Pi OS en el nuevo equipo y dele la dirección de la Pi antigua, con una reserva en el router o una dirección fija. Si recibe una dirección nueva, cámbiela después en **Ajustes** en las demás Pi.
+2. Instale Pi-hole. Si nebula-sync funciona en la Pi principal, trae las listas, las reglas y los ajustes en su siguiente pasada. Si no, restaure la última copia de Teleporter, que está en `/var/lib/dnspairwatch/backups` en las demás Pi y en cada lugar indicado en **Copias de seguridad**.
+3. Ejecute el instalador con las mismas respuestas y la misma contraseña de admin que en las demás Pi. Los usuarios y el inicio de sesión en dos pasos se guardan en cada Pi, así que créelos de nuevo en **Usuarios** o copie `/var/lib/dnspairwatch/auth/users.json` desde otra Pi.
+4. Si HTTPS está activado, la nueva Pi ha creado una nueva autoridad de certificación. Confíe en ella en sus dispositivos, vea [HTTPS](#https), y ejecute en cada una de las demás Pi `sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem` para que aprendan la nueva en su siguiente lectura.
+5. Si DNS Pair Watch configuró keepalived, ejecute el instalador con `DPW_FAILOVER=1` para que la nueva Pi ocupe su antiguo puesto en el orden.
+6. Ejecute `sudo dnspairwatch-doctor` en cada Pi del sitio y después el **Simulacro de conmutación**.
+
+El historial de la Pi antigua se pierde con su tarjeta, salvo que guardara una copia de `/var/lib/dnspairwatch`. Lo mismo ocurre con su registro de auditoría, salvo que se enviara a un SIEM por syslog, lo que es un buen motivo para activar syslog.
+
 ## Referencia de órdenes {#commands}
 
 | Orden | Qué hace |
@@ -397,6 +414,7 @@ Para actualizar, pulse **Actualizar panel** en cada tarjeta cuando salga una ver
 | `sudo bash install.sh --uninstall` | Quita DNS Pair Watch |
 | `sudo /usr/local/bin/dnspairwatch-collect` | Toma una medición ahora |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check` | Muestra qué haría la configuración de la conmutación |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` | Comprueba todo el registro de auditoría, archivos incluidos |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock` | Levanta todos los bloqueos de inicio de sesión |
 | `systemctl status dnspairwatch-web` | Muestra si el panel está en marcha |
 
