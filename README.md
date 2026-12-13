@@ -95,7 +95,15 @@ Everything that differs from one home to the next is a setting, changed from the
 
 ## Languages
 
-The dashboard is in English, German, French and Italian. The language switch sits at the bottom of the left menu and each browser remembers its own choice, so one person can read it in German while another reads it in Italian. Dates, numbers and durations follow the language. The help page is in English for now.
+The dashboard and its help are in English, German, French, Italian and Spanish. The language switch sits at the bottom of the left menu and each browser remembers its own choice, so one person can read it in German while another reads it in Italian. Dates, numbers and durations follow the language, and the Help link opens the manual in the same language.
+
+## More Pis, more places, and failover
+
+Up to eight Pis can be watched together, each at a site such as Home or Office. Pis at the same site cover for each other during maintenance, and each site may have its own shared address. Pis and shared addresses may use IPv6. Run the installer with `DPW_FAILOVER=1` to have it set up keepalived for the shared address, with a health check on Pi-hole itself. It never touches a keepalived setup it did not write.
+
+## Self check
+
+`sudo dnspairwatch-doctor` checks everything DNS Pair Watch relies on, on this Pi and towards the others, and says what to do about anything wrong. Run it after installing and after every update.
 
 ## Security
 
@@ -128,7 +136,8 @@ python3 build.py
 | `src/bin` | The sampler, the details collector, the web server and the task runners |
 | `src/systemd` | The web service and the services that carry out the tasks |
 | `src/www` | The dashboard, the help page and the icons |
-| `i18n` | The German, French and Italian texts (`strings.py`), turned into `src/www/i18n.js` by the build |
+| `i18n` | The German, French, Italian (`strings.py`) and Spanish (`es.py`) texts of the dashboard, turned into `src/www/i18n.js` by the build |
+| `help` | The manual in five languages (`en.md`, `de.md`, `fr.md`, `it.md`, `es.md`), turned into the help pages by the build |
 
 ## Contributing
 

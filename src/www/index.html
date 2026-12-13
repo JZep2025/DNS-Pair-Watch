@@ -233,7 +233,7 @@
     <button type="button" id="repopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z"/><path d="M12 2.5v3h3M7.5 10h5M7.5 13h5"/></svg>Report</button>
     <button type="button" id="auditopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Audit trail</button>
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
-    <a href="help.html" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
+    <a href="help.html" id="helplink" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
   <label class="langpick"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option></select></label>
   <div class="theme" id="theme" role="group" aria-label="Colour theme">
@@ -578,7 +578,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "29", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "30", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;
@@ -1770,7 +1770,7 @@ function upChart(id, legendId, key, failKey, from, to) {
 function render() {
   const now = Date.now() / 1000, [from, to] = range();
   pairPanel(now);
-  document.getElementById("foot").innerHTML = `DNS Pair Watch for Pi-hole, version ${APP_VERSION}, released ${fmtDay(Date.parse(APP_DATE) / 1000)}<br>© 2026 John Zeppos, released under the MIT licence · <a href="help.html" target="_blank" rel="noopener">Help</a><br>Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.`;
+  document.getElementById("foot").innerHTML = `DNS Pair Watch for Pi-hole, version ${APP_VERSION}, released ${fmtDay(Date.parse(APP_DATE) / 1000)}<br>© 2026 John Zeppos, released under the MIT licence · <a href="${DPW_I18N.get() === "en" ? "help.html?stay" : `help.${DPW_I18N.get()}.html`}" target="_blank" rel="noopener">Help</a><br>Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.`;
   cards(now);
   qChart();
   upChart("uchart0", "ulegend0", "doh", "dohFail", from, to);
@@ -2311,7 +2311,9 @@ setInterval(tick, 1000);
 (async function boot() {
   DPW_I18N.start();
   $("langsel").value = DPW_I18N.get();
-  $("langsel").onchange = () => { DPW_I18N.set($("langsel").value); showVer(); tick(); render(); };
+  const helpLinks = () => { const l = DPW_I18N.get(); document.querySelectorAll('a[href^="help"]').forEach(x => { x.href = l === "en" ? "help.html?stay" : `help.${l}.html`; }); };
+  $("langsel").onchange = () => { DPW_I18N.set($("langsel").value); showVer(); tick(); render(); helpLinks(); };
+  helpLinks();
   applyConfig(await loadConfig());
   showWho();
   if (CFG.login_to_view && !me()) askSignIn("This dashboard asks everyone to sign in first.").then(ok => { if (ok) load(); });

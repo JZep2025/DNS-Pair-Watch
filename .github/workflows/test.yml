@@ -36,5 +36,7 @@ jobs:
         run: python -m unittest tests/test_failover.py -v
       - name: Self check
         run: python -m unittest tests/test_doctor.py -v
+      - name: Help in five languages
+        run: python -m unittest tests/test_help.py -v
       - name: Translations
         run: python -m unittest tests/test_i18n.py -v

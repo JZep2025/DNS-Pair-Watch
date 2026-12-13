@@ -1,0 +1,414 @@
+# Aide, DNS Pair Watch
+
+@ Pour commencer
+
+## Ce qu'est DNS Pair Watch {#what}
+
+DNS Pair Watch est un tableau de bord pour celles et ceux qui font tourner Pi-hole sur plus d'une machine, pour que le DNS continue de fonctionner quand l'une d'elles tombe en panne. La plupart utilisent une paire à la maison, un Pi principal et un Pi de secours. Certains en ont trois ou plus, ou des Pi en plusieurs lieux, par exemple à la maison et au bureau. DNS Pair Watch tourne sur chacun d'eux et les montre côte à côte. Vous voyez d'un coup d'œil si chacun répond, s'ils bloquent tous la même chose, à quelle température ils tournent et s'ils attendent des mises à jour.
+
+Il fait aussi le travail courant, un Pi à la fois et seulement pendant qu'un autre Pi répond au DNS : mettre à jour les listes de blocage, mettre à niveau Pi-hole, installer les mises à jour système, redémarrer, faire des sauvegardes et les copier ailleurs. Et il apporte la preuve que votre DNS est résilient : un exercice de basculement qui mesure la reprise, un rapport mensuel de disponibilité et un journal d'audit qui montre qui a fait quoi.
+
+C'est un projet indépendant. Il n'est ni créé, ni approuvé, ni soutenu par Pi-hole LLC, et il fonctionne à côté de Pi-hole sans rien changer à Pi-hole.
+
+### Comment il fonctionne
+
+Chaque Pi a sa propre copie, et chaque copie ne mesure qu'elle-même. La page que vous ouvrez demande ses mesures à chaque Pi et les réunit. C'est pourquoi vous pouvez ouvrir le tableau de bord depuis n'importe quel Pi, ou par l'adresse partagée, et les voir tous.
+
+| Partie | Ce qu'elle fait |
+|---|---|
+| Mesures | Toutes les 2 minutes, la température, une requête de test, le bridage, les mises à jour en attente, le ventilateur, l'alimentation et si le Pi détient l'adresse partagée. |
+| Détails | Toutes les 5 minutes, le matériel, les versions, les serveurs DNS, les listes de blocage, l'état du stockage, keepalived et nebula-sync, et des tests de trois services DNS publics (Quad9, Google et Cloudflare). |
+| Serveur web | Sert la page et l'historique sur le port 8099, en IPv4 et IPv6. Il tourne sous l'utilisateur sans droits `nobody`. |
+| Exécuteurs de tâches | De petits services système qui exécutent les tâches lancées depuis la page, après que le serveur web a vérifié que vous en avez le droit. |
+| Sauvegarde de nuit | Une sauvegarde Teleporter de la configuration de Pi-hole à 03:30, gardée sur le Pi et copiée vers les destinations choisies. |
+
+Le serveur web n'exécute jamais rien lui-même en administrateur. Il dépose une demande dans un dossier, et un service système prévu pour cela seul la prend en charge. La partie tournée vers le réseau reste ainsi aussi petite et aussi démunie que possible.
+
+## Ce qu'il vous faut {#need}
+
+- Deux machines ou plus avec Pi-hole version 6, jusqu'à huit. Un Raspberry Pi 4 ou Pi 5 est idéal. Toute machine sous Debian ou Ubuntu convient aussi, comme un mini PC ou une machine virtuelle. Une seule machine fonctionne également, mais alors rien ne peut la remplacer.
+- Pi-hole installé directement ou dans un conteneur Docker. L'installateur trouve le conteneur, ou vous le nommez avec `DPW_PIHOLE_CONTAINER`.
+- Une adresse fixe pour chaque Pi, IPv4 ou IPv6.
+- Des extras facultatifs que le tableau de bord montre quand il les trouve : une adresse partagée avec keepalived, nebula-sync pour copier les paramètres entre les Pi, dnscrypt-proxy pour un DNS chiffré, un SSD NVMe et un ventilateur. Une ligne pour quelque chose que vous n'avez pas affiche un tiret.
+
+Certaines mesures n'existent que sur certains matériels. Un Pi 5 mesure sa tension d'entrée et sa consommation, un Pi 4 ne le peut pas. Les cartes SD n'ont pas de capteur de température.
+
+## Installer {#install}
+
+Copiez `install.sh` sur chaque Pi et lancez-le là. Il demande les adresses des deux premiers Pi et l'adresse partagée. Donnez les mêmes réponses et le même mot de passe admin sur chaque Pi.
+
+```
+sudo DPW_PASSWORD='a-strong-password' bash install.sh
+```
+
+Vous pouvez tout indiquer d'avance, ce qui convient à un script ou à un deuxième passage :
+
+```
+sudo DPW_PASSWORD='a-strong-password' \
+     DPW_PI1_NAME='pi-hole' DPW_PI1_ROLE='Master' DPW_PI1_IP='192.168.1.10' \
+     DPW_PI2_NAME='pi-backup' DPW_PI2_ROLE='Backup' DPW_PI2_IP='192.168.1.11' \
+     DPW_SHARED_IP='192.168.1.12' bash install.sh
+```
+
+| Option | Signification |
+|---|---|
+| `DPW_ADMIN` | Le nom du premier admin, admin si vous n'en choisissez pas d'autre. |
+| `DPW_PASSWORD` | Le mot de passe de cet admin, au moins 8 caractères. Sans elle, la première installation le demande. |
+| `DPW_PI1_*`, `DPW_PI2_*` | Nom, rôle et adresse du premier et du deuxième Pi. Ajoutez d'autres Pi plus tard dans Paramètres. |
+| `DPW_SHARED_IP` | L'adresse partagée du premier site, ou omettez-la si vous n'en utilisez pas. |
+| `DPW_PORT` | Le port, 8099 si vous n'en choisissez pas d'autre. |
+| `DPW_HTTPS=1` | Démarre avec HTTPS activé. |
+| `DPW_CERT`, `DPW_KEY` | Votre propre certificat et sa clé, à la place de ceux que le Pi crée. |
+| `DPW_FAILOVER=1` | Met aussi en place le basculement avec keepalived, voir [Basculement avec keepalived](#failover). |
+| `DPW_FAILOVER_REPLACE=1` | Remplace une configuration keepalived que vous avez faite vous-même. Une copie en est gardée. |
+| `DPW_LOG2RAM=1` | Garde les journaux système en mémoire pour ménager une carte SD. Un redémarrage est nécessaire ensuite. |
+| `DPW_PIHOLE_CONTAINER` | Le conteneur Docker où tourne Pi-hole, quand l'installateur ne doit pas le chercher. |
+| `DPW_PIN` | Le code PIN commun de la version 22 et antérieures, toujours accepté comme mot de passe admin. |
+
+À la fin, l'installateur affiche l'adresse du tableau de bord, par exemple `http://192.168.1.10:8099`. Le relancer garde vos paramètres, utilisateurs, journal d'audit, historique et sauvegardes.
+
+### Plus de deux Pi, et plus d'un lieu
+
+Installez DNS Pair Watch sur chaque Pi avec le même mot de passe admin. Ouvrez ensuite **Paramètres**, appuyez sur **Ajouter un Pi** pour chaque Pi supplémentaire, indiquez son adresse et son site, et enregistrez sur chaque Pi. Déconnectez-vous puis reconnectez-vous pour être connecté aussi sur les nouveaux Pi, et enregistrez encore une fois pour qu'ils reçoivent les mêmes paramètres.
+
+Un site est un lieu dont les Pi servent les mêmes appareils, en général une maison ou un bureau. Les Pi d'un même site se remplacent : une tâche qui interrompt le DNS sur l'un d'eux ne démarre que pendant qu'un autre Pi de ce site répond. Chaque site peut avoir sa propre adresse partagée.
+
+## Premiers pas après l'installation {#first}
+
+1. Ouvrez le tableau de bord et appuyez sur **Se connecter** dans le menu de gauche. Après une mise à jour depuis la version 22 ou antérieure, connectez-vous en tant qu'admin avec votre ancien PIN et choisissez un mot de passe.
+2. Ouvrez **Paramètres**, vérifiez les noms, rôles, adresses et sites, et enregistrez sur chaque Pi.
+3. Sous **Mon compte**, activez la connexion à deux facteurs.
+4. Si vous utilisez HTTPS, faites confiance une fois à l'autorité de certification de chaque Pi sur chaque appareil, voir [HTTPS](#https).
+5. Sous **Alertes**, configurez au moins un canal et envoyez un test.
+6. Sous **Sauvegardes**, ajoutez une destination qui n'est pas le disque du Pi.
+7. Sur chaque Pi, lancez l'autodiagnostic : `sudo dnspairwatch-doctor`. Il devrait finir sans rien de cassé.
+
+@ Au quotidien
+
+## Lire le tableau de bord {#read}
+
+### Le menu à gauche
+
+En haut : le nom, la version et sa date, puis chaque Pi avec sa durée de fonctionnement, si les listes sont identiques et quand nebula-sync a tourné pour la dernière fois. En dessous, les fonctions, la langue et le thème de couleur. Sur un téléphone, le menu se replie dans le bouton **Menu**.
+
+### Le panneau du haut
+
+**Sert le réseau** indique, pour chaque site, quel Pi détient l'adresse partagée. Il avertit quand plusieurs Pi la revendiquent ou quand aucun ne la détient. **Paramètres sur chaque Pi** compare les listes de blocage, règles d'autorisation et de refus, groupes, enregistrements DNS locaux et serveurs DNS de tous les Pi. Quand ils diffèrent, **voir quoi** liste chaque entrée que seuls certains Pi ont. **Outil de synchronisation** indique quand nebula-sync a copié les paramètres pour la dernière fois.
+
+### Les cartes
+
+Chaque Pi a une carte, et toutes les cartes montrent les mêmes lignes dans le même ordre, pour lire d'une carte à l'autre. Avec plus d'un site, les cartes sont groupées sous le nom de leur site. Le point près du nom est vert quand le DNS répond, rouge quand il ne répond pas et gris quand le Pi est injoignable ou n'a rien envoyé depuis 5 minutes.
+
+| Section | Ce que vous voyez |
+|---|---|
+| État | Si le DNS répond, et la part des vérifications réussies sur la période § Le dernier exercice de basculement et l'état de keepalived § Temps de résolution, durée de fonctionnement et dernière mesure |
+| Mises à jour | Versions de Pi-hole et mises à niveau en attente § nebula-sync, paquets système et conteneurs Docker § La fenêtre de maintenance, la dernière tâche et les boutons de tâches |
+| Températures, Alimentation et refroidissement | Température du processeur et du SSD, bridage § Ventilateur, tension d'entrée et consommation sur un Pi 5, énergie consommée |
+| Réseau, Serveurs DNS | Liaison Ethernet et source d'alimentation § Où Pi-hole envoie ses questions § dnscrypt-proxy avec chaque serveur chiffré, son temps de réponse et le plus rapide |
+| Listes de blocage, Requêtes | Domaines bloqués et dernière mise à jour de gravity § Requêtes et part bloquée sur la période, comptées en direct toutes les 15 secondes § Domaines les plus bloqués et appareils les plus actifs |
+| État du stockage, Sauvegardes | Écritures et erreurs de la carte SD, usure et erreurs du SSD § La dernière sauvegarde de configuration, où elle a été copiée, Télécharger et Sauvegarder maintenant |
+| Matériel, Périphériques | Modèle, carte, processeur, mémoire, firmware, stockage et système § Appareils USB et PCIe, HAT, écrans, caméras, Wi-Fi, Bluetooth et ports réseau |
+
+### Sur un téléphone
+
+Sur un écran étroit, la page commence par une ligne par Pi : le point, si le DNS répond, la température et si des mises à jour attendent. Touchez une ligne pour aller à sa carte. Les sections des cartes sont repliées sous leurs titres, touchez un titre pour l'ouvrir ou le fermer. La page se souvient des sections ouvertes. Les boutons de période sont sur une ligne qui défile latéralement.
+
+### Graphiques
+
+Choisissez une période en haut, de 6 heures à un an, ou vos propres dates. Les périodes de plus de 8 jours montrent des moyennes horaires, et la valeur la plus haute de chaque légende reste le vrai pic. Passez le pointeur sur un graphique pour lire les valeurs exactes.
+
+- **Requêtes dans le temps** montre les requêtes de tous les Pi ensemble par heure, ou par jour pour les longues périodes, avec la part bloquée.
+- **Température** montre chaque Pi avec les lignes d'avertissement et d'alarme.
+- **Réponses DNS** montre une bande verte, rouge ou grise par Pi. Gris signifie aucune donnée, en général parce que le Pi était éteint ou redémarrait.
+- **Temps de résolution** montre, pour chaque Pi, le temps qu'il met à résoudre un nom jamais vu.
+- **Services DNS publics** montre Quad9, Google et Cloudflare testés depuis votre ligne, en chiffré et sur le port 53 ordinaire. Les marques rouges en bas sont des tests sans réponse. Si les tests chiffrés répondent et ceux du port 53 échouent, quelque chose sur votre ligne bloque le DNS ordinaire.
+
+### Appareils bavards, événements et icône de l'onglet
+
+**Appareils bavards sur cette période** liste tout appareil qui demande le même nom bloqué des centaines de fois par jour, et tout appareil qui recherche par nom chaque adresse de votre réseau, comme le fait un scanner réseau. Chaque ligne dit ce qui le cause généralement et que faire. Cliquez sur un appareil pour voir les noms qu'il demande le plus.
+
+Le tableau du bas liste les pannes, lacunes, redémarrages et basculements de la période. L'onglet du navigateur montre un point par Pi aux couleurs des cartes, et son titre compte les Pi qui demandent de l'attention.
+
+## Les tâches et leurs protections {#tasks}
+
+Toute tâche qui peut interrompre le DNS ne démarre que si un autre Pi du même site répond au DNS, et une seule tâche tourne à la fois sur un site. Les Pi qui prennent le relais sont tirés des paramètres du Pi lui-même, si bien qu'une page web ne peut pas détourner la vérification. Les opérateurs et les admins peuvent lancer des tâches, les lecteurs non.
+
+| Bouton | Ce qui se passe | Protections |
+|---|---|---|
+| Actualiser | Une nouvelle mesure de ce Pi. | Pas de connexion nécessaire § Au plus toutes les 15 secondes |
+| Mettre à jour gravity maintenant | Télécharge de nouveau les listes de blocage. Le DNS continue de fonctionner. | Pas dans les 5 minutes suivant la dernière mise à jour § Pas pendant une autre tâche |
+| Mettre à niveau Pi-hole | Lance `pihole -up`. Le DNS de ce Pi s'arrête une à deux minutes. | Un autre Pi du site répond au DNS § Vérifie le DNS ensuite |
+| Rechercher des mises à jour | Actualise les listes de paquets, n'installe rien. | Mêmes vérifications |
+| Installer les mises à jour système | Une mise à niveau complète qui garde vos fichiers de configuration. | Un autre Pi du site répond au DNS § Indique quand un redémarrage est nécessaire |
+| Mettre à jour le firmware de démarrage | Sur un Pi 4 ou Pi 5, écrit un firmware plus récent pendant un redémarrage. Affiché seulement si une mise à jour existe. | Un autre Pi du site répond au DNS § Ne coupez pas le courant pendant ce redémarrage |
+| Mettre à jour les conteneurs | Tire des images plus récentes pour chaque conteneur Docker Compose et redémarre ceux qui ont changé. | Un autre Pi du site répond au DNS § Vérifie le DNS ensuite |
+| Synchroniser maintenant | Sur le Pi qui fait tourner nebula-sync, copie aussitôt paramètres, listes et enregistrements DNS locaux vers les autres Pi. | Attend que nebula-sync signale la réussite § Vérifie ensuite que chaque autre Pi du site répond |
+| Exercice de basculement | Sur le Pi qui détient l'adresse partagée, mesure la reprise, voir [Prouver la résilience](#proof). | keepalived est toujours relancé |
+| Mettre à jour le tableau de bord | Installe la dernière version de DNS Pair Watch depuis GitHub, en gardant tout ce que vous avez réglé. | N'installe qu'une version signée avec la clé de publication § Le DNS n'est pas affecté |
+| Serveurs proxy, Appliquer | Choisit les serveurs chiffrés que dnscrypt-proxy peut utiliser. | Remet la liste précédente si le DNS ne répond pas ensuite |
+| Redémarrer | Redémarre le Pi. Il est hors réseau environ une minute. | Un autre Pi du site répond au DNS |
+| Sauvegarder maintenant, Télécharger | Fait une sauvegarde Teleporter, ou télécharge l'une des 14 dernières. | Les sauvegardes ne sont lisibles que par le tableau de bord |
+
+Mettez à jour un Pi, attendez que sa carte affiche terminé, et seulement ensuite le suivant. La page refuse une deuxième tâche tant qu'une autre tourne. Un Pi seul sur son site peut toujours faire des sauvegardes et mettre à jour le tableau de bord, mais les tâches qui interrompent le DNS attendent qu'il ait un partenaire. Le bouton **Pi-hole** de chaque carte ouvre l'interface web Pi-hole de ce Pi. **Terminal** ouvre le terminal de votre ordinateur avec `ssh` vers ce Pi, avec l'utilisateur SSH des paramètres.
+
+## Langue et couleurs {#language}
+
+Le tableau de bord et cette aide existent en anglais, allemand, français, italien et espagnol. Choisissez la langue en bas du menu, chaque navigateur retient son choix. La première fois, la page suit la langue de votre navigateur. Dates, nombres et durées suivent la langue. Les noms, domaines et adresses venant des Pi restent tels quels. Clair, Sombre ou Système règle les couleurs.
+
+@ Administration
+
+## Paramètres {#settings}
+
+Ouvrez **Paramètres** dans le menu. L'enregistrement nécessite un admin. Chaque Pi garde sa propre copie des paramètres, enregistrez donc sur chaque Pi.
+
+| Paramètre | À quoi il sert |
+|---|---|
+| Nom | Comment le Pi s'appelle sur sa carte et dans les graphiques. |
+| Rôle | Un court libellé comme Master ou Backup, utilisé dans les légendes, les boutons et le tableau des événements. |
+| Adresse | L'adresse IPv4 ou IPv6 fixe du Pi. Les adresses IPv6 s'écrivent comme d'habitude, par exemple `fd00::10`. |
+| Utilisateur SSH | L'utilisateur du bouton Terminal, par exemple `pi`. |
+| Site | Le lieu auquel appartient le Pi. Les Pi d'un même site se remplacent. |
+| Adresse partagée | Une par site : l'adresse keepalived que votre routeur distribue comme serveur DNS et qui passe à un autre Pi du site quand l'un tombe en panne. Laissez vide si vous n'en utilisez pas. |
+| Températures d'avertissement et d'alarme | À partir de l'avertissement, les valeurs s'affichent en rouge. L'alarme est une ligne sur le graphique et le seuil des alertes. Un Pi se bride à 80 °C. |
+| Port et HTTPS | Où le tableau de bord écoute et s'il chiffre. Les changer redémarre le tableau de bord, et la page passe à la nouvelle adresse. |
+| Chacun doit se connecter | Cache le tableau de bord à toute personne non connectée. |
+
+**Ajouter un Pi** ajoute un Pi, jusqu'à huit, et **Retirer ce Pi** en retire un. Un nouveau nom de site reçoit aussitôt son propre champ d'adresse partagée.
+
+## Utilisateurs, rôles et connexion à deux facteurs {#users}
+
+Quiconque modifie quelque chose se connecte sous son propre nom, pour que le journal d'audit montre qui a fait quoi. **Se connecter** vous connecte sur chaque Pi pour 12 heures. La session est gardée dans ce navigateur et envoyée avec chaque requête, jamais comme cookie, si bien qu'aucun autre site ne peut agir en votre nom.
+
+| Rôle | Peut |
+|---|---|
+| lecteur | Voir le tableau de bord |
+| opérateur | Tout ce qu'un lecteur peut § Lancer des tâches, redémarrer un Pi, synchroniser, faire et télécharger des sauvegardes |
+| admin | Tout ce qu'un opérateur peut § Modifier paramètres et certificats § Gérer utilisateurs, alertes, sauvegardes, maintenance et intégrations § Lire et exporter le journal d'audit |
+
+Un admin gère les utilisateurs sous **Utilisateurs**. Chaque modification est enregistrée sur chaque Pi. Il y a toujours au moins un admin, et personne ne peut se supprimer soi-même. Les mots de passe ont au moins 8 caractères et ne sont stockés que sous forme de hachages PBKDF2 salés. Cinq mots de passe erronés bloquent cet utilisateur 15 minutes, et dix depuis une adresse bloquent cette adresse. Un admin peut lever un blocage sous **Utilisateurs**.
+
+### Connexion à deux facteurs
+
+Sous **Mon compte**, chacun peut ajouter à son mot de passe un code d'une application d'authentification : Microsoft Authenticator, Google Authenticator, 1Password et toute application qui affiche des codes à six chiffres. Appuyez sur **Configurer la connexion à deux facteurs**, puis dans Microsoft Authenticator choisissez **Ajouter un compte**, **Autre compte** et scannez le code, ou choisissez **Entrer le code manuellement** et tapez la clé. Saisissez le code affiché par l'application pour l'activer.
+
+La page affiche alors huit codes de récupération, une seule fois. Gardez-les en lieu sûr : chacun vous connecte une fois à la place d'un code si vous perdez votre téléphone. Un code de l'application n'est accepté qu'une fois et pendant environ une minute, les horloges des Pi doivent donc être justes. Un admin peut désactiver la connexion à deux facteurs de quelqu'un sous **Utilisateurs**.
+
+### Mot de passe oublié ou compte bloqué
+
+Sur le Pi, définissez un nouveau mot de passe admin et levez tous les blocages, puis faites de même sur les autres Pi :
+
+```
+sudo DPW_PASSWORD='a-new-password' python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
+sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin
+```
+
+## Alertes {#alerts}
+
+Un admin règle les alertes sous **Alertes** et les enregistre sur chaque Pi. Chaque Pi vérifie une fois par minute si le DNS répond sur lui-même et sur chaque autre Pi, s'il chauffe au-delà de la ligne d'alarme, si l'adresse partagée est passée chez lui, si nebula-sync a échoué, si son stockage signale de l'usure ou des erreurs, si une fenêtre de maintenance a échoué et si un certificat expire dans les trois semaines. Comme chaque Pi surveille les autres, une alerte arrive même quand un Pi est complètement hors service, et un seul Pi l'envoie : le premier de la liste qui répond encore.
+
+Un problème reçoit un message, un rappel toutes les quelques heures tant qu'il dure, et un message de retour à la normale quand il se termine. Une période de silence et un plafond horaire empêchent une mauvaise heure d'inonder votre téléphone. **Envoyer un test** vérifie les canaux enregistrés.
+
+| Canal | Comment le configurer |
+|---|---|
+| ntfy | Installez l'application ntfy et abonnez-vous à un sujet difficile à deviner § Saisissez le même sujet ici, le serveur reste https://ntfy.sh si vous n'avez pas le vôtre |
+| Telegram | Écrivez à @BotFather, envoyez /newbot et copiez le jeton § Envoyez un message à votre bot, ouvrez https://api.telegram.org/bot<token>/getUpdates et copiez l'ID de chat |
+| E-mail | Toute boîte qui permet SMTP, par exemple smtp.office365.com, port 587 avec STARTTLS § Beaucoup de fournisseurs exigent un mot de passe d'application |
+| WhatsApp | Utilise CallMeBot, une passerelle gratuite pour usage personnel § Ajoutez +34 644 66 32 62 à vos contacts et envoyez-lui : I allow callmebot to send me messages § Saisissez la clé API de sa réponse et votre numéro avec l'indicatif du pays |
+
+Jetons, mots de passe et clés restent sur les Pi et s'affichent en étoiles sur la page. Chaque alerte envoyée, et chaque échec d'envoi, figure dans le journal d'audit.
+
+## Des sauvegardes en plusieurs lieux {#backups}
+
+Chaque Pi garde ses 14 dernières sauvegardes de configuration sur son propre disque. Cette copie disparaît avec le disque, c'est pourquoi un admin peut ajouter jusqu'à six destinations sous **Sauvegardes**. Chaque sauvegarde, celle de la nuit et **Sauvegarder maintenant**, est copiée vers chaque destination activée, et chaque copie est vérifiée à son arrivée. **Tester** envoie un petit fichier, le vérifie et le supprime. Chaque destination garde les copies les plus récentes de chaque Pi, 30 sauf autre choix, si bien que tous les Pi peuvent partager un dossier.
+
+| Destination | Comment la configurer |
+|---|---|
+| Partage NAS (SMB) | Créez sur le NAS un dossier partagé et un utilisateur qui peut y écrire § Saisissez l'adresse du NAS, le partage, le dossier, l'utilisateur et le mot de passe |
+| Autre machine (rsync via ssh) | Enregistrez la destination une fois, puis rouvrez Sauvegardes : la clé de chaque Pi s'affiche § Ajoutez cette ligne à `~/.ssh/authorized_keys` de l'utilisateur sur cette machine, puis appuyez sur Tester |
+| Cloud (rclone) | Sur le Pi : `sudo apt install rclone`, puis `sudo rclone config` et créez un remote § Pour SharePoint ou OneDrive choisissez onedrive, répondez Non à la configuration automatique, lancez `rclone authorize "onedrive"` sur votre ordinateur et recollez le résultat § Google Drive, Dropbox, S3, Backblaze et bien d'autres fonctionnent de la même façon |
+| Un dossier sur ce Pi | Une clé USB ou un second disque sous /mnt ou /media § Protège d'un fichier endommagé, pas de la perte du Pi |
+
+Cochez **Chiffrer avant de quitter le Pi** pour toute destination que vous ne contrôlez pas entièrement. La copie est alors chiffrée en AES 256 avec votre phrase secrète, et seule cette phrase l'ouvre :
+
+```
+openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip
+```
+
+Gardez la phrase secrète ailleurs que sur les Pi.
+
+## Fenêtre de maintenance {#maint}
+
+Sous **Maintenance**, un admin choisit un jour, une heure et les mises à jour qui tournent alors : mises à jour système, Pi-hole, conteneurs Docker, firmware de démarrage et DNS Pair Watch lui-même. Chaque passage commence par une sauvegarde de configuration et se termine par un redémarrage quand les mises à jour l'exigent.
+
+Sur chaque site, les Pi passent l'un après l'autre. Les Pi qui ne servent pas le réseau passent d'abord, celui qui détient l'adresse partagée en dernier. Chaque Pi suivant commence après l'attente réglée, 45 minutes par défaut, et seulement quand chaque Pi avant lui a fini en bonne santé et répond au DNS. Sinon il saute cette fenêtre, et une alerte dit pourquoi. Une étape en échec arrête le passage de ce Pi. Les sites ne s'attendent pas. Chaque carte montre comment s'est passée sa dernière fenêtre, et chaque étape figure dans le journal d'audit.
+
+## Historique des paramètres {#history}
+
+Chaque modification enregistrée dans Paramètres, Alertes, Sauvegardes, Maintenance et Intégrations garde une version, les 60 dernières sur chaque Pi. Sous **Historique des paramètres**, vous voyez qui a changé quoi et quand, comparez toute version avec maintenant et la restaurez. Restaurer garde d'abord les paramètres actuels comme version, vous pouvez donc toujours revenir en arrière. **Exporter les paramètres** les télécharge en fichier, et **Importer un fichier** applique un tel fichier à chaque Pi, ce qui est aussi le moyen le plus rapide de configurer de nouveaux Pi de la même façon. Mots de passe, jetons et clés ne quittent jamais les Pi : un fichier exporté contient des étoiles à la place, et une restauration ou un import garde ceux qui sont réglés. Les utilisateurs n'en font pas partie.
+
+@ Résilience et preuves
+
+## Basculement avec keepalived {#failover}
+
+Avec une adresse partagée, votre routeur distribue une seule adresse DNS, et keepalived la déplace vers un autre Pi quand celui qui la détient tombe en panne. DNS Pair Watch peut la mettre en place pour vous. Lancez l'installateur avec `DPW_FAILOVER=1` sur chaque Pi du site :
+
+```
+sudo DPW_FAILOVER=1 DPW_PASSWORD='...' bash install.sh
+```
+
+Il installe keepalived et écrit `/etc/keepalived/keepalived.conf` à partir des paramètres. Le premier Pi du site dans les paramètres est le principal. Les autres sont des secours, dans l'ordre de la liste. Les Pi se parlent directement, sans multicast. Toutes les quelques secondes, keepalived lance une vérification qui ne compte un Pi comme sain que tant que `pihole-FTL` tourne et répond à une question DNS. Un Pi dont le DNS s'est arrêté cède donc l'adresse même si le Pi lui-même tourne encore. Le Pi principal reprend l'adresse 60 secondes après être redevenu sain, pour qu'elle ne fasse pas d'aller-retour.
+
+> La sécurité passe d'abord, car une erreur coupe le DNS de toute la maison. La mise en place refuse de démarrer quand l'adresse partagée répond déjà sur le réseau et que ce n'est pas l'un de vos Pi. Elle n'écrase jamais une configuration keepalived qu'elle n'a pas écrite, sauf si vous réglez `DPW_FAILOVER_REPLACE=1`, et elle en garde alors une copie à côté. Testez-la sur vos Pi, puis faites un exercice de basculement.
+
+La ligne **keepalived** de chaque carte indique si le Pi détient l'adresse partagée, est en attente ou en défaut, et si keepalived a été configuré par DNS Pair Watch ou par vous. `install.sh --uninstall` retire une configuration qu'il a écrite, remet celle que vous aviez avant et laisse intacte une configuration qu'il n'a pas créée. Pour voir ce que la mise en place ferait sans rien changer :
+
+```
+sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check
+```
+
+Le basculement DHCP n'en fait pas partie. nebula-sync copie les paramètres de Pi-hole entre les Pi.
+
+## Prouver la résilience {#proof}
+
+### Exercice de basculement
+
+Sur le Pi qui détient l'adresse partagée, **Exercice de basculement** met keepalived en pause et mesure le temps qu'un autre Pi met à répondre au DNS sur l'adresse partagée. Il attend cinq secondes pour confirmer que le DNS tient, relance keepalived et mesure le retour. keepalived est toujours relancé, quoi qu'il arrive. La carte montre le dernier exercice. Faites-le une fois par mois : il transforme « ça devrait basculer » en un résultat mesuré.
+
+### Rapport de disponibilité
+
+Sous **Rapport**, un admin choisit un mois et voit, ou télécharge en PDF, la disponibilité DNS, chaque panne avec sa durée, le temps moyen de rétablissement, chaque déplacement d'une adresse partagée, chaque exercice de basculement et chaque tâche de maintenance et modification de tous les journaux d'audit. Un site compte comme disponible dans une tranche de 2 minutes quand au moins un de ses Pi a répondu à sa vérification DNS. Avec plusieurs sites, le service ne compte comme disponible que si chaque site qui a rendu compte était disponible, et le rapport montre aussi chaque site. Une empreinte SHA-256 des chiffres est inscrite au journal d'audit quand le PDF est créé, pour qu'une copie puisse être vérifiée plus tard. Pour un rapport complet, chaque Pi doit être joignable et vous devez être connecté sur chacun.
+
+### Supervision et SIEM
+
+Chaque Pi sert des métriques Prometheus sur `/metrics` : DNS disponible, temps de résolution, température, adresse partagée, requêtes des dernières 24 heures, sauvegardes, nebula-sync et intégrité du journal d'audit. Sous **Intégrations**, un admin crée un jeton de métriques que Prometheus envoie comme jeton Bearer. Là, chaque entrée d'audit peut aussi partir par syslog (RFC 5424, UDP ou TCP) vers Wazuh, Splunk, Graylog ou un autre SIEM, ce qui garde aussi une copie du journal d'audit hors des Pi.
+
+## Le journal d'audit {#audit}
+
+Chaque Pi enregistre chaque connexion, échec de connexion et blocage, chaque tâche avec qui l'a demandée et comment elle s'est terminée, chaque modification de paramètres, d'utilisateurs et de certificats, chaque téléchargement de sauvegarde et chaque mise à jour. Chaque entrée porte le hachage de la précédente, si bien que modifier, supprimer ou insérer une entrée rompt la chaîne à partir de ce point. **Journal d'audit** montre les entrées les plus récentes avec le résultat de cette vérification, et exporte tout le registre en CSV ou en lignes JSON. Gardez des exports réguliers ailleurs : quelqu'un avec tous les droits sur un Pi pourrait réécrire sa chaîne, mais pas les copies que vous détenez déjà.
+
+@ Sécurité
+
+## HTTPS et l'autorité de certification privée {#https}
+
+Sans HTTPS, le tableau de bord et votre mot de passe circulent en clair sur votre réseau. C'est acceptable sur un réseau privé de confiance, et HTTPS vaut mieux dès que d'autres personnes ou des appareils invités le partagent.
+
+Cochez **Utiliser HTTPS** dans Paramètres et enregistrez sur chaque Pi. Chaque Pi crée alors sa propre petite autorité de certification et signe un certificat pour ses propres adresses et l'adresse partagée de son site. L'autorité ne peut garantir que des adresses de vos réseaux domestiques et les noms propres de ce Pi, si bien que même quelqu'un qui la volerait ne pourrait imiter aucun autre site. Le Pi renouvelle son certificat un mois avant son expiration, et les appareils qui font confiance à l'autorité acceptent le nouveau sans avertissement.
+
+### Faire confiance à chaque Pi une fois
+
+Ouvrez chaque Pi une fois en HTTPS et acceptez l'avertissement. Puis, dans Paramètres, utilisez **Télécharger l'autorité de certification** pour chaque Pi et faites confiance à ce fichier sur chaque appareil. Vérifiez que l'empreinte SHA-256 affichée correspond à celle que montre votre appareil.
+
+| Appareil | Étapes |
+|---|---|
+| Mac | Double-cliquez sur le fichier, Trousseaux d'accès l'ajoute § Double-cliquez sur DNS Pair Watch CA, ouvrez Se fier, réglez Lors de l'utilisation de ce certificat sur Toujours approuver § Quittez le navigateur et rouvrez le tableau de bord |
+| iPhone ou iPad | Ouvrez le lien dans Safari et autorisez le téléchargement § Réglages, Général, VPN et gestion de l'appareil, installez le profil § Réglages, Général, Informations, Réglages des certificats, activez la confiance totale |
+| Windows | Double-cliquez sur le fichier, Installer le certificat, Utilisateur actuel § Placez-le dans Autorités de certification racines de confiance § Redémarrez le navigateur |
+
+Après avoir changé l'adresse d'un Pi, appuyez sur **Créer de nouveaux certificats**. Une adresse sur le même réseau domestique garde la même autorité. Un certificat ne nomme que des adresses que son autorité peut garantir. Pour couvrir des adresses IPv6 avec une autorité créée avant la version 30, supprimez `/var/lib/dnspairwatch/tls/ca.pem` et `ca.key` sur ce Pi, appuyez sur **Créer de nouveaux certificats** et faites de nouveau confiance à la nouvelle autorité.
+
+Pour utiliser votre propre certificat, installez-le avec `DPW_CERT` et `DPW_KEY`. Un Pi qui ne peut pas charger son certificat revient au HTTP simple, si bien que vous pouvez toujours l'atteindre.
+
+## Versions signées {#signed}
+
+Chaque version porte une signature, `install.sh.sig`, faite avec la clé de publication de DNS Pair Watch. Chaque Pi garde la moitié publique de cette clé, et **Mettre à jour le tableau de bord** ainsi que la fenêtre de maintenance n'installent un téléchargement que si sa signature correspond. Pour vérifier à la main un installateur téléchargé :
+
+```
+echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig < install.sh
+```
+
+La réponse doit être Good "dpw-release" signature. L'empreinte de la clé est `SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s`.
+
+## Le voir hors de chez soi {#remote}
+
+N'ouvrez jamais le port du tableau de bord vers Internet sur votre routeur. Utilisez plutôt une liaison réseau privée. Tailscale convient bien : installez-le sur un Pi, annoncez votre réseau domestique comme route de sous-réseau, approuvez-la et installez Tailscale sur votre ordinateur portable ou téléphone. Un VPN WireGuard sur votre routeur fait de même. Des Pi sur des sites différents ont aussi besoin d'une telle liaison entre eux, pour se voir et se surveiller.
+
+Pour ouvrir le tableau de bord comme une application : dans Safari sur Mac **Fichier**, **Ajouter au Dock**, dans Chrome **Caster, enregistrer et partager**, **Créer un raccourci**, **Ouvrir dans une fenêtre**, dans Edge **Applications**, **Installer ce site en tant qu'application**, et sur iPhone **Partager**, **Sur l'écran d'accueil**.
+
+## Vos données {#data}
+
+- Tout reste sur vos Pi, dans `/var/lib/dnspairwatch`. Rien n'est envoyé à l'auteur ni à aucun autre service.
+- Les mesures sont gardées environ 13 mois, moins de 20 Mo par Pi.
+- Les décomptes de requêtes sont lus dans la base de Pi-hole sans la modifier. Le service web peut lire ce seul fichier et rien d'autre de Pi-hole.
+- Le seul trafic que les Pi créent hors de votre réseau est une requête de test toutes les 2 minutes et les tests de trois services DNS publics toutes les 5 minutes. Ils contactent GitHub seulement quand vous mettez à jour le tableau de bord.
+- Votre navigateur demande à GitHub, une fois par chargement de page, si une version plus récente existe, sans aucune information sur vous ou vos Pi.
+
+@ Référence
+
+## L'autodiagnostic {#doctor}
+
+Sur n'importe quel Pi, lancez :
+
+```
+sudo dnspairwatch-doctor
+```
+
+Il passe en revue tout ce dont DNS Pair Watch dépend et indique pour chaque vérification ok, WARN ou FAIL, avec ce qu'il faut faire. Il vérifie les paramètres et si ce Pi y figure, Pi-hole et le DNS local, les services du tableau de bord, que le tableau de bord répond en IPv4 et en IPv6, les mesures et les détails, l'accès à la base des requêtes, l'horloge, le certificat, la clé de publication, les admins et le journal d'audit, l'espace disque, le DNS et la version de chaque autre Pi, keepalived, nebula-sync et les copies de sauvegarde. Il ne change rien. `--json` donne la même chose pour un script, et le code de sortie vaut 1 quand quelque chose est cassé. Lancez-le après l'installation, après une mise à jour et chaque fois que quelque chose semble anormal.
+
+## Dépannage {#trouble}
+
+### Une carte indique qu'un Pi est injoignable
+
+Vérifiez que le Pi est allumé et que son adresse dans Paramètres est juste. En HTTPS, ouvrez le lien de la carte et acceptez le certificat. Sur le Pi, `sudo dnspairwatch-doctor` montre ce qui ne va pas.
+
+### Une tâche indique qu'aucun autre Pi de ce site ne répond
+
+Les tâches qui interrompent le DNS ont besoin d'un autre Pi du même site qui répond au DNS. Vérifiez que l'autre Pi tourne et que les deux ont le même site dans Paramètres.
+
+### Les Pi montrent des paramètres ou des versions différents
+
+Lancez le même installateur sur chaque Pi, puis enregistrez les paramètres sur chaque Pi depuis une seule page.
+
+### Les mesures sont anciennes ou manquent
+
+`sudo /usr/local/bin/dnspairwatch-collect` prend une mesure à la main et affiche toute erreur.
+
+### Les codes à deux facteurs sont refusés
+
+L'horloge du Pi est probablement fausse. `timedatectl` l'affiche, et `sudo timedatectl set-ntp true` active la synchronisation de l'heure.
+
+### Chrome n'ouvre pas le tableau de bord
+
+Tapez l'adresse complète avec `https://`. Avec HTTPS, les Pi ne répondent plus en HTTP simple.
+
+### Une adresse IPv6 ne s'ouvre pas
+
+Écrivez-la entre crochets dans le navigateur, par exemple `http://[fd00::10]:8099`. Une adresse lien-local, qui commence par fe80, n'est pas utilisable.
+
+## Mettre à jour et désinstaller {#update}
+
+Pour mettre à jour, appuyez sur **Mettre à jour le tableau de bord** sur chaque carte quand une nouvelle version est sortie, ou lancez le nouveau `install.sh` sur chaque Pi, l'un après l'autre. Tout ce que vous avez réglé reste. Pour le retirer, lancez `sudo bash install.sh --uninstall`. Il retire les services et les programmes, ainsi qu'une configuration keepalived qu'il a créée. Votre historique et vos sauvegardes restent dans `/var/lib/dnspairwatch` jusqu'à ce que vous supprimiez ce dossier.
+
+## Référence des commandes {#commands}
+
+| Commande | Ce qu'elle fait |
+|---|---|
+| `sudo dnspairwatch-doctor` | L'autodiagnostic |
+| `sudo bash install.sh` | Installe ou met à jour |
+| `sudo bash install.sh --uninstall` | Retire DNS Pair Watch |
+| `sudo /usr/local/bin/dnspairwatch-collect` | Prend une mesure maintenant |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check` | Montre ce que ferait la mise en place du basculement |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock` | Lève tous les blocages de connexion |
+| `systemctl status dnspairwatch-web` | Montre si le tableau de bord tourne |
+
+## Glossaire {#glossary}
+
+| Mot | Signification |
+|---|---|
+| Site | Un lieu dont les Pi servent les mêmes appareils et se remplacent. |
+| Adresse partagée | L'adresse que le routeur distribue comme serveur DNS, détenue par un seul Pi du site à la fois. |
+| keepalived | Le programme qui déplace l'adresse partagée entre les Pi. |
+| Basculement | Le passage de l'adresse partagée à un autre Pi quand celui qui la détient tombe en panne. |
+| nebula-sync | Un outil séparé qui copie les paramètres de Pi-hole d'un Pi vers les autres. |
+| Gravity | La base des domaines bloqués de Pi-hole, reconstruite à partir des listes de blocage. |
+| Teleporter | La sauvegarde de configuration propre à Pi-hole. |
+| Journal d'audit | L'enregistrement de tout ce qui a été fait sur un Pi, chaque entrée liée à la précédente. |
+
+## Licence et soutien {#licence}
+
+DNS Pair Watch est © 2026 John Zeppos et publié sous licence MIT. Vous pouvez l'utiliser, le copier, le modifier et le partager, y compris commercialement, tant que la mention de droit d'auteur et la licence l'accompagnent. Il est fourni sans aucune garantie. Il a été écrit avec l'aide de l'IA selon la conception et sous la direction de John Zeppos.
+
+Pi-hole est une marque déposée de Pi-hole LLC. Ce projet n'est ni affilié à Pi-hole LLC ni approuvé par elle. Si DNS Pair Watch vous est utile, pensez à soutenir aussi Pi-hole.
+
+Questions, idées et rapports de bogues sont les bienvenus sur la [page du projet sur GitHub](https://github.com/JZep2025/DNS-Pair-Watch). Vous pouvez soutenir la suite du travail sur [buymeacoffee.com/jzeppos](https://buymeacoffee.com/jzeppos).

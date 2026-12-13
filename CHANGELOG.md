@@ -1,5 +1,16 @@
 # Changes
 
+## Version 30, 13 December 2026
+
+* More than two Pis and more than one place: up to eight Pis, each at a site such as Home or Office. Pis at the same site cover for each other, and each site may have its own shared address. The cards are grouped by site, the top panel shows who serves each site, and the report counts availability per site. Settings has Add a Pi and Remove this Pi. Two Pi setups work as before.
+* The Pis that keep DNS going while a task runs are now taken from the settings on the Pi itself, never from the page. Only the first Pi that still answers reports another Pi as down, so one outage gives one message.
+* The maintenance window rolls through each site one Pi after the other, the Pi serving the network last.
+* IPv6: Pis and shared addresses may have IPv6 addresses, the dashboard listens on IPv6 and IPv4, and certificates cover IPv6 addresses. Closes #2.
+* Optional failover setup: run the installer with DPW_FAILOVER=1 and it installs keepalived and writes its configuration from the settings, with a health check that hands the shared address on when Pi-hole stops answering. It refuses to run when the shared address is already used by another device, never overwrites a keepalived setup it did not write, and the uninstaller puts back what was there. Each card shows the keepalived state. Issue #4 stays open until this is tested on two real Pis.
+* A compact view for phones: one line per Pi at the top, card sections that fold and stay as you left them, and the period buttons in one row that scrolls sideways. Closes #14.
+* The self check, sudo dnspairwatch-doctor, goes through everything DNS Pair Watch relies on and says what to do about anything wrong.
+* Spanish, as the fifth language of the dashboard. The help is rewritten as a full manual in English, German, French, Italian and Spanish, with contents, search and a print layout, and opens in the language chosen on the dashboard. Closes #1.
+
 ## Version 29, 13 December 2026
 
 * The dashboard speaks German, French and Italian as well as English. Choose the language at the bottom of the left menu, and each browser remembers its choice. The first time, it follows the browser's own language.
