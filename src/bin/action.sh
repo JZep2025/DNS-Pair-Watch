@@ -14,6 +14,9 @@ rm -f "$R"
 field() { echo "$req" | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
 action=$(field action)
 peer=$(field peer | tr -dc '0-9.')
+servers=$(echo "$req" | python3 -c 'import json, re, sys
+s = json.load(sys.stdin).get("servers") or []
+print(",".join(x for x in s if isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", x)))' 2>/dev/null)
 state() {
   python3 - "$S" "$@" <<'PY'
 import json, os, sys
@@ -28,7 +31,7 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|reboot|backup) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|reboot|backup) ;; *) exit 0 ;; esac
 start=$(date +%s)
 if [ "$action" != backup ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
@@ -131,6 +134,31 @@ case "$action" in
       sleep 15
       probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
       [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
+    ;;
+  proxy-servers)
+    # choose which encrypted servers dnscrypt-proxy uses, from those its configuration already defines
+    T=/etc/dnscrypt-proxy/dnscrypt-proxy.toml
+    avail=$(sed -nE "s/^[[:space:]]*\[static\.'([^']+)'\].*/\1/p; s/^[[:space:]]*\[static\.\"([^\"]+)\"\].*/\1/p" "$T" 2>/dev/null)
+    bad=
+    for s in ${servers//,/ }; do printf '%s\n' "$avail" | grep -qxF "$s" || bad="$bad $s"; done
+    if [ ! -f "$T" ] || ! grep -qE '^server_names[[:space:]]*=' "$T"; then
+      st=failed; note="no dnscrypt-proxy configuration with a server_names line was found"
+    elif [ -z "$servers" ] || [ -n "$bad" ]; then
+      st=failed; note="not servers this proxy knows:${bad:- none ticked}"
+    else
+      cp "$T" "$D/dnscrypt-proxy.toml.before"
+      list=$(printf '%s' "$servers" | sed "s/[^,][^,]*/'&'/g; s/,/, /g")
+      sed -i -E "s/^server_names[[:space:]]*=.*/server_names = [$list]/" "$T"
+      systemctl restart dnscrypt-proxy >> "$LOG" 2>&1
+      sleep 4
+      if dig +time=3 +tries=3 -p 5053 @127.0.0.1 example.com A 2>/dev/null | grep -q "status: NOERROR" && probe 127.0.0.1; then
+        st=done; note="the encrypted proxy now uses ${servers//,/, }"
+      else
+        cp "$D/dnscrypt-proxy.toml.before" "$T"
+        systemctl restart dnscrypt-proxy >> "$LOG" 2>&1
+        st=failed; note="DNS did not answer with the new servers, so the previous list was put back"
+      fi
     fi
     ;;
   backup)

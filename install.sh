@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 18 (2026-12-12).
+# DNS Pair Watch for Pi-hole, installer version 19 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -19,7 +19,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=18
+VERSION=19
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -249,7 +249,7 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "reboot", "backup"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "reboot", "backup"}
 NO_PEER = {"backup", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
@@ -728,10 +728,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = peer.split(".") if isinstance(peer, str) else []
         if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
+        req = {"action": action, "peer": peer}
+        if action == "proxy-servers":
+            servers = body.get("servers")
+            if (not isinstance(servers, list) or not 1 <= len(servers) <= 8
+                    or not all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", s) for s in servers)):
+                return self._json(400, {"error": "Tick between one and eight encrypted servers"})
+            req["servers"] = servers
         if busy(now):
             return self._json(409, {"error": "This Pi is busy with another task right now"})
         with open(os.path.join(SPOOLDIR, "action.request"), "w") as f:
-            json.dump({"action": action, "peer": peer}, f)
+            json.dump(req, f)
         return self._json(202, {"queued": int(now)})
 
     def _download(self, body):
@@ -1072,9 +1079,15 @@ info["probe_time"] = NOW
 TOML = "/etc/dnscrypt-proxy/dnscrypt-proxy.toml"
 if any(u.startswith("127.0.0.1#") for u in ups) or os.path.exists(TOML):
     info["proxy_state"] = sh("systemctl is-active dnscrypt-proxy") or "unknown"
-    names = re.search(r"^server_names\s*=\s*\[(.*?)\]", rd(TOML), re.M)
-    names = re.findall(r"'([^']+)'", names.group(1)) if names else []
+    toml = rd(TOML)
+    names = re.search(r"^server_names\s*=\s*\[(.*?)\]", toml, re.M)
+    names = re.findall(r"""['"]([^'"]+)['"]""", names.group(1)) if names else []
     pretty = {"quad9-ip": "Quad9", "google-ip": "Google", "cloudflare-ip": "Cloudflare"}
+    avail = re.findall(r"""^\s*\[static\.['"]([^'"]+)['"]\]""", toml, re.M)
+    lb = re.search(r"""^lb_strategy\s*=\s*['"]([^'"]+)['"]""", toml, re.M)
+    info["proxy_choice"] = {"available": [{"name": n, "label": pretty.get(n, n), "ms": probe.get(pretty.get(n, n), (None, None))[0],
+                                           "used": n in names} for n in avail],
+                            "strategy": lb.group(1) if lb else "p2"}
     res = []
     for n in names:
         label = pretty.get(n, n)
@@ -1505,6 +1518,9 @@ rm -f "$R"
 field() { echo "$req" | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
 action=$(field action)
 peer=$(field peer | tr -dc '0-9.')
+servers=$(echo "$req" | python3 -c 'import json, re, sys
+s = json.load(sys.stdin).get("servers") or []
+print(",".join(x for x in s if isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", x)))' 2>/dev/null)
 state() {
   python3 - "$S" "$@" <<'PY'
 import json, os, sys
@@ -1519,7 +1535,7 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|reboot|backup) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|reboot|backup) ;; *) exit 0 ;; esac
 start=$(date +%s)
 if [ "$action" != backup ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
@@ -1622,6 +1638,31 @@ case "$action" in
       sleep 15
       probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
       [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
+    ;;
+  proxy-servers)
+    # choose which encrypted servers dnscrypt-proxy uses, from those its configuration already defines
+    T=/etc/dnscrypt-proxy/dnscrypt-proxy.toml
+    avail=$(sed -nE "s/^[[:space:]]*\[static\.'([^']+)'\].*/\1/p; s/^[[:space:]]*\[static\.\"([^\"]+)\"\].*/\1/p" "$T" 2>/dev/null)
+    bad=
+    for s in ${servers//,/ }; do printf '%s\n' "$avail" | grep -qxF "$s" || bad="$bad $s"; done
+    if [ ! -f "$T" ] || ! grep -qE '^server_names[[:space:]]*=' "$T"; then
+      st=failed; note="no dnscrypt-proxy configuration with a server_names line was found"
+    elif [ -z "$servers" ] || [ -n "$bad" ]; then
+      st=failed; note="not servers this proxy knows:${bad:- none ticked}"
+    else
+      cp "$T" "$D/dnscrypt-proxy.toml.before"
+      list=$(printf '%s' "$servers" | sed "s/[^,][^,]*/'&'/g; s/,/, /g")
+      sed -i -E "s/^server_names[[:space:]]*=.*/server_names = [$list]/" "$T"
+      systemctl restart dnscrypt-proxy >> "$LOG" 2>&1
+      sleep 4
+      if dig +time=3 +tries=3 -p 5053 @127.0.0.1 example.com A 2>/dev/null | grep -q "status: NOERROR" && probe 127.0.0.1; then
+        st=done; note="the encrypted proxy now uses ${servers//,/, }"
+      else
+        cp "$D/dnscrypt-proxy.toml.before" "$T"
+        systemctl restart dnscrypt-proxy >> "$LOG" 2>&1
+        st=failed; note="DNS did not answer with the new servers, so the previous list was put back"
+      fi
     fi
     ;;
   backup)
@@ -1768,11 +1809,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=18" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=18">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=18">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=18">
-<link rel="manifest" href="manifest.json?v=18">
+<link rel="icon" href="favicon.ico?v=19" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=19">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=19">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=19">
+<link rel="manifest" href="manifest.json?v=19">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -1847,6 +1888,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .gbtn { border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 4px 10px;
           border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; }
   .rbtn { font-size: 12px; padding: 2px 9px; font-weight: 400; }
+  .pchk { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   a.tbtn { text-decoration: none; color: var(--text); display: inline-block; margin-left: 6px; }
   .gbtn:disabled { opacity: .5; cursor: default; }
   .linkbtn { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline;
@@ -2023,7 +2065,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "18", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "19", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -2052,7 +2094,8 @@ async function loadConfig() {
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
 const PINKEY = "dpw-pin";
-const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
+const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
+const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
   "docker-update": "Container update", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
@@ -2256,9 +2299,22 @@ function cards(now) {
     ["Pi-hole forwards to", c => lines(c.inf.upstreams)],
     ["Encrypted proxy", c => !c.inf.proxy_state ? "–" : `<span class="${c.inf.proxy_state === "active" ? "ok" : "bad"}">${esc(c.inf.proxy_state)}</span>`],
     ["Proxy servers", c => {
-      if (!c.inf.proxy_servers) return "–";
-      const l = c.inf.proxy_servers.split(", ").map(x => /no answer/.test(x) ? `<span class="bad">${esc(x)}</span>` : esc(x)).join("<br>");
-      return l + (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "");
+      const pc = c.inf.proxy_choice;
+      if (!pc || !pc.available.length) {
+        if (!c.inf.proxy_servers) return "–";
+        const l = c.inf.proxy_servers.split(", ").map(x => /no answer/.test(x) ? `<span class="bad">${esc(x)}</span>` : esc(x)).join("<br>");
+        return l + (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "");
+      }
+      // tick boxes for every server the proxy knows, the fastest marked, ticks kept until applied
+      const timed = pc.available.filter(s => s.ms != null).sort((a, b) => a.ms - b.ms);
+      const fastest = timed.length ? timed[0].name : null;
+      const sel = proxySel[c.i] || pc.available.filter(s => s.used).map(s => s.name);
+      const changed = proxySel[c.i] && proxySel[c.i].slice().sort().join() !== pc.available.filter(s => s.used).map(s => s.name).sort().join();
+      const boxes = pc.available.map(s => `<label class="pchk"><input type="checkbox" class="pbox" data-pi="${c.i}" value="${esc(s.name)}" ${sel.includes(s.name) ? "checked" : ""}> ${esc(s.label)} <span class="${s.ms == null ? "bad" : s.name === fastest ? "ok" : "muted"}">${s.ms == null ? "no answer" : Math.round(s.ms) + " ms"}</span>${s.name === fastest ? ` <span class="ok">fastest</span>` : ""}</label>`).join("<br>");
+      const slow = timed.length > 1 && sel.includes(timed[timed.length - 1].name) && timed[timed.length - 1].ms > 3 * timed[0].ms
+        ? `<br><span class="muted">${esc(timed[timed.length - 1].label)} is much slower from your line. The proxy already sends most questions to the two fastest it may use (strategy ${esc(pc.strategy)}), so keeping it mainly adds a spare.</span>` : "";
+      return boxes + `<br><span class="btnrow"><button class="gbtn pxbtn" data-pi="${c.i}" ${changed && sel.length ? "" : "disabled"}>Apply</button></span>` +
+        (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "") + slow;
     }],
     { cat: "Blocklists" },
     ["Domains blocked", c => c.inf.gravity_domains != null ? c.inf.gravity_domains.toLocaleString("en-GB") : "–"],
@@ -2676,20 +2732,23 @@ const ACTION_CONFIRM = {
   "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
   "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
   "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, PIN and history. DNS is not affected. Update the other Pi afterwards too.`,
+  "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
-async function runAction(i, act) {
+async function runAction(i, act, extra) {
   const p = PIS[i], other = PIS[1 - i];
   const pin = getPin(`PIN for ${p.name}`);
   if (!pin) return;
-  if (!confirm(ACTION_CONFIRM[act](p, other))) return;
+  const labels = extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
+  if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await fetch(p.base + "/api/action", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify({ action: act, peer: other.ip }) });
+    const r = await fetch(p.base + "/api/action", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {})) });
     const body = await r.json().catch(() => ({}));
     if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
     keepPin(pin);
+    if (act === "proxy-servers") proxySel[i] = null;
     st[i].action = { action: act, state: "queued", started: Date.now() / 1000 };
     render();
     fastPoll();
@@ -2727,7 +2786,14 @@ document.getElementById("cards").addEventListener("click", e => {
   if (b.classList.contains("rbtn")) refreshPi(+b.dataset.pi);
   else if (b.classList.contains("abtn")) runAction(+b.dataset.pi, b.dataset.act);
   else if (b.classList.contains("dbtn")) downloadBackup(+b.dataset.pi);
+  else if (b.classList.contains("pxbtn")) runAction(+b.dataset.pi, "proxy-servers", proxySel[+b.dataset.pi]);
   else updateGravity(+b.dataset.pi);
+});
+document.getElementById("cards").addEventListener("change", e => {
+  const x = e.target.closest(".pbox"); if (!x) return;
+  const i = +x.dataset.pi;
+  proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
+  render();
 });
 document.getElementById("pinopen").onclick = () => { document.getElementById("setpanel").hidden = true; document.getElementById("pinpanel").hidden = false; document.getElementById("pincur").focus(); };
 document.getElementById("pinclose").onclick = () => { document.getElementById("pinpanel").hidden = true; };
@@ -3031,7 +3097,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Temperatures</td><td><ul><li>Processor and SSD temperature</li><li>Whether the Pi is slowing itself down now</li></ul></td></tr>
   <tr><td>Power and cooling</td><td><ul><li>Fan and its speed</li><li>Input voltage and power draw on a Pi 5</li><li>Energy over the last 24 hours and today</li></ul></td></tr>
   <tr><td>Network</td><td><ul><li>Ethernet link speed</li><li>Power source, for example PoE</li></ul></td></tr>
-  <tr><td>DNS servers</td><td><ul><li>Where Pi-hole sends its questions</li><li>State and speed of dnscrypt-proxy when installed</li></ul></td></tr>
+  <tr><td>DNS servers</td><td><ul><li>Where Pi-hole sends its questions</li><li>State of dnscrypt-proxy when installed, with a tick box for each encrypted server it knows, its answer time from your line and the fastest one marked</li></ul></td></tr>
   <tr><td>Blocklists</td><td><ul><li>Number of blocked domains</li><li>Last gravity update and its button</li></ul></td></tr>
   <tr><td>Today</td><td><ul><li>Queries and the share blocked</li><li>Most blocked domains and busiest devices</li></ul></td></tr>
   <tr><td>Storage health</td><td><ul><li>SD card writes and card errors</li><li>SSD wear, errors and data written</li></ul></td></tr>
@@ -3062,6 +3128,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
   <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
   <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, PIN, history and backups. Enabled when a newer release exists.</td><td><ul><li>PIN</li><li>Checks that the download is a DNS Pair Watch installer before running it</li><li>DNS is not affected</li></ul></td></tr>
+  <tr><td>Proxy servers, Apply</td><td>Changes which of the encrypted servers dnscrypt-proxy may use. Only servers already defined in its configuration can be ticked. dnscrypt-proxy itself sends most questions to the two fastest servers it may use, so a slower one mostly serves as a spare.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Puts the previous list back if DNS does not answer afterwards</li></ul></td></tr>
   <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
   <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
@@ -4169,7 +4236,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "18", "date": "2026-12-12"}' > "$D/www/version.json"
+echo '{"version": "19", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

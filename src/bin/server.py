@@ -34,7 +34,7 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "reboot", "backup"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "reboot", "backup"}
 NO_PEER = {"backup", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
@@ -513,10 +513,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = peer.split(".") if isinstance(peer, str) else []
         if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
+        req = {"action": action, "peer": peer}
+        if action == "proxy-servers":
+            servers = body.get("servers")
+            if (not isinstance(servers, list) or not 1 <= len(servers) <= 8
+                    or not all(isinstance(s, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", s) for s in servers)):
+                return self._json(400, {"error": "Tick between one and eight encrypted servers"})
+            req["servers"] = servers
         if busy(now):
             return self._json(409, {"error": "This Pi is busy with another task right now"})
         with open(os.path.join(SPOOLDIR, "action.request"), "w") as f:
-            json.dump({"action": action, "peer": peer}, f)
+            json.dump(req, f)
         return self._json(202, {"queued": int(now)})
 
     def _download(self, body):

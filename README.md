@@ -16,6 +16,7 @@ A dashboard for people who run **two Pi-hole DNS servers** side by side, a main 
 * Temperature, throttling, fan speed, and on a Pi 5 the input voltage, power draw and daily energy
 * SD card wear and errors, SSD wear, errors and temperature
 * Pi-hole versions and waiting system updates, today's queries, the most blocked domains and the busiest devices
+* Which encrypted servers dnscrypt-proxy uses, chosen with tick boxes, with the fastest one from your line marked
 * Tests of Quad9, Google and Cloudflare from your line, encrypted and on ordinary port 53, so a line that blocks DNS stands out from a service that is down
 * Nightly Teleporter backups of the Pi-hole configuration, ready to download
 

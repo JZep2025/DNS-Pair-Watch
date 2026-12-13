@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=18" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=18">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=18">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=18">
-<link rel="manifest" href="manifest.json?v=18">
+<link rel="icon" href="favicon.ico?v=19" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=19">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=19">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=19">
+<link rel="manifest" href="manifest.json?v=19">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -85,6 +85,7 @@
   .gbtn { border: 1px solid var(--line); background: var(--card); color: var(--text); padding: 4px 10px;
           border-radius: 6px; cursor: pointer; font: inherit; font-size: 13px; }
   .rbtn { font-size: 12px; padding: 2px 9px; font-weight: 400; }
+  .pchk { display: inline-flex; align-items: center; gap: 5px; cursor: pointer; }
   a.tbtn { text-decoration: none; color: var(--text); display: inline-block; margin-left: 6px; }
   .gbtn:disabled { opacity: .5; cursor: default; }
   .linkbtn { border: 0; background: none; color: var(--muted); font: inherit; font-size: 12px; text-decoration: underline;
@@ -261,7 +262,7 @@ let showAll = false;
 const emptyState = () => ({ latest: null, info: null, gravity: null, action: null, backups: [], series: [], hourly: false, events: [], err: null });
 let st = [emptyState(), emptyState()];
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "18", APP_DATE = "2026-12-12";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "19", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -290,7 +291,8 @@ async function loadConfig() {
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
 const PINKEY = "dpw-pin";
-const ACTION_NAMES = { "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
+const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
+const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
   "docker-update": "Container update", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
@@ -494,9 +496,22 @@ function cards(now) {
     ["Pi-hole forwards to", c => lines(c.inf.upstreams)],
     ["Encrypted proxy", c => !c.inf.proxy_state ? "–" : `<span class="${c.inf.proxy_state === "active" ? "ok" : "bad"}">${esc(c.inf.proxy_state)}</span>`],
     ["Proxy servers", c => {
-      if (!c.inf.proxy_servers) return "–";
-      const l = c.inf.proxy_servers.split(", ").map(x => /no answer/.test(x) ? `<span class="bad">${esc(x)}</span>` : esc(x)).join("<br>");
-      return l + (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "");
+      const pc = c.inf.proxy_choice;
+      if (!pc || !pc.available.length) {
+        if (!c.inf.proxy_servers) return "–";
+        const l = c.inf.proxy_servers.split(", ").map(x => /no answer/.test(x) ? `<span class="bad">${esc(x)}</span>` : esc(x)).join("<br>");
+        return l + (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "");
+      }
+      // tick boxes for every server the proxy knows, the fastest marked, ticks kept until applied
+      const timed = pc.available.filter(s => s.ms != null).sort((a, b) => a.ms - b.ms);
+      const fastest = timed.length ? timed[0].name : null;
+      const sel = proxySel[c.i] || pc.available.filter(s => s.used).map(s => s.name);
+      const changed = proxySel[c.i] && proxySel[c.i].slice().sort().join() !== pc.available.filter(s => s.used).map(s => s.name).sort().join();
+      const boxes = pc.available.map(s => `<label class="pchk"><input type="checkbox" class="pbox" data-pi="${c.i}" value="${esc(s.name)}" ${sel.includes(s.name) ? "checked" : ""}> ${esc(s.label)} <span class="${s.ms == null ? "bad" : s.name === fastest ? "ok" : "muted"}">${s.ms == null ? "no answer" : Math.round(s.ms) + " ms"}</span>${s.name === fastest ? ` <span class="ok">fastest</span>` : ""}</label>`).join("<br>");
+      const slow = timed.length > 1 && sel.includes(timed[timed.length - 1].name) && timed[timed.length - 1].ms > 3 * timed[0].ms
+        ? `<br><span class="muted">${esc(timed[timed.length - 1].label)} is much slower from your line. The proxy already sends most questions to the two fastest it may use (strategy ${esc(pc.strategy)}), so keeping it mainly adds a spare.</span>` : "";
+      return boxes + `<br><span class="btnrow"><button class="gbtn pxbtn" data-pi="${c.i}" ${changed && sel.length ? "" : "disabled"}>Apply</button></span>` +
+        (c.inf.proxy_measured ? `<br><span class="muted">measured ${fmtClock(c.inf.proxy_measured)}</span>` : "") + slow;
     }],
     { cat: "Blocklists" },
     ["Domains blocked", c => c.inf.gravity_domains != null ? c.inf.gravity_domains.toLocaleString("en-GB") : "–"],
@@ -914,20 +929,23 @@ const ACTION_CONFIRM = {
   "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
   "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
   "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, PIN and history. DNS is not affected. Update the other Pi afterwards too.`,
+  "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
-async function runAction(i, act) {
+async function runAction(i, act, extra) {
   const p = PIS[i], other = PIS[1 - i];
   const pin = getPin(`PIN for ${p.name}`);
   if (!pin) return;
-  if (!confirm(ACTION_CONFIRM[act](p, other))) return;
+  const labels = extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
+  if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await fetch(p.base + "/api/action", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify({ action: act, peer: other.ip }) });
+    const r = await fetch(p.base + "/api/action", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {})) });
     const body = await r.json().catch(() => ({}));
     if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
     keepPin(pin);
+    if (act === "proxy-servers") proxySel[i] = null;
     st[i].action = { action: act, state: "queued", started: Date.now() / 1000 };
     render();
     fastPoll();
@@ -965,7 +983,14 @@ document.getElementById("cards").addEventListener("click", e => {
   if (b.classList.contains("rbtn")) refreshPi(+b.dataset.pi);
   else if (b.classList.contains("abtn")) runAction(+b.dataset.pi, b.dataset.act);
   else if (b.classList.contains("dbtn")) downloadBackup(+b.dataset.pi);
+  else if (b.classList.contains("pxbtn")) runAction(+b.dataset.pi, "proxy-servers", proxySel[+b.dataset.pi]);
   else updateGravity(+b.dataset.pi);
+});
+document.getElementById("cards").addEventListener("change", e => {
+  const x = e.target.closest(".pbox"); if (!x) return;
+  const i = +x.dataset.pi;
+  proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
+  render();
 });
 document.getElementById("pinopen").onclick = () => { document.getElementById("setpanel").hidden = true; document.getElementById("pinpanel").hidden = false; document.getElementById("pincur").focus(); };
 document.getElementById("pinclose").onclick = () => { document.getElementById("pinpanel").hidden = true; };

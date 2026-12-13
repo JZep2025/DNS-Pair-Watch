@@ -1,5 +1,9 @@
 # Changes
 
+## Version 19, 13 December 2026
+
+* Proxy servers: a tick box for every encrypted server dnscrypt-proxy knows, with its answer time from your line and the fastest one marked. Apply changes the list on that Pi, checks that DNS still answers and puts the previous list back if it does not.
+
 ## Version 18, 12 December 2026
 
 * SSD details: maker, model, NVMe version, the PCIe link the drive was built for and the link it runs at, each with its top data rate, and the firmware version.

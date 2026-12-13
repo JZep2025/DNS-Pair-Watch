@@ -231,9 +231,15 @@ info["probe_time"] = NOW
 TOML = "/etc/dnscrypt-proxy/dnscrypt-proxy.toml"
 if any(u.startswith("127.0.0.1#") for u in ups) or os.path.exists(TOML):
     info["proxy_state"] = sh("systemctl is-active dnscrypt-proxy") or "unknown"
-    names = re.search(r"^server_names\s*=\s*\[(.*?)\]", rd(TOML), re.M)
-    names = re.findall(r"'([^']+)'", names.group(1)) if names else []
+    toml = rd(TOML)
+    names = re.search(r"^server_names\s*=\s*\[(.*?)\]", toml, re.M)
+    names = re.findall(r"""['"]([^'"]+)['"]""", names.group(1)) if names else []
     pretty = {"quad9-ip": "Quad9", "google-ip": "Google", "cloudflare-ip": "Cloudflare"}
+    avail = re.findall(r"""^\s*\[static\.['"]([^'"]+)['"]\]""", toml, re.M)
+    lb = re.search(r"""^lb_strategy\s*=\s*['"]([^'"]+)['"]""", toml, re.M)
+    info["proxy_choice"] = {"available": [{"name": n, "label": pretty.get(n, n), "ms": probe.get(pretty.get(n, n), (None, None))[0],
+                                           "used": n in names} for n in avail],
+                            "strategy": lb.group(1) if lb else "p2"}
     res = []
     for n in names:
         label = pretty.get(n, n)
