@@ -53,6 +53,7 @@
   <li><a href="#install">Installing</a></li>
   <li><a href="#settings">Settings</a></li>
   <li><a href="#pin">Users, roles and the audit trail</a></li>
+  <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
   <li><a href="#https">HTTPS</a></li>
@@ -189,6 +190,22 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 </ul>
 <h3>Events and the tab icon</h3>
 <p>The table at the bottom lists outages, gaps, restarts and failovers in the chosen period. The browser tab shows two dots, one per Pi, in the same colours as the cards, and the tab title shows how many Pis need attention. Safari keeps the plain icon.</p>
+
+<h3>Noisy devices</h3>
+<p>Below the cards, <b>Noisy devices in this period</b> lists any device that asks for the same blocked name hundreds of times a day, and any device that looks up every address on your network by name, which is what a network scanner does. Each line says what usually causes it and what to do. Click a device, here or under Busiest devices, to see the names it asked for most and how many were blocked.</p>
+<h3>Lists on both Pis</h3>
+<p>The top panel compares the blocklists, allow and deny rules, groups, local DNS records and DNS servers of the two Pis. When they differ, <b>show what</b> lists every entry that only one Pi has.</p>
+
+<h2 id="alerts">Alerts</h2>
+<p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>
+<table>
+  <tr><th>Channel</th><th>How to set it up</th></tr>
+  <tr><td>ntfy</td><td><ul><li>Install the ntfy app on your phone and subscribe to a topic name that is hard to guess</li><li>Enter the same topic here, the server stays https://ntfy.sh unless you run your own</li></ul></td></tr>
+  <tr><td>Telegram</td><td><ul><li>Talk to @BotFather in Telegram, send /newbot and copy the token it gives you</li><li>Send any message to your new bot, then open https://api.telegram.org/bot&lt;token&gt;/getUpdates and copy the chat id</li></ul></td></tr>
+  <tr><td>Email</td><td><ul><li>Use any mailbox that allows SMTP, for example Microsoft 365 with smtp.office365.com, port 587 and STARTTLS</li><li>Many providers need an app password instead of your normal one</li></ul></td></tr>
+  <tr><td>WhatsApp</td><td><ul><li>Uses CallMeBot, a free gateway for personal use, because WhatsApp itself needs a business account</li><li>Add +34 644 66 32 62 to your contacts and send it the message I allow callmebot to send me messages</li><li>It answers with your API key, enter it here with your number including the country code</li></ul></td></tr>
+</table>
+<p>Tokens, passwords and keys stay on the Pis, readable only by the dashboard, and the page shows them as stars. Every alert sent, and every failure to send one, is written to the audit trail.</p>
 
 <h2 id="buttons">9. Buttons and their safeguards</h2>
 <table>

@@ -29,6 +29,7 @@ import urllib.parse
 LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
 sys.path.insert(0, LIB)
 import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the private CA
+import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill down
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -373,6 +374,66 @@ def events(frm, to):
 
 BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
 _stats_cache = {}
+_qcache = {}
+
+
+def ftl_path():
+    try:
+        return open(os.path.join(BASE, "ftl_db")).read().strip()
+    except OSError:
+        return "/etc/pihole/pihole-FTL.db"
+
+
+def cached(key, ttl, fn):
+    now = time.time()
+    hit = _qcache.get(key)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    try:
+        val = fn()
+    except sqlite3.Error as e:
+        val = {"error": "not readable" if "unable to open" in str(e) or "readonly" in str(e) else str(e)[:120]}
+    if len(_qcache) > 100:
+        _qcache.clear()
+    _qcache[key] = (now, val)
+    return val
+
+
+def whoami(c):
+    """Which of the two Pis this is, found from this machine's own addresses."""
+    try:
+        mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
+    except (OSError, subprocess.SubprocessError):
+        mine = set()
+    for i, p in enumerate(c["pis"]):
+        if p["ip"] and p["ip"] in mine:
+            return i
+    return 0
+
+
+def alert_loop():
+    """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
+    did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
+    peer_down = 0
+    while True:
+        time.sleep(60)
+        try:
+            c = load_config()
+            me = whoami(c)
+            other = c["pis"][1 - me]
+            if other["ip"]:
+                peer_down = 0 if watch.dns_alive(other["ip"]) else peer_down + 1
+            try:
+                info = json.load(open(os.path.join(WWW, "info.json")))
+            except (OSError, ValueError):
+                info = {}
+            watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
+                           {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
+        except Exception as e:
+            try:
+                sec.audit("alert.check", "failed", "system", "", str(e)[:200])
+            except Exception:
+                pass
 _stats_lock = threading.Lock()
 
 
@@ -593,6 +654,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path == "/api/alerts":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, watch.masked(watch.load_alerts()))
             if u.path in ("/api/audit", "/api/audit.csv", "/api/audit.jsonl"):
                 s = self._auth("admin")
                 if not s:
@@ -621,6 +686,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send(upstreams_csv(frm, to), "text/csv")
             if u.path == "/api/stats":
                 return self._json(200, stats(frm, to))
+            if u.path == "/api/noisy":
+                return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
+            if u.path == "/api/device":
+                ip = q.get("ip", [""])[0]
+                try:
+                    ipaddress.ip_address(ip)
+                except ValueError:
+                    return self._json(400, {"error": "Bad address"})
+                return self._json(200, cached(("dev", ip, frm // 60, to // 60), 30, lambda: watch.device(ftl_path(), ip, frm, to)))
             if u.path == "/api/backups":
                 return self._json(200, backups())
             if u.path == "/api/latest":
@@ -762,7 +836,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -779,6 +853,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/users":
             with LOGIN_LOCK:
                 return self._users(s, body)
+        if path == "/api/alerts":
+            try:
+                a = watch.clean_alerts(body)
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            watch.save_alerts(a)
+            on = [k for k, v in a["channels"].items() if v["on"]]
+            sec.audit("alerts.save", "ok", s["user"], self._ip(), ("on, " if a["enabled"] else "off, ") + "channels " + (", ".join(on) or "none"))
+            return self._json(200, {"saved": True})
+        if path == "/api/alerts/test":
+            a = watch.load_alerts()
+            c = load_config()
+            res = watch.send_all(a, "DNS Pair Watch test", f"A test message from {c['pis'][whoami(c)]['name']}, sent by {s['user']}. Alerts reach you here.", False)
+            sec.audit("alerts.test", "ok" if any(v == "sent" for v in res.values()) else "failed", s["user"], self._ip(),
+                      ", ".join(f"{k} {v}" for k, v in res.items()) or "no channel on")
+            return self._json(200, {"results": res})
         if path == "/api/unlock":
             sec.unlock_all()
             sec.audit("lockout.clear", "ok", s["user"], self._ip())
@@ -852,6 +942,7 @@ def main():
         except (OSError, ssl.SSLError):
             pass                       # no usable certificate: serve plain HTTP so the page stays reachable
     threading.Thread(target=renew_loop, daemon=True).start()
+    threading.Thread(target=alert_loop, daemon=True).start()
     sec.audit("service.start", "ok", "system", "", "serving " + ("https" if SERVING_HTTPS else "http") + f" on port {port}")
     srv.serve_forever()
 

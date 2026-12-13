@@ -27,6 +27,12 @@ From the page you can update gravity, upgrade Pi-hole, install system updates, u
 
 The full user guide is built in: open **Help** at the top of the dashboard, or read [src/www/help.html](src/www/help.html).
 
+## Looking after the network for you
+
+* **Alerts** to ntfy, Telegram, email or WhatsApp when DNS stops answering on either Pi, the shared address moves, nebula-sync fails, a Pi runs hot or storage shows wear. Each Pi also watches the other, every problem gets a back to normal message, and a quiet period stops floods.
+* **Noisy device finder.** Spots a device asking for the same blocked name hundreds of times a day, or scanning every address, names the likely cause in plain words and says what to do. Click any device to see what it asks for.
+* **Drift check.** Compares blocklists, allow and deny rules, groups, local DNS records and DNS servers on both Pis, and lists exactly what only one of them has.
+
 ## What you need
 
 * Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) with Pi-hole 6 on Raspberry Pi OS or Debian, or any other Debian or Ubuntu machine. One works too, the second card then stays empty.

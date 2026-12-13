@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 23 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 24 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -22,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=23
+VERSION=24
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -572,8 +572,412 @@ def main(argv):
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
 DPW_SEC
+cat > /usr/local/lib/dnspairwatch/dpw_watch.py <<'DPW_WATCH'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# Watching on your behalf: alerts to ntfy, Telegram, email and WhatsApp with a back to normal
+# message and a quiet period, the noisy device finder and the per device drill down.
+import email.message
+import json
+import os
+import random
+import re
+import smtplib
+import socket
+import sqlite3
+import ssl
+import struct
+import time
+import urllib.parse
+import urllib.request
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+ALERTS = os.path.join(BASE, "conf", "alerts.json")
+STATE = os.path.join(BASE, "conf", "alert_state.json")
+SECRET = "********"
+BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
+
+DEFAULT_ALERTS = {
+    "enabled": False, "quiet_min": 30, "reminder_h": 6, "max_per_hour": 12,
+    "channels": {
+        "ntfy": {"on": False, "url": "https://ntfy.sh", "topic": "", "token": ""},
+        "telegram": {"on": False, "token": "", "chat": ""},
+        "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
+        "whatsapp": {"on": False, "phone": "", "apikey": ""},
+    },
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True},
+}
+SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
+
+
+def _load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return json.loads(json.dumps(default))
+
+
+def _save(path, obj, mode=0o600):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+# ---- alert settings: kept apart from the public settings, secrets never leave the Pi
+
+def load_alerts():
+    a = _load(ALERTS, DEFAULT_ALERTS)
+    out = json.loads(json.dumps(DEFAULT_ALERTS))
+    out.update({k: a.get(k, v) for k, v in DEFAULT_ALERTS.items() if k not in ("channels", "events")})
+    for ch, d in DEFAULT_ALERTS["channels"].items():
+        out["channels"][ch].update({k: a.get("channels", {}).get(ch, {}).get(k, v) for k, v in d.items()})
+    out["events"].update({k: bool(a.get("events", {}).get(k, v)) for k, v in DEFAULT_ALERTS["events"].items()})
+    return out
+
+
+def masked(a):
+    a = json.loads(json.dumps(a))
+    for ch, k in SECRETS:
+        if a["channels"][ch][k]:
+            a["channels"][ch][k] = SECRET
+    return a
+
+
+def _txt(v, most, what, pattern=None):
+    if not isinstance(v, str) or len(v) > most or any(ord(c) < 32 for c in v):
+        raise ValueError(f"{what} must be text of at most {most} characters")
+    v = v.strip()
+    if v and pattern and not re.fullmatch(pattern, v):
+        raise ValueError(f"{what} does not look right")
+    return v
+
+
+def clean_alerts(new):
+    """Checks alert settings from the page. A secret sent back as ******** keeps the stored value."""
+    if not isinstance(new, dict):
+        raise ValueError("alert settings must be an object")
+    old = load_alerts()
+    out = json.loads(json.dumps(DEFAULT_ALERTS))
+    out["enabled"] = bool(new.get("enabled"))
+    for k, lo, hi in (("quiet_min", 5, 1440), ("reminder_h", 1, 72), ("max_per_hour", 1, 60)):
+        try:
+            out[k] = max(lo, min(hi, int(new.get(k, DEFAULT_ALERTS[k]))))
+        except (TypeError, ValueError):
+            raise ValueError(f"{k} must be a whole number") from None
+    ch = new.get("channels") or {}
+    rules = {
+        "ntfy": {"url": (200, r"https?://[^\s]+"), "topic": (64, r"[A-Za-z0-9_-]+"), "token": (200, None)},
+        "telegram": {"token": (100, r"\d+:[A-Za-z0-9_-]+"), "chat": (40, r"-?\d+|@[A-Za-z0-9_]{4,}")},
+        "email": {"host": (200, r"[A-Za-z0-9.-]+"), "security": (10, r"starttls|ssl|none"), "user": (200, None),
+                  "password": (200, None), "from": (200, r"[^@\s]+@[^@\s]+"), "to": (500, r"[^@\s,]+@[^@\s,]+(,\s*[^@\s,]+@[^@\s,]+)*")},
+        "whatsapp": {"phone": (20, r"\+?\d{6,16}"), "apikey": (40, r"[A-Za-z0-9]+")},
+    }
+    for name, fields in rules.items():
+        src = ch.get(name) or {}
+        out["channels"][name]["on"] = bool(src.get("on"))
+        for f, (most, pat) in fields.items():
+            v = src.get(f, "")
+            if (name, f) in SECRETS and v == SECRET:
+                out["channels"][name][f] = old["channels"][name][f]
+                continue
+            out["channels"][name][f] = _txt(v, most, f"{name} {f}", pat)
+        if name == "email":
+            try:
+                out["channels"]["email"]["port"] = int(src.get("port", 587))
+            except (TypeError, ValueError):
+                raise ValueError("the email port must be a whole number") from None
+    for k in DEFAULT_ALERTS["events"]:
+        out["events"][k] = bool((new.get("events") or {}).get(k, True))
+    need = {"ntfy": ("topic",), "telegram": ("token", "chat"), "email": ("host", "from", "to"), "whatsapp": ("phone", "apikey")}
+    for name, keys in need.items():
+        if out["channels"][name]["on"] and not all(out["channels"][name][k] for k in keys):
+            raise ValueError(f"{name} is switched on but " + ", ".join(keys) + " must be filled in")
+    return out
+
+
+def save_alerts(a):
+    _save(ALERTS, a)
+
+
+# ---- the four ways a message leaves
+
+def _http(url, data=None, headers=None, method=None):
+    req = urllib.request.Request(url, data=data, headers=headers or {}, method=method)
+    with urllib.request.urlopen(req, timeout=15, context=ssl.create_default_context()) as r:
+        return r.status, r.read(2000).decode(errors="replace")
+
+
+def send_ntfy(c, title, text, urgent):
+    h = {"Title": title, "Priority": "high" if urgent else "default", "Tags": "warning" if urgent else "white_check_mark"}
+    if c.get("token"):
+        h["Authorization"] = "Bearer " + c["token"]
+    _http(c["url"].rstrip("/") + "/" + c["topic"], text.encode(), h, "POST")
+
+
+def send_telegram(c, title, text, urgent):
+    body = json.dumps({"chat_id": c["chat"], "text": f"{title}\n{text}", "disable_web_page_preview": True}).encode()
+    code, out = _http(f"https://api.telegram.org/bot{c['token']}/sendMessage", body, {"Content-Type": "application/json"}, "POST")
+    if '"ok":true' not in out.replace(" ", ""):
+        raise RuntimeError(out[:200])
+
+
+def send_email(c, title, text, urgent):
+    m = email.message.EmailMessage()
+    m["Subject"], m["From"], m["To"] = title, c["from"], c["to"]
+    m.set_content(text + "\n\nSent by DNS Pair Watch for Pi-hole.")
+    ctx = ssl.create_default_context()
+    if c["security"] == "ssl":
+        s = smtplib.SMTP_SSL(c["host"], c["port"], timeout=20, context=ctx)
+    else:
+        s = smtplib.SMTP(c["host"], c["port"], timeout=20)
+        if c["security"] == "starttls":
+            s.starttls(context=ctx)
+    try:
+        if c.get("user"):
+            s.login(c["user"], c["password"])
+        s.send_message(m)
+    finally:
+        s.quit()
+
+
+def send_whatsapp(c, title, text, urgent):
+    # CallMeBot: a free gateway for personal use that sends WhatsApp messages to your own number
+    q = urllib.parse.urlencode({"phone": c["phone"], "text": f"*{title}*\n{text}", "apikey": c["apikey"], "source": "dnspairwatch"})
+    code, out = _http("https://api.callmebot.com/whatsapp.php?" + q)
+    if "error" in out.lower() and "queued" not in out.lower():
+        raise RuntimeError(re.sub(r"<[^>]+>", " ", out)[:200].strip())
+
+
+SENDERS = {"ntfy": send_ntfy, "telegram": send_telegram, "email": send_email, "whatsapp": send_whatsapp}
+
+
+def send_all(a, title, text, urgent=True, only=None):
+    """Sends to every channel that is on. Returns {channel: "sent" or the error}."""
+    res = {}
+    for name, fn in SENDERS.items():
+        c = a["channels"][name]
+        if not c["on"] or (only and name not in only):
+            continue
+        try:
+            fn(c, title, text, urgent)
+            res[name] = "sent"
+        except Exception as e:
+            res[name] = str(e)[:200] or type(e).__name__
+    return res
+
+
+# ---- is DNS answering? A question for pi.hole, which Pi-hole answers itself, so nothing leaves the network
+
+def dns_alive(ip, timeout=3):
+    qid = random.randint(0, 65535)
+    q = struct.pack(">HHHHHH", qid, 0x0100, 1, 0, 0, 0) + b"\x02pi\x04hole\x00" + struct.pack(">HH", 1, 1)
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s.settimeout(timeout)
+    try:
+        for _ in range(2):
+            try:
+                s.sendto(q, (ip, 53))
+                data, _ = s.recvfrom(512)
+                if len(data) >= 12 and struct.unpack(">H", data[:2])[0] == qid:
+                    return True
+            except OSError:
+                continue
+        return False
+    finally:
+        s.close()
+
+
+# ---- the alert engine: called once a minute by the web service
+
+def evaluate(name, rows, info, cfg, peer, now=None):
+    """Works out which conditions hold now. Returns a dict condition -> (bad, text) for the stateful
+    ones and a list of one off events."""
+    now = now or time.time()
+    cond, events = {}, []
+    fresh = [r for r in rows[-3:] if now - r[0] < 600]
+    if len(fresh) >= 2:
+        cond["dns"] = (all(r[2] == 0 for r in fresh[-2:]), f"{name}: DNS is not answering on this Pi")
+        temps = [r[1] for r in fresh[-2:] if r[1] is not None]
+        if temps:
+            cond["hot"] = (min(temps) >= cfg["alert"] or (temps[-1] >= cfg["hot"] and _was_bad("hot")),
+                           f"{name}: processor at {temps[-1]:.0f} °C, the alarm line is {cfg['alert']} °C")
+    if peer.get("ip"):
+        cond["peer"] = (peer.get("down", 0) >= 3, f"{peer['name']} ({peer['ip']}) does not answer DNS, checked from {name}")
+    if rows and len(rows) >= 2 and rows[-1][12] == 1 and rows[-2][12] == 0 and now - rows[-1][0] < 600:
+        events.append(("vip", f"{name} took over the shared address {cfg.get('shared_ip') or ''} and now serves the network"))
+    neb = info.get("nebula") or {}
+    if neb.get("last_fail") and neb["last_fail"] > (neb.get("last_ok") or 0):
+        events.append(("sync", f"{name}: nebula-sync failed at {time.strftime('%H:%M', time.localtime(neb['last_fail']))}. "
+                               + (neb.get("last_error") or ""), neb["last_fail"]))
+    ssd = info.get("ssd_health") or {}
+    if ssd.get("critical_warning"):
+        events.append(("storage", f"{name}: the SSD reports a critical warning ({ssd['critical_warning']})", "crit"))
+    if isinstance(ssd.get("used_pct"), (int, float)) and ssd["used_pct"] >= 80:
+        events.append(("storage", f"{name}: the SSD has used {ssd['used_pct']}% of its rated life", f"used{ssd['used_pct'] // 5}"))
+    if isinstance(ssd.get("media_errors"), int) and ssd["media_errors"] > 0:
+        events.append(("storage", f"{name}: the SSD reports {ssd['media_errors']} media errors", f"media{ssd['media_errors']}"))
+    sd = info.get("sd_health") or {}
+    if isinstance(sd.get("errors"), int) and sd["errors"] > 0:
+        events.append(("storage", f"{name}: the SD card logged {sd['errors']} errors since the last restart", f"sd{sd['errors']}"))
+    return cond, events
+
+
+_state_cache = {}
+
+
+def _was_bad(k):
+    return bool(_state_cache.get(k, {}).get("bad"))
+
+
+def run_once(name, rows, info, cfg, peer, audit, now=None):
+    """Compares with the last state, sends what changed, honours the quiet period and the hourly cap."""
+    global _state_cache
+    now = now or time.time()
+    a = load_alerts()
+    st = _load(STATE, {"cond": {}, "seen": {}, "sent": []})
+    _state_cache = st["cond"]
+    if not a["enabled"] or not any(c["on"] for c in a["channels"].values()):
+        return []
+    cond, events = evaluate(name, rows, info, cfg, peer, now)
+    st["sent"] = [t for t in st["sent"] if now - t < 3600]
+    out = []
+
+    def send(kind, title, text, urgent):
+        if len(st["sent"]) >= a["max_per_hour"]:
+            audit("alert.sent", "held", "system", "", f"hourly cap of {a['max_per_hour']} reached: {text[:120]}", kind)
+            return
+        res = send_all(a, title, text, urgent)
+        st["sent"].append(now)
+        ok = [k for k, v in res.items() if v == "sent"]
+        audit("alert.sent", "ok" if ok else "failed", "system", "",
+              text[:150] + " | " + ", ".join(f"{k} {v}" for k, v in res.items()), kind)
+        out.append((kind, text, res))
+
+    for k, (bad, text) in cond.items():
+        if not a["events"].get(k, True):
+            continue
+        s = st["cond"].get(k, {"bad": False})
+        if bad and not s["bad"]:
+            s = {"bad": True, "since": now, "last": now}
+            send(k, "DNS Pair Watch: problem", text, True)
+        elif bad and now - s.get("last", 0) > a["reminder_h"] * 3600:
+            s["last"] = now
+            send(k, "DNS Pair Watch: still a problem", text + f", since {time.strftime('%H:%M', time.localtime(s['since']))}", True)
+        elif not bad and s["bad"]:
+            mins = int((now - s.get("since", now)) / 60)
+            send(k, "DNS Pair Watch: back to normal", re.sub(r" (is not answering|does not answer DNS).*", " answers DNS again", text)
+                 .replace(" processor at", " processor back down from") + f", after {mins} min", False)
+            s = {"bad": False}
+        st["cond"][k] = s
+    for ev in events:
+        kind, text = ev[0], ev[1]
+        key = f"{kind}:{ev[2] if len(ev) > 2 else text}"
+        if not a["events"].get(kind, True) or key in st["seen"]:
+            continue
+        last = max([t for kk, t in st["seen"].items() if kk.startswith(kind + ":")] or [0])
+        if now - last < a["quiet_min"] * 60:
+            continue
+        st["seen"][key] = now
+        send(kind, "DNS Pair Watch", text, kind != "vip")
+    st["seen"] = {k: t for k, t in st["seen"].items() if now - t < 30 * 86400}
+    _save(STATE, st)
+    return out
+
+
+# ---- noisy devices: a device asking for the same blocked name again and again, and what usually causes it
+
+CAUSES = [
+    (r"sentry\.io$|sentry-cdn|bugsnag|crashlytics|crash", "crash reports retried after the block, often Home Assistant diagnostics or an app's crash reporting",
+     "turn off diagnostics or crash reporting on that device, then restart it"),
+    (r"^one\.one\.one\.one$|^dns\.google$|cloudflare-dns\.com$|dns\.quad9\.net$|^doh\.|^dot\.|dns\.adguard|nextdns",
+     "a connectivity check or an encrypted DNS server, blocked by a DNS bypass list",
+     "if the device thinks it is offline, allow just this name, which does not let it get round Pi-hole"),
+    (r"_dns\.resolver\.arpa$", "the device looking for an encrypted DNS server on your network (DDR), blocked on purpose",
+     "harmless, nothing to do"),
+    (r"mask(-h2)?\.icloud\.com$|mask-api\.icloud\.com$", "iCloud Private Relay, which Pi-hole blocks so it can keep filtering",
+     "switch off Private Relay for this Wi-Fi on the iPhone or Mac, or ignore it"),
+    (r"logs\.netflix\.com$|nrdp", "the Netflix app sending its logs", "harmless, the app works without it"),
+    (r"telemetry|metrics|analytics|stats\.|tracking|events\.|collector|beacon|log(s|ging)?\.", "telemetry or usage reporting",
+     "look for an analytics or usage data switch in that device or app"),
+    (r"doubleclick|googlesyndication|googleads|adservice|ads\.|adnxs|amazon-adsystem", "ads inside an app, a smart TV or a game",
+     "harmless, the ad stays blank"),
+    (r"xp\.apple\.com$|iadsdk\.apple\.com$", "Apple usage reporting", "turn off Share Analytics in the device's privacy settings"),
+    (r"ugnas|ugreen", "the UGREEN NAS cloud service", "turn off UGREENlink in UGOS if you do not use remote access"),
+]
+GENERIC = ("an app keeps retrying an address that is blocked", "find which app it is and switch off its reporting, or allow the name if something stops working")
+
+
+def explain(domain):
+    for pat, cause, fix in CAUSES:
+        if re.search(pat, domain, re.I):
+            return cause, fix
+    return GENERIC
+
+
+def _open(path):
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        con.execute("select 1 from query_storage limit 1").fetchone()
+    except sqlite3.OperationalError:
+        con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=10)
+    return con
+
+
+def _names(con):
+    names = {}
+    try:
+        for ip, n in con.execute("select ip, name from network_addresses where name is not null and name != ''"):
+            names[ip] = n
+    except sqlite3.Error:
+        pass
+    return names
+
+
+def noisy(path, frm, to):
+    days = max((to - frm) / 86400, 1 / 24)
+    need = max(30, int(200 * days))
+    con = _open(path)
+    try:
+        inb = ",".join(map(str, BLOCKED))
+        names = _names(con)
+        out = []
+        for ip, dom, c in con.execute(
+                f"select client, domain, count(*) c from queries where timestamp >= ? and timestamp < ? and status in ({inb}) "
+                "group by client, domain having c >= ? order by c desc limit 20", (frm, to, need)):
+            cause, fix = explain(dom)
+            out.append({"kind": "blocked", "ip": ip, "name": names.get(ip, ip), "domain": dom, "count": c,
+                        "per_day": round(c / days), "cause": cause, "fix": fix})
+        for ip, n, c in con.execute(
+                "select client, count(distinct domain) n, count(*) c from queries where timestamp >= ? and timestamp < ? "
+                "and domain like '%.in-addr.arpa' group by client having n >= 50 order by c desc limit 5", (frm, to)):
+            out.append({"kind": "scan", "ip": ip, "name": names.get(ip, ip), "domain": f"{n} addresses looked up by name",
+                        "count": c, "per_day": round(c / days),
+                        "cause": "a network scanner sweeping every address, for example Home Assistant's Nmap Tracker",
+                        "fix": "narrow the scan to the devices you track, or add -n to nmap's options so it skips the names"})
+        return {"need": need, "items": out}
+    finally:
+        con.close()
+
+
+def device(path, ip, frm, to):
+    con = _open(path)
+    try:
+        inb = ",".join(map(str, BLOCKED))
+        total, blocked = con.execute(f"select count(*), sum(status in ({inb})) from queries where client = ? and timestamp >= ? and timestamp < ?",
+                                     (ip, frm, to)).fetchone()
+        rows = con.execute(f"select domain, count(*) c, sum(status in ({inb})) b from queries where client = ? and timestamp >= ? "
+                           "and timestamp < ? group by domain order by c desc limit 25", (ip, frm, to)).fetchall()
+        return {"ip": ip, "name": _names(con).get(ip, ip), "total": total or 0, "blocked": blocked or 0,
+                "domains": [{"domain": d, "count": c, "blocked": b or 0} for d, c, b in rows]}
+    finally:
+        con.close()
+DPW_WATCH
 echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
-chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/allowed_signers
+chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -687,6 +1091,7 @@ import urllib.parse
 LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
 sys.path.insert(0, LIB)
 import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the private CA
+import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill down
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -1031,6 +1436,66 @@ def events(frm, to):
 
 BLOCKED = (1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18)
 _stats_cache = {}
+_qcache = {}
+
+
+def ftl_path():
+    try:
+        return open(os.path.join(BASE, "ftl_db")).read().strip()
+    except OSError:
+        return "/etc/pihole/pihole-FTL.db"
+
+
+def cached(key, ttl, fn):
+    now = time.time()
+    hit = _qcache.get(key)
+    if hit and now - hit[0] < ttl:
+        return hit[1]
+    try:
+        val = fn()
+    except sqlite3.Error as e:
+        val = {"error": "not readable" if "unable to open" in str(e) or "readonly" in str(e) else str(e)[:120]}
+    if len(_qcache) > 100:
+        _qcache.clear()
+    _qcache[key] = (now, val)
+    return val
+
+
+def whoami(c):
+    """Which of the two Pis this is, found from this machine's own addresses."""
+    try:
+        mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
+    except (OSError, subprocess.SubprocessError):
+        mine = set()
+    for i, p in enumerate(c["pis"]):
+        if p["ip"] and p["ip"] in mine:
+            return i
+    return 0
+
+
+def alert_loop():
+    """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
+    did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
+    peer_down = 0
+    while True:
+        time.sleep(60)
+        try:
+            c = load_config()
+            me = whoami(c)
+            other = c["pis"][1 - me]
+            if other["ip"]:
+                peer_down = 0 if watch.dns_alive(other["ip"]) else peer_down + 1
+            try:
+                info = json.load(open(os.path.join(WWW, "info.json")))
+            except (OSError, ValueError):
+                info = {}
+            watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
+                           {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
+        except Exception as e:
+            try:
+                sec.audit("alert.check", "failed", "system", "", str(e)[:200])
+            except Exception:
+                pass
 _stats_lock = threading.Lock()
 
 
@@ -1251,6 +1716,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path == "/api/alerts":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, watch.masked(watch.load_alerts()))
             if u.path in ("/api/audit", "/api/audit.csv", "/api/audit.jsonl"):
                 s = self._auth("admin")
                 if not s:
@@ -1279,6 +1748,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send(upstreams_csv(frm, to), "text/csv")
             if u.path == "/api/stats":
                 return self._json(200, stats(frm, to))
+            if u.path == "/api/noisy":
+                return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
+            if u.path == "/api/device":
+                ip = q.get("ip", [""])[0]
+                try:
+                    ipaddress.ip_address(ip)
+                except ValueError:
+                    return self._json(400, {"error": "Bad address"})
+                return self._json(200, cached(("dev", ip, frm // 60, to // 60), 30, lambda: watch.device(ftl_path(), ip, frm, to)))
             if u.path == "/api/backups":
                 return self._json(200, backups())
             if u.path == "/api/latest":
@@ -1420,7 +1898,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -1437,6 +1915,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/users":
             with LOGIN_LOCK:
                 return self._users(s, body)
+        if path == "/api/alerts":
+            try:
+                a = watch.clean_alerts(body)
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            watch.save_alerts(a)
+            on = [k for k, v in a["channels"].items() if v["on"]]
+            sec.audit("alerts.save", "ok", s["user"], self._ip(), ("on, " if a["enabled"] else "off, ") + "channels " + (", ".join(on) or "none"))
+            return self._json(200, {"saved": True})
+        if path == "/api/alerts/test":
+            a = watch.load_alerts()
+            c = load_config()
+            res = watch.send_all(a, "DNS Pair Watch test", f"A test message from {c['pis'][whoami(c)]['name']}, sent by {s['user']}. Alerts reach you here.", False)
+            sec.audit("alerts.test", "ok" if any(v == "sent" for v in res.values()) else "failed", s["user"], self._ip(),
+                      ", ".join(f"{k} {v}" for k, v in res.items()) or "no channel on")
+            return self._json(200, {"results": res})
         if path == "/api/unlock":
             sec.unlock_all()
             sec.audit("lockout.clear", "ok", s["user"], self._ip())
@@ -1510,6 +2004,7 @@ def main():
         except (OSError, ssl.SSLError):
             pass                       # no usable certificate: serve plain HTTP so the page stays reachable
     threading.Thread(target=renew_loop, daemon=True).start()
+    threading.Thread(target=alert_loop, daemon=True).start()
     sec.audit("service.start", "ok", "system", "", "serving " + ("https" if SERVING_HTTPS else "http") + f" on port {port}")
     srv.serve_forever()
 
@@ -1770,18 +2265,39 @@ if any(u.startswith("127.0.0.1#") for u in ups) or os.path.exists(TOML):
 
 # ---- blocklists and the sync fingerprint
 GRAVITY = os.path.join(PIHOLE_DIR, "gravity.db")
-parts = {}
+parts, detail = {}, {}
 try:
     con = db(GRAVITY)
     info["gravity_domains"] = con.execute("select count(*) from gravity").fetchone()[0]
     for key, sql in (("lists", "select address, enabled from adlist order by address"),
                      ("rules", "select type, domain, enabled from domainlist order by type, domain"),
                      ("groups", 'select name, enabled from "group" order by name')):
-        parts[key] = hashlib.sha256(repr(con.execute(sql).fetchall()).encode()).hexdigest()[:10]
+        rows = con.execute(sql).fetchall()
+        parts[key] = hashlib.sha256(repr(rows).encode()).hexdigest()[:10]
+        # the entries themselves, so the page can say exactly what differs between the two Pis
+        TYPES = {0: "allow", 1: "deny", 2: "allow regex", 3: "deny regex"}
+        if key == "lists":
+            detail[key] = [f"{a}{'' if e else ' (off)'}" for a, e in rows][:400]
+        elif key == "rules":
+            detail[key] = [f"{TYPES.get(t, t)} {d}{'' if e else ' (off)'}" for t, d, e in rows][:1000]
+        else:
+            detail[key] = [f"{n}{'' if e else ' (off)'}" for n, e in rows][:200]
     con.close()
 except sqlite3.Error:
     info["gravity_domains"] = None
 parts["upstreams"] = hashlib.sha256(info["upstreams"].encode()).hexdigest()[:10]
+detail["upstreams"] = [u.strip() for u in info["upstreams"].split(",") if u.strip()]
+# local DNS records and CNAMEs live in pihole.toml
+try:
+    import tomllib
+    with open(os.path.join(PIHOLE_DIR, "pihole.toml"), "rb") as f:
+        dns = tomllib.load(f).get("dns", {})
+    detail["records"] = sorted(" ".join(str(h).split()) for h in dns.get("hosts", []))
+    detail["records"] += sorted("CNAME " + str(c) for c in dns.get("cnameRecords", []))
+    parts["records"] = hashlib.sha256(repr(detail["records"]).encode()).hexdigest()[:10]
+except (ImportError, OSError, ValueError):
+    pass
+info["lists_detail"] = detail
 try:
     info["gravity_updated"] = int(os.path.getmtime(GRAVITY))
 except OSError:
@@ -2593,11 +3109,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=23" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=23">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=23">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=23">
-<link rel="manifest" href="manifest.json?v=23">
+<link rel="icon" href="favicon.ico?v=24" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=24">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=24">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=24">
+<link rel="manifest" href="manifest.json?v=24">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -2706,6 +3222,18 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .auditwrap { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
   .auditwrap .ulist { margin: 0; font-size: 12px; }
   .auditwrap .ulist th { position: sticky; top: 0; background: var(--card); }
+  .devlink { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  #driftbox h4, #devbox h4 { font-size: 13px; margin: 10px 0 4px; }
+  #driftbox ul { margin: 0; padding-left: 18px; font-size: 13px; }
+  .afs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+  @media (max-width: 760px) { .afs { grid-template-columns: minmax(0, 1fr); } }
+  .afs fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 12px; margin: 0; min-width: 0; }
+  .afs legend { font-weight: 700; font-size: 13px; padding: 0 4px; }
+  .afs label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .afs label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+  .afs input[type=text], .afs input[type=password], .afs input[type=number], .afs select { border: 1px solid var(--line); background: var(--card); color: var(--text);
+                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 100%; max-width: 320px; }
+  .afs .wide { grid-column: 1 / -1; }
   .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 24px; }
   @media (max-width: 760px) { .pair { grid-template-columns: minmax(0, 1fr); } }
   .pair .lbl { color: var(--muted); font-size: 12px; }
@@ -2734,7 +3262,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       <div class="theme" id="theme" role="group" aria-label="Colour theme">
         <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
       </div>
-      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
+      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -2838,9 +3366,78 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <div class="auditwrap"><table class="ulist" id="audittab"></table></div>
   </section>
 
+  <section class="panel" id="alertpanel" hidden>
+    <h3>Alerts</h3>
+    <form id="alertform" class="afs" autocomplete="off">
+      <fieldset class="wide"><legend>When to send</legend>
+        <label class="chk"><input type="checkbox" id="a_on"> Send alerts</label>
+        <label class="chk"><input type="checkbox" id="a_e_dns"> DNS stops answering on a Pi</label>
+        <label class="chk"><input type="checkbox" id="a_e_peer"> The other Pi stops answering DNS</label>
+        <label class="chk"><input type="checkbox" id="a_e_vip"> The shared address moves to another Pi</label>
+        <label class="chk"><input type="checkbox" id="a_e_hot"> A Pi runs hotter than the alarm line</label>
+        <label class="chk"><input type="checkbox" id="a_e_sync"> nebula-sync fails</label>
+        <label class="chk"><input type="checkbox" id="a_e_storage"> The SSD or SD card shows wear or errors</label>
+        <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
+        <label>Remind about a problem that lasts, every so many hours <input type="number" id="a_rem" min="1" max="72"></label>
+        <label>At most this many messages an hour <input type="number" id="a_max" min="1" max="60"></label>
+      </fieldset>
+      <fieldset><legend>ntfy</legend>
+        <label class="chk"><input type="checkbox" id="a_ntfy_on"> Use ntfy</label>
+        <label>Server <input type="text" id="a_ntfy_url" placeholder="https://ntfy.sh"></label>
+        <label>Topic, hard to guess <input type="text" id="a_ntfy_topic" placeholder="dpw-alerts-7f3k9q"></label>
+        <label>Access token, if your topic needs one <input type="password" id="a_ntfy_token"></label>
+      </fieldset>
+      <fieldset><legend>Telegram</legend>
+        <label class="chk"><input type="checkbox" id="a_tg_on"> Use Telegram</label>
+        <label>Bot token, from @BotFather <input type="password" id="a_tg_token"></label>
+        <label>Chat id <input type="text" id="a_tg_chat" placeholder="123456789"></label>
+      </fieldset>
+      <fieldset><legend>Email</legend>
+        <label class="chk"><input type="checkbox" id="a_em_on"> Use email</label>
+        <label>SMTP server <input type="text" id="a_em_host" placeholder="smtp.office365.com"></label>
+        <label>Port <input type="number" id="a_em_port" min="1" max="65535"></label>
+        <label>Security <select id="a_em_sec"><option value="starttls">STARTTLS</option><option value="ssl">SSL</option><option value="none">none</option></select></label>
+        <label>User <input type="text" id="a_em_user"></label>
+        <label>Password <input type="password" id="a_em_pw"></label>
+        <label>From <input type="text" id="a_em_from"></label>
+        <label>To, several separated by commas <input type="text" id="a_em_to"></label>
+      </fieldset>
+      <fieldset><legend>WhatsApp, through CallMeBot</legend>
+        <label class="chk"><input type="checkbox" id="a_wa_on"> Use WhatsApp</label>
+        <label>Your number with country code <input type="text" id="a_wa_phone" placeholder="+41791234567"></label>
+        <label>CallMeBot API key <input type="password" id="a_wa_key"></label>
+        <div class="note">Free for personal use. Send "I allow callmebot to send me messages" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.</div>
+      </fieldset>
+      <div class="wide pinform">
+        <button type="submit" class="gbtn">Save to both Pis</button>
+        <button type="button" class="gbtn" id="alerttest">Send a test</button>
+        <button type="button" class="gbtn" id="alertclose">Close</button>
+      </div>
+    </form>
+    <div class="note" id="alertmsg">Each Pi watches itself and the other one, so an alert still comes when one Pi is down. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.</div>
+  </section>
+
+  <section class="panel" id="driftpanel" hidden>
+    <h3>What differs between the two Pis</h3>
+    <div id="driftbox"></div>
+    <div class="note">nebula-sync copies the master to the backup. If something stays different after a sync, it is usually set on the backup by hand, or nebula-sync does not copy that part.</div>
+    <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="driftclose">Close</button></div>
+  </section>
+
+  <section class="panel" id="devpanel" hidden>
+    <h3 id="devtitle">Device</h3>
+    <div id="devbox"></div>
+    <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="devclose">Close</button></div>
+  </section>
+
   <section class="panel pair" id="pair"></section>
 
   <section class="cards" id="cards"></section>
+
+  <section class="panel" id="noisysec">
+    <h3>Noisy devices in this period</h3>
+    <div id="noisy" class="muted">Looking…</div>
+  </section>
 
   <section class="panel">
     <h3>Temperature</h3>
@@ -2904,7 +3501,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "23", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "24", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -3011,7 +3608,7 @@ async function loadUpstreams() {
   }
 }
 async function load() {
-  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams()]);
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy()]);
   render();
 }
 
@@ -3353,7 +3950,7 @@ function paintStats(i) {
   box("blocked").innerHTML = q.total ? `${liveNum(pre + "blocked", q.blocked || 0, "blk")} <span class="muted">(${(100 * (q.blocked || 0) / q.total).toFixed(1)}%)</span>` : "–";
   const dom = q.top_blocked || [], dev = q.top_clients || [];
   box("dom").innerHTML = dom.length ? dom.map(([d, n]) => `${esc(d)} ${liveNum(pre + "d|" + d, n, "blk")}`).join("<br>") : "–";
-  box("dev").innerHTML = dev.length ? dev.map(([name, ip, n]) => `${esc(name)}${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} ${liveNum(pre + "c|" + ip, n)}`).join("<br>") : "–";
+  box("dev").innerHTML = dev.length ? dev.map(([name, ip, n]) => `<button type="button" class="devlink" data-ip="${esc(ip)}">${esc(name)}</button>${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} ${liveNum(pre + "c|" + ip, n)}`).join("<br>") : "–";
   rollNumbers(i);
 }
 // a count that changed rolls from the old number to the new one and lights up for a moment
@@ -3373,6 +3970,98 @@ function rollNumbers(i) {
     requestAnimationFrame(step);
   });
 }
+// ---- noisy devices: both Pis are asked, and the same device and name are added up
+async function loadNoisy() {
+  const [from, to] = range().map(Math.floor);
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try { const r = await fetch(`${p.base}/api/noisy?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  const m = new Map();
+  res.forEach(x => (x && x.items || []).forEach(it => {
+    const k = it.ip + "|" + it.domain, o = m.get(k);
+    if (o) { o.count += it.count; o.per_day += it.per_day; } else m.set(k, { ...it });
+  }));
+  const items = [...m.values()].sort((a, b) => b.per_day - a.per_day).slice(0, 12);
+  if (!res.some(x => x && !x.error)) { $("noisy").innerHTML = `<span class="muted">${res.some(x => x && x.error) ? "the Pis cannot read the query database yet" : "no answer from the Pis, or they run an older version"}</span>`; return; }
+  $("noisy").innerHTML = items.length ? `<table class="ulist"><tr><th>Device</th><th>Keeps asking for</th><th>A day</th><th>What usually causes it</th><th>What to do</th></tr>` +
+    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
+      `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
+    : `<span class="ok">No device keeps hammering a blocked name in this period.</span>`;
+}
+async function openDevice(ip) {
+  closeAll(); $("devpanel").hidden = false;
+  $("devtitle").textContent = `Device ${ip}`; $("devbox").textContent = "Looking…";
+  const [from, to] = range().map(Math.floor);
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try { const r = await fetch(`${p.base}/api/device?ip=${encodeURIComponent(ip)}&from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  const ok = res.filter(x => x && !x.error && Array.isArray(x.domains));
+  if (!ok.length) { $("devbox").innerHTML = `<span class="bad">No answer from the Pis.</span>`; return; }
+  const m = new Map();
+  ok.forEach(x => x.domains.forEach(d => { const o = m.get(d.domain); if (o) { o.count += d.count; o.blocked += d.blocked; } else m.set(d.domain, { ...d }); }));
+  const total = ok.reduce((a, x) => a + x.total, 0), blocked = ok.reduce((a, x) => a + x.blocked, 0);
+  $("devtitle").textContent = `${ok[0].name}${ok[0].name !== ip ? " " + ip : ""}, ${rangeLabel()}`;
+  $("devbox").innerHTML = `<div>${nf(total)} queries, ${nf(blocked)} blocked${total ? ` (${(100 * blocked / total).toFixed(1)}%)` : ""}</div>` +
+    `<table class="ulist"><tr><th>Name it asks for</th><th>Queries</th><th>Blocked</th></tr>` +
+    [...m.values()].sort((a, b) => b.count - a.count).slice(0, 25).map(d => `<tr><td>${esc(d.domain)}</td><td class="num">${nf(d.count)}</td><td class="num ${d.blocked ? "bad" : "muted"}">${d.blocked ? nf(d.blocked) : "none"}</td></tr>`).join("") + `</table>`;
+}
+document.addEventListener("click", e => {
+  const d = e.target.closest(".devlink"); if (d) openDevice(d.dataset.ip);
+  if (e.target.id === "driftopen") { closeAll(); $("driftpanel").hidden = false; $("driftbox").innerHTML = driftDetail(); }
+});
+$("devclose").onclick = () => { $("devpanel").hidden = true; };
+$("driftclose").onclick = () => { $("driftpanel").hidden = true; };
+
+// ---- alerts: the same settings on both Pis, each Pi sends about itself and about the other
+const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", token: "a_ntfy_token" },
+             telegram: { on: "a_tg_on", token: "a_tg_token", chat: "a_tg_chat" },
+             email: { on: "a_em_on", host: "a_em_host", port: "a_em_port", security: "a_em_sec", user: "a_em_user", password: "a_em_pw", from: "a_em_from", to: "a_em_to" },
+             whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" } };
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage"];
+function fillAlerts(a) {
+  $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
+  AEV.forEach(k => $("a_e_" + k).checked = a.events[k]);
+  Object.entries(AF).forEach(([ch, f]) => Object.entries(f).forEach(([k, id]) => { const el = $(id); if (el.type === "checkbox") el.checked = a.channels[ch][k]; else el.value = a.channels[ch][k]; }));
+}
+function readAlerts() {
+  const a = { enabled: $("a_on").checked, quiet_min: +$("a_quiet").value, reminder_h: +$("a_rem").value, max_per_hour: +$("a_max").value, events: {}, channels: {} };
+  AEV.forEach(k => a.events[k] = $("a_e_" + k).checked);
+  Object.entries(AF).forEach(([ch, f]) => { a.channels[ch] = {}; Object.entries(f).forEach(([k, id]) => { const el = $(id); a.channels[ch][k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value.trim(); }); });
+  return a;
+}
+$("alertsopen").onclick = async () => {
+  closeAll(); $("alertpanel").hidden = false;
+  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  if (i == null) { $("alertmsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
+  const r = await api(i, "/api/alerts", null, "GET"); if (!r) return;
+  if (r.ok) fillAlerts(await r.json()); else $("alertmsg").innerHTML = `<span class="bad">Could not read the alert settings.</span>`;
+};
+$("alertclose").onclick = () => { $("alertpanel").hidden = true; };
+$("alertform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const a = readAlerts();
+  // a secret shown as stars is only kept on a Pi that already has it, so fill it in again when one Pi is new
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    if (!can("admin", i)) return { i, ok: false, text: "not signed in as admin here" };
+    try { const r = await fetch(p.base + "/api/alerts", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(a) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "saved" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("alertmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+});
+$("alerttest").onclick = async () => {
+  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  if (i == null) return;
+  $("alertmsg").textContent = "Sending a test from " + PIS[i].name + "…";
+  const r = await api(i, "/api/alerts/test", {}); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  const res = Object.entries(b.results || {});
+  $("alertmsg").innerHTML = res.length ? res.map(([k, v]) => `${esc(k)}: <span class="${v === "sent" ? "ok" : "bad"}">${esc(v)}</span>`).join(" · ") + `<br><span class="muted">The test uses the settings saved on ${esc(PIS[i].name)}, so save first.</span>`
+    : `<span class="warn">No channel is switched on and saved yet.</span>`;
+};
+
 let statsBusy = false;
 async function statsTick() {
   if (statsBusy || document.hidden) return;
@@ -3527,6 +4216,19 @@ function favicon(now) {
   document.title = bad ? `(${bad}) DNS Pair Watch` : "DNS Pair Watch";
 }
 
+const DRIFT_NAMES = { lists: "blocklists", rules: "allow and deny rules", groups: "groups", records: "local DNS records", upstreams: "DNS servers" };
+// what exactly differs: entries one Pi has and the other does not, per kind
+function driftDetail() {
+  const [a, b] = [0, 1].map(i => (st[i].info || {}).lists_detail || {});
+  const out = Object.keys(DRIFT_NAMES).map(k => {
+    const A = new Set(a[k] || []), B = new Set(b[k] || []);
+    const onlyA = [...A].filter(x => !B.has(x)), onlyB = [...B].filter(x => !A.has(x));
+    if (!onlyA.length && !onlyB.length) return "";
+    const li = (l, who) => l.slice(0, 50).map(x => `<li><span class="muted">only on ${esc(who)}:</span> ${esc(x)}</li>`).join("") + (l.length > 50 ? `<li class="muted">and ${l.length - 50} more</li>` : "");
+    return `<h4>${DRIFT_NAMES[k]}</h4><ul>${li(onlyA, PIS[0].name)}${li(onlyB, PIS[1].name)}</ul>`;
+  }).join("");
+  return out || `<span class="muted">The details are not available yet. They arrive with the next reading of both Pis, at most 5 minutes after the update.</span>`;
+}
 function pairPanel(now) {
   const C = PIS.map((p, i) => ({ p, s: st[i], l: st[i].latest, inf: st[i].info || {} }));
   const live = c => c.l && !c.s.err && now - c.l.ts <= RAW_GAP;
@@ -3540,18 +4242,19 @@ function pairPanel(now) {
   let sync;
   if (!a || !b) sync = `<span class="muted">waiting for both Pis</span>`;
   else {
-    const names = { lists: "blocklists", rules: "allow and deny rules", groups: "groups", upstreams: "DNS servers" };
-    const diff = Object.keys(names).filter(k => a[k] !== b[k]);
+    const names = DRIFT_NAMES;
+    const diff = Object.keys(names).filter(k => (a[k] || b[k]) && a[k] !== b[k]);
     const since = Math.max(C[0].inf.fp_since || 0, C[1].inf.fp_since || 0);
-    sync = diff.length ? `<span class="hot">drifted since ${fmtTime(since)}</span><br><span class="muted">${diff.map(k => names[k]).join(", ")} differ</span>`
-      : `<span class="ok">in sync</span>` + (C[0].inf.gravity_domains !== C[1].inf.gravity_domains ? `<br><span class="muted">blocklist sizes differ until the next gravity run</span>` : "");
+    sync = diff.length ? `<span class="hot">drifted since ${fmtTime(since)}</span><br><span class="muted">${diff.map(k => names[k]).join(", ")} differ</span> <button type="button" class="linkbtn" id="driftopen">show what</button>`
+      : `<span class="ok">in step</span> <span class="muted">${Object.keys(names).filter(k => a[k]).map(k => names[k]).join(", ")} match</span>` + (C[0].inf.gravity_domains !== C[1].inf.gravity_domains ? `<br><span class="muted">blocklist sizes differ until the next gravity run</span>` : "");
   }
   const n = C[0].inf.nebula || C[1].inf.nebula;
   let neb = `<span class="muted">no sync log found</span>`;
   if (n) {
     const ok = n.last_ok, late = !ok || now - ok > 2 * 3600 + 600;
     neb = ok ? `<span class="${late ? "hot" : "ok"}">last good run ${fmtTime(ok)}</span>` : `<span class="hot">no good run in the last 2 days</span>`;
-    if (n.last_err && (!ok || n.last_err > ok)) neb += `<br><span class="bad">error ${fmtTime(n.last_err)}: ${esc(n.last_err_text || "")}</span>`;
+    const fail = n.last_fail || n.last_err, ftxt = n.last_error || n.last_err_text;
+    if (fail && (!ok || fail > ok)) neb += `<br><span class="bad">error ${fmtTime(fail)}: ${esc(ftxt || "")}</span>`;
   }
   document.getElementById("pair").innerHTML =
     `<div><div class="lbl">Serving the network</div><div class="val">${serving}</div></div>` +
@@ -3671,12 +4374,12 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signbtn").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -3808,7 +4511,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); };
 $("pwclose").onclick = () => { $("pwpanel").hidden = true; };
 $("pwform").addEventListener("submit", async e => {
@@ -4090,6 +4793,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <li><a href="#install">Installing</a></li>
   <li><a href="#settings">Settings</a></li>
   <li><a href="#pin">Users, roles and the audit trail</a></li>
+  <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
   <li><a href="#https">HTTPS</a></li>
@@ -4226,6 +4930,22 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 </ul>
 <h3>Events and the tab icon</h3>
 <p>The table at the bottom lists outages, gaps, restarts and failovers in the chosen period. The browser tab shows two dots, one per Pi, in the same colours as the cards, and the tab title shows how many Pis need attention. Safari keeps the plain icon.</p>
+
+<h3>Noisy devices</h3>
+<p>Below the cards, <b>Noisy devices in this period</b> lists any device that asks for the same blocked name hundreds of times a day, and any device that looks up every address on your network by name, which is what a network scanner does. Each line says what usually causes it and what to do. Click a device, here or under Busiest devices, to see the names it asked for most and how many were blocked.</p>
+<h3>Lists on both Pis</h3>
+<p>The top panel compares the blocklists, allow and deny rules, groups, local DNS records and DNS servers of the two Pis. When they differ, <b>show what</b> lists every entry that only one Pi has.</p>
+
+<h2 id="alerts">Alerts</h2>
+<p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>
+<table>
+  <tr><th>Channel</th><th>How to set it up</th></tr>
+  <tr><td>ntfy</td><td><ul><li>Install the ntfy app on your phone and subscribe to a topic name that is hard to guess</li><li>Enter the same topic here, the server stays https://ntfy.sh unless you run your own</li></ul></td></tr>
+  <tr><td>Telegram</td><td><ul><li>Talk to @BotFather in Telegram, send /newbot and copy the token it gives you</li><li>Send any message to your new bot, then open https://api.telegram.org/bot&lt;token&gt;/getUpdates and copy the chat id</li></ul></td></tr>
+  <tr><td>Email</td><td><ul><li>Use any mailbox that allows SMTP, for example Microsoft 365 with smtp.office365.com, port 587 and STARTTLS</li><li>Many providers need an app password instead of your normal one</li></ul></td></tr>
+  <tr><td>WhatsApp</td><td><ul><li>Uses CallMeBot, a free gateway for personal use, because WhatsApp itself needs a business account</li><li>Add +34 644 66 32 62 to your contacts and send it the message I allow callmebot to send me messages</li><li>It answers with your API key, enter it here with your number including the country code</li></ul></td></tr>
+</table>
+<p>Tokens, passwords and keys stay on the Pis, readable only by the dashboard, and the page shows them as stars. Every alert sent, and every failure to send one, is written to the audit trail.</p>
 
 <h2 id="buttons">9. Buttons and their safeguards</h2>
 <table>
@@ -5350,7 +6070,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "23", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "24", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given
@@ -5458,6 +6178,7 @@ elif [ ! -s "$D/auth/users.json" ]; then
   echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
 fi
 for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
+for f in alerts.json alert_state.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
 chown nobody:nogroup "$D/audit/audit.jsonl"
 DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 

@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=23" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=23">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=23">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=23">
-<link rel="manifest" href="manifest.json?v=23">
+<link rel="icon" href="favicon.ico?v=24" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=24">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=24">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=24">
+<link rel="manifest" href="manifest.json?v=24">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -119,6 +119,18 @@
   .auditwrap { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
   .auditwrap .ulist { margin: 0; font-size: 12px; }
   .auditwrap .ulist th { position: sticky; top: 0; background: var(--card); }
+  .devlink { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-decoration: underline dotted; text-underline-offset: 3px; }
+  #driftbox h4, #devbox h4 { font-size: 13px; margin: 10px 0 4px; }
+  #driftbox ul { margin: 0; padding-left: 18px; font-size: 13px; }
+  .afs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 24px; }
+  @media (max-width: 760px) { .afs { grid-template-columns: minmax(0, 1fr); } }
+  .afs fieldset { border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px 12px; margin: 0; min-width: 0; }
+  .afs legend { font-weight: 700; font-size: 13px; padding: 0 4px; }
+  .afs label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+  .afs label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+  .afs input[type=text], .afs input[type=password], .afs input[type=number], .afs select { border: 1px solid var(--line); background: var(--card); color: var(--text);
+                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 100%; max-width: 320px; }
+  .afs .wide { grid-column: 1 / -1; }
   .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 24px; }
   @media (max-width: 760px) { .pair { grid-template-columns: minmax(0, 1fr); } }
   .pair .lbl { color: var(--muted); font-size: 12px; }
@@ -147,7 +159,7 @@
       <div class="theme" id="theme" role="group" aria-label="Colour theme">
         <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
       </div>
-      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
+      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -251,9 +263,78 @@
     <div class="auditwrap"><table class="ulist" id="audittab"></table></div>
   </section>
 
+  <section class="panel" id="alertpanel" hidden>
+    <h3>Alerts</h3>
+    <form id="alertform" class="afs" autocomplete="off">
+      <fieldset class="wide"><legend>When to send</legend>
+        <label class="chk"><input type="checkbox" id="a_on"> Send alerts</label>
+        <label class="chk"><input type="checkbox" id="a_e_dns"> DNS stops answering on a Pi</label>
+        <label class="chk"><input type="checkbox" id="a_e_peer"> The other Pi stops answering DNS</label>
+        <label class="chk"><input type="checkbox" id="a_e_vip"> The shared address moves to another Pi</label>
+        <label class="chk"><input type="checkbox" id="a_e_hot"> A Pi runs hotter than the alarm line</label>
+        <label class="chk"><input type="checkbox" id="a_e_sync"> nebula-sync fails</label>
+        <label class="chk"><input type="checkbox" id="a_e_storage"> The SSD or SD card shows wear or errors</label>
+        <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
+        <label>Remind about a problem that lasts, every so many hours <input type="number" id="a_rem" min="1" max="72"></label>
+        <label>At most this many messages an hour <input type="number" id="a_max" min="1" max="60"></label>
+      </fieldset>
+      <fieldset><legend>ntfy</legend>
+        <label class="chk"><input type="checkbox" id="a_ntfy_on"> Use ntfy</label>
+        <label>Server <input type="text" id="a_ntfy_url" placeholder="https://ntfy.sh"></label>
+        <label>Topic, hard to guess <input type="text" id="a_ntfy_topic" placeholder="dpw-alerts-7f3k9q"></label>
+        <label>Access token, if your topic needs one <input type="password" id="a_ntfy_token"></label>
+      </fieldset>
+      <fieldset><legend>Telegram</legend>
+        <label class="chk"><input type="checkbox" id="a_tg_on"> Use Telegram</label>
+        <label>Bot token, from @BotFather <input type="password" id="a_tg_token"></label>
+        <label>Chat id <input type="text" id="a_tg_chat" placeholder="123456789"></label>
+      </fieldset>
+      <fieldset><legend>Email</legend>
+        <label class="chk"><input type="checkbox" id="a_em_on"> Use email</label>
+        <label>SMTP server <input type="text" id="a_em_host" placeholder="smtp.office365.com"></label>
+        <label>Port <input type="number" id="a_em_port" min="1" max="65535"></label>
+        <label>Security <select id="a_em_sec"><option value="starttls">STARTTLS</option><option value="ssl">SSL</option><option value="none">none</option></select></label>
+        <label>User <input type="text" id="a_em_user"></label>
+        <label>Password <input type="password" id="a_em_pw"></label>
+        <label>From <input type="text" id="a_em_from"></label>
+        <label>To, several separated by commas <input type="text" id="a_em_to"></label>
+      </fieldset>
+      <fieldset><legend>WhatsApp, through CallMeBot</legend>
+        <label class="chk"><input type="checkbox" id="a_wa_on"> Use WhatsApp</label>
+        <label>Your number with country code <input type="text" id="a_wa_phone" placeholder="+41791234567"></label>
+        <label>CallMeBot API key <input type="password" id="a_wa_key"></label>
+        <div class="note">Free for personal use. Send "I allow callmebot to send me messages" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.</div>
+      </fieldset>
+      <div class="wide pinform">
+        <button type="submit" class="gbtn">Save to both Pis</button>
+        <button type="button" class="gbtn" id="alerttest">Send a test</button>
+        <button type="button" class="gbtn" id="alertclose">Close</button>
+      </div>
+    </form>
+    <div class="note" id="alertmsg">Each Pi watches itself and the other one, so an alert still comes when one Pi is down. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.</div>
+  </section>
+
+  <section class="panel" id="driftpanel" hidden>
+    <h3>What differs between the two Pis</h3>
+    <div id="driftbox"></div>
+    <div class="note">nebula-sync copies the master to the backup. If something stays different after a sync, it is usually set on the backup by hand, or nebula-sync does not copy that part.</div>
+    <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="driftclose">Close</button></div>
+  </section>
+
+  <section class="panel" id="devpanel" hidden>
+    <h3 id="devtitle">Device</h3>
+    <div id="devbox"></div>
+    <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="devclose">Close</button></div>
+  </section>
+
   <section class="panel pair" id="pair"></section>
 
   <section class="cards" id="cards"></section>
+
+  <section class="panel" id="noisysec">
+    <h3>Noisy devices in this period</h3>
+    <div id="noisy" class="muted">Looking…</div>
+  </section>
 
   <section class="panel">
     <h3>Temperature</h3>
@@ -317,7 +398,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "23", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "24", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -424,7 +505,7 @@ async function loadUpstreams() {
   }
 }
 async function load() {
-  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams()]);
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy()]);
   render();
 }
 
@@ -766,7 +847,7 @@ function paintStats(i) {
   box("blocked").innerHTML = q.total ? `${liveNum(pre + "blocked", q.blocked || 0, "blk")} <span class="muted">(${(100 * (q.blocked || 0) / q.total).toFixed(1)}%)</span>` : "–";
   const dom = q.top_blocked || [], dev = q.top_clients || [];
   box("dom").innerHTML = dom.length ? dom.map(([d, n]) => `${esc(d)} ${liveNum(pre + "d|" + d, n, "blk")}`).join("<br>") : "–";
-  box("dev").innerHTML = dev.length ? dev.map(([name, ip, n]) => `${esc(name)}${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} ${liveNum(pre + "c|" + ip, n)}`).join("<br>") : "–";
+  box("dev").innerHTML = dev.length ? dev.map(([name, ip, n]) => `<button type="button" class="devlink" data-ip="${esc(ip)}">${esc(name)}</button>${name !== ip ? ` <span class="muted">${esc(ip)}</span>` : ""} ${liveNum(pre + "c|" + ip, n)}`).join("<br>") : "–";
   rollNumbers(i);
 }
 // a count that changed rolls from the old number to the new one and lights up for a moment
@@ -786,6 +867,98 @@ function rollNumbers(i) {
     requestAnimationFrame(step);
   });
 }
+// ---- noisy devices: both Pis are asked, and the same device and name are added up
+async function loadNoisy() {
+  const [from, to] = range().map(Math.floor);
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try { const r = await fetch(`${p.base}/api/noisy?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  const m = new Map();
+  res.forEach(x => (x && x.items || []).forEach(it => {
+    const k = it.ip + "|" + it.domain, o = m.get(k);
+    if (o) { o.count += it.count; o.per_day += it.per_day; } else m.set(k, { ...it });
+  }));
+  const items = [...m.values()].sort((a, b) => b.per_day - a.per_day).slice(0, 12);
+  if (!res.some(x => x && !x.error)) { $("noisy").innerHTML = `<span class="muted">${res.some(x => x && x.error) ? "the Pis cannot read the query database yet" : "no answer from the Pis, or they run an older version"}</span>`; return; }
+  $("noisy").innerHTML = items.length ? `<table class="ulist"><tr><th>Device</th><th>Keeps asking for</th><th>A day</th><th>What usually causes it</th><th>What to do</th></tr>` +
+    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
+      `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
+    : `<span class="ok">No device keeps hammering a blocked name in this period.</span>`;
+}
+async function openDevice(ip) {
+  closeAll(); $("devpanel").hidden = false;
+  $("devtitle").textContent = `Device ${ip}`; $("devbox").textContent = "Looking…";
+  const [from, to] = range().map(Math.floor);
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try { const r = await fetch(`${p.base}/api/device?ip=${encodeURIComponent(ip)}&from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  const ok = res.filter(x => x && !x.error && Array.isArray(x.domains));
+  if (!ok.length) { $("devbox").innerHTML = `<span class="bad">No answer from the Pis.</span>`; return; }
+  const m = new Map();
+  ok.forEach(x => x.domains.forEach(d => { const o = m.get(d.domain); if (o) { o.count += d.count; o.blocked += d.blocked; } else m.set(d.domain, { ...d }); }));
+  const total = ok.reduce((a, x) => a + x.total, 0), blocked = ok.reduce((a, x) => a + x.blocked, 0);
+  $("devtitle").textContent = `${ok[0].name}${ok[0].name !== ip ? " " + ip : ""}, ${rangeLabel()}`;
+  $("devbox").innerHTML = `<div>${nf(total)} queries, ${nf(blocked)} blocked${total ? ` (${(100 * blocked / total).toFixed(1)}%)` : ""}</div>` +
+    `<table class="ulist"><tr><th>Name it asks for</th><th>Queries</th><th>Blocked</th></tr>` +
+    [...m.values()].sort((a, b) => b.count - a.count).slice(0, 25).map(d => `<tr><td>${esc(d.domain)}</td><td class="num">${nf(d.count)}</td><td class="num ${d.blocked ? "bad" : "muted"}">${d.blocked ? nf(d.blocked) : "none"}</td></tr>`).join("") + `</table>`;
+}
+document.addEventListener("click", e => {
+  const d = e.target.closest(".devlink"); if (d) openDevice(d.dataset.ip);
+  if (e.target.id === "driftopen") { closeAll(); $("driftpanel").hidden = false; $("driftbox").innerHTML = driftDetail(); }
+});
+$("devclose").onclick = () => { $("devpanel").hidden = true; };
+$("driftclose").onclick = () => { $("driftpanel").hidden = true; };
+
+// ---- alerts: the same settings on both Pis, each Pi sends about itself and about the other
+const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", token: "a_ntfy_token" },
+             telegram: { on: "a_tg_on", token: "a_tg_token", chat: "a_tg_chat" },
+             email: { on: "a_em_on", host: "a_em_host", port: "a_em_port", security: "a_em_sec", user: "a_em_user", password: "a_em_pw", from: "a_em_from", to: "a_em_to" },
+             whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" } };
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage"];
+function fillAlerts(a) {
+  $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
+  AEV.forEach(k => $("a_e_" + k).checked = a.events[k]);
+  Object.entries(AF).forEach(([ch, f]) => Object.entries(f).forEach(([k, id]) => { const el = $(id); if (el.type === "checkbox") el.checked = a.channels[ch][k]; else el.value = a.channels[ch][k]; }));
+}
+function readAlerts() {
+  const a = { enabled: $("a_on").checked, quiet_min: +$("a_quiet").value, reminder_h: +$("a_rem").value, max_per_hour: +$("a_max").value, events: {}, channels: {} };
+  AEV.forEach(k => a.events[k] = $("a_e_" + k).checked);
+  Object.entries(AF).forEach(([ch, f]) => { a.channels[ch] = {}; Object.entries(f).forEach(([k, id]) => { const el = $(id); a.channels[ch][k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value.trim(); }); });
+  return a;
+}
+$("alertsopen").onclick = async () => {
+  closeAll(); $("alertpanel").hidden = false;
+  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  if (i == null) { $("alertmsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
+  const r = await api(i, "/api/alerts", null, "GET"); if (!r) return;
+  if (r.ok) fillAlerts(await r.json()); else $("alertmsg").innerHTML = `<span class="bad">Could not read the alert settings.</span>`;
+};
+$("alertclose").onclick = () => { $("alertpanel").hidden = true; };
+$("alertform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const a = readAlerts();
+  // a secret shown as stars is only kept on a Pi that already has it, so fill it in again when one Pi is new
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    if (!can("admin", i)) return { i, ok: false, text: "not signed in as admin here" };
+    try { const r = await fetch(p.base + "/api/alerts", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(a) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "saved" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("alertmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+});
+$("alerttest").onclick = async () => {
+  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  if (i == null) return;
+  $("alertmsg").textContent = "Sending a test from " + PIS[i].name + "…";
+  const r = await api(i, "/api/alerts/test", {}); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  const res = Object.entries(b.results || {});
+  $("alertmsg").innerHTML = res.length ? res.map(([k, v]) => `${esc(k)}: <span class="${v === "sent" ? "ok" : "bad"}">${esc(v)}</span>`).join(" · ") + `<br><span class="muted">The test uses the settings saved on ${esc(PIS[i].name)}, so save first.</span>`
+    : `<span class="warn">No channel is switched on and saved yet.</span>`;
+};
+
 let statsBusy = false;
 async function statsTick() {
   if (statsBusy || document.hidden) return;
@@ -940,6 +1113,19 @@ function favicon(now) {
   document.title = bad ? `(${bad}) DNS Pair Watch` : "DNS Pair Watch";
 }
 
+const DRIFT_NAMES = { lists: "blocklists", rules: "allow and deny rules", groups: "groups", records: "local DNS records", upstreams: "DNS servers" };
+// what exactly differs: entries one Pi has and the other does not, per kind
+function driftDetail() {
+  const [a, b] = [0, 1].map(i => (st[i].info || {}).lists_detail || {});
+  const out = Object.keys(DRIFT_NAMES).map(k => {
+    const A = new Set(a[k] || []), B = new Set(b[k] || []);
+    const onlyA = [...A].filter(x => !B.has(x)), onlyB = [...B].filter(x => !A.has(x));
+    if (!onlyA.length && !onlyB.length) return "";
+    const li = (l, who) => l.slice(0, 50).map(x => `<li><span class="muted">only on ${esc(who)}:</span> ${esc(x)}</li>`).join("") + (l.length > 50 ? `<li class="muted">and ${l.length - 50} more</li>` : "");
+    return `<h4>${DRIFT_NAMES[k]}</h4><ul>${li(onlyA, PIS[0].name)}${li(onlyB, PIS[1].name)}</ul>`;
+  }).join("");
+  return out || `<span class="muted">The details are not available yet. They arrive with the next reading of both Pis, at most 5 minutes after the update.</span>`;
+}
 function pairPanel(now) {
   const C = PIS.map((p, i) => ({ p, s: st[i], l: st[i].latest, inf: st[i].info || {} }));
   const live = c => c.l && !c.s.err && now - c.l.ts <= RAW_GAP;
@@ -953,18 +1139,19 @@ function pairPanel(now) {
   let sync;
   if (!a || !b) sync = `<span class="muted">waiting for both Pis</span>`;
   else {
-    const names = { lists: "blocklists", rules: "allow and deny rules", groups: "groups", upstreams: "DNS servers" };
-    const diff = Object.keys(names).filter(k => a[k] !== b[k]);
+    const names = DRIFT_NAMES;
+    const diff = Object.keys(names).filter(k => (a[k] || b[k]) && a[k] !== b[k]);
     const since = Math.max(C[0].inf.fp_since || 0, C[1].inf.fp_since || 0);
-    sync = diff.length ? `<span class="hot">drifted since ${fmtTime(since)}</span><br><span class="muted">${diff.map(k => names[k]).join(", ")} differ</span>`
-      : `<span class="ok">in sync</span>` + (C[0].inf.gravity_domains !== C[1].inf.gravity_domains ? `<br><span class="muted">blocklist sizes differ until the next gravity run</span>` : "");
+    sync = diff.length ? `<span class="hot">drifted since ${fmtTime(since)}</span><br><span class="muted">${diff.map(k => names[k]).join(", ")} differ</span> <button type="button" class="linkbtn" id="driftopen">show what</button>`
+      : `<span class="ok">in step</span> <span class="muted">${Object.keys(names).filter(k => a[k]).map(k => names[k]).join(", ")} match</span>` + (C[0].inf.gravity_domains !== C[1].inf.gravity_domains ? `<br><span class="muted">blocklist sizes differ until the next gravity run</span>` : "");
   }
   const n = C[0].inf.nebula || C[1].inf.nebula;
   let neb = `<span class="muted">no sync log found</span>`;
   if (n) {
     const ok = n.last_ok, late = !ok || now - ok > 2 * 3600 + 600;
     neb = ok ? `<span class="${late ? "hot" : "ok"}">last good run ${fmtTime(ok)}</span>` : `<span class="hot">no good run in the last 2 days</span>`;
-    if (n.last_err && (!ok || n.last_err > ok)) neb += `<br><span class="bad">error ${fmtTime(n.last_err)}: ${esc(n.last_err_text || "")}</span>`;
+    const fail = n.last_fail || n.last_err, ftxt = n.last_error || n.last_err_text;
+    if (fail && (!ok || fail > ok)) neb += `<br><span class="bad">error ${fmtTime(fail)}: ${esc(ftxt || "")}</span>`;
   }
   document.getElementById("pair").innerHTML =
     `<div><div class="lbl">Serving the network</div><div class="val">${serving}</div></div>` +
@@ -1084,12 +1271,12 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signbtn").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -1221,7 +1408,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); };
 $("pwclose").onclick = () => { $("pwpanel").hidden = true; };
 $("pwform").addEventListener("submit", async e => {

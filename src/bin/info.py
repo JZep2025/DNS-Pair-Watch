@@ -250,18 +250,39 @@ if any(u.startswith("127.0.0.1#") for u in ups) or os.path.exists(TOML):
 
 # ---- blocklists and the sync fingerprint
 GRAVITY = os.path.join(PIHOLE_DIR, "gravity.db")
-parts = {}
+parts, detail = {}, {}
 try:
     con = db(GRAVITY)
     info["gravity_domains"] = con.execute("select count(*) from gravity").fetchone()[0]
     for key, sql in (("lists", "select address, enabled from adlist order by address"),
                      ("rules", "select type, domain, enabled from domainlist order by type, domain"),
                      ("groups", 'select name, enabled from "group" order by name')):
-        parts[key] = hashlib.sha256(repr(con.execute(sql).fetchall()).encode()).hexdigest()[:10]
+        rows = con.execute(sql).fetchall()
+        parts[key] = hashlib.sha256(repr(rows).encode()).hexdigest()[:10]
+        # the entries themselves, so the page can say exactly what differs between the two Pis
+        TYPES = {0: "allow", 1: "deny", 2: "allow regex", 3: "deny regex"}
+        if key == "lists":
+            detail[key] = [f"{a}{'' if e else ' (off)'}" for a, e in rows][:400]
+        elif key == "rules":
+            detail[key] = [f"{TYPES.get(t, t)} {d}{'' if e else ' (off)'}" for t, d, e in rows][:1000]
+        else:
+            detail[key] = [f"{n}{'' if e else ' (off)'}" for n, e in rows][:200]
     con.close()
 except sqlite3.Error:
     info["gravity_domains"] = None
 parts["upstreams"] = hashlib.sha256(info["upstreams"].encode()).hexdigest()[:10]
+detail["upstreams"] = [u.strip() for u in info["upstreams"].split(",") if u.strip()]
+# local DNS records and CNAMEs live in pihole.toml
+try:
+    import tomllib
+    with open(os.path.join(PIHOLE_DIR, "pihole.toml"), "rb") as f:
+        dns = tomllib.load(f).get("dns", {})
+    detail["records"] = sorted(" ".join(str(h).split()) for h in dns.get("hosts", []))
+    detail["records"] += sorted("CNAME " + str(c) for c in dns.get("cnameRecords", []))
+    parts["records"] = hashlib.sha256(repr(detail["records"]).encode()).hexdigest()[:10]
+except (ImportError, OSError, ValueError):
+    pass
+info["lists_detail"] = detail
 try:
     info["gravity_updated"] = int(os.path.getmtime(GRAVITY))
 except OSError:

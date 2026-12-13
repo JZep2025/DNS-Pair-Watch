@@ -1,5 +1,12 @@
 # Changes
 
+## Version 24, 13 December 2026
+
+* Alerts to ntfy, Telegram, email and WhatsApp (through CallMeBot) when DNS stops answering on either Pi, the shared address moves, nebula-sync fails, a Pi runs hot or the SSD or SD card shows wear. Each Pi watches itself and the other, sends a back to normal message, reminds while a problem lasts, and keeps a quiet period and an hourly cap. Secrets stay on the Pis.
+* Noisy devices: any device that keeps asking for a blocked name, or scans every address by name, with the likely cause and what to do. Click a device to see the names it asks for most.
+* The check of both Pis now covers local DNS records too, and shows exactly which entries only one Pi has.
+* The nebula-sync error in the top panel shows again.
+
 ## Version 23, 13 December 2026
 
 * Named users with the roles viewer, operator and admin replace the shared PIN. Five wrong passwords lock a user for 15 minutes. The old PIN becomes the password of the user admin, who is asked to choose a proper one at the first sign in.
