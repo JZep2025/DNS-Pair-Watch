@@ -1,5 +1,11 @@
 # Changes
 
+## Version 27, 13 December 2026
+
+* Maintenance window with rolling updates: a configuration backup, then the chosen updates and a restart when needed. The Pi that does not serve the network goes first, the other only when the first came back healthy and answers DNS, otherwise it skips and says why.
+* Settings history: every saved change keeps a version, which can be compared with now and restored. Export the settings to a file, or import one on both Pis, with secrets always left on the Pis.
+* Alerts also report a maintenance window that failed or was skipped, and one that finished.
+
 ## Version 26, 13 December 2026
 
 * A left menu with the name, version and date, both Pis' uptime and whether their lists and nebula-sync are in step, then every function. On a phone it folds into a Menu button.

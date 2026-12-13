@@ -157,6 +157,27 @@ class Server(unittest.TestCase):
         self.assertEqual(b["blocked"], 100)
         self.assertEqual(b["top_blocked"][0], ["blocked.example", 100])
 
+    def test_6_settings_history_and_rollback(self):
+        tok = self.signin("admin", "oldpin1")
+        cfg = self.call("/api/config")[1]
+        cfg = {k: cfg[k] for k in ("pis", "shared_ip", "port", "https", "hot", "alert")}
+        cfg["hot"] = 66
+        self.assertEqual(self.call("/api/config", cfg, tok)[0], 200)
+        cfg["hot"] = 61
+        self.assertEqual(self.call("/api/config", cfg, tok)[0], 200)
+        v = self.call("/api/settings/history", token=tok)[1]["versions"]
+        self.assertGreaterEqual(len(v), 2)
+        older = [x for x in v if self.call("/api/settings/version?id=" + x["id"], token=tok)[1]["config"]["hot"] == 66][0]
+        self.assertEqual(self.call("/api/settings/rollback", {"id": older["id"]}, tok)[0], 200)
+        self.assertEqual(self.call("/api/config")[1]["hot"], 66)
+        exp = self.call("/api/settings", token=tok)[1]
+        exp["config"]["hot"] = 64
+        code, b, _ = self.call("/api/settings/import", {"bundle": exp}, tok)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(self.call("/api/config")[1]["hot"], 64)
+        self.assertEqual(self.call("/api/settings/import", {"bundle": {"config": {}}}, tok)[0], 400)
+        self.assertEqual(self.call("/metrics")[0], 200)
+
 
 if __name__ == "__main__":
     unittest.main()

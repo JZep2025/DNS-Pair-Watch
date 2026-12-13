@@ -31,7 +31,7 @@ DEFAULT_ALERTS = {
         "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
         "whatsapp": {"on": False, "phone": "", "apikey": ""},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True},
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
 
@@ -245,6 +245,11 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         events.append(("storage", f"{name}: the SSD has used {ssd['used_pct']}% of its rated life", f"used{ssd['used_pct'] // 5}"))
     if isinstance(ssd.get("media_errors"), int) and ssd["media_errors"] > 0:
         events.append(("storage", f"{name}: the SSD reports {ssd['media_errors']} media errors", f"media{ssd['media_errors']}"))
+    mt = info.get("maint") or {}
+    if mt.get("state") in ("failed", "skipped") and mt.get("finished"):
+        events.append(("maint", f"{name}: the maintenance window {mt['state']}. {mt.get('note', '')}", mt["finished"]))
+    if mt.get("state") == "done" and mt.get("finished") and now - mt["finished"] < 3600:
+        events.append(("maint", f"{name}: maintenance done. " + ", ".join(f"{s_['task']} {s_['result']}" for s_ in mt.get("steps", [])), f"ok{mt['finished']}"))
     sd = info.get("sd_health") or {}
     if isinstance(sd.get("errors"), int) and sd["errors"] > 0:
         events.append(("storage", f"{name}: the SD card logged {sd['errors']} errors since the last restart", f"sd{sd['errors']}"))

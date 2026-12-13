@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 26 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 27 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -22,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=26
+VERSION=27
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -722,7 +722,7 @@ DEFAULT_ALERTS = {
         "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
         "whatsapp": {"on": False, "phone": "", "apikey": ""},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True},
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
 
@@ -936,6 +936,11 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         events.append(("storage", f"{name}: the SSD has used {ssd['used_pct']}% of its rated life", f"used{ssd['used_pct'] // 5}"))
     if isinstance(ssd.get("media_errors"), int) and ssd["media_errors"] > 0:
         events.append(("storage", f"{name}: the SSD reports {ssd['media_errors']} media errors", f"media{ssd['media_errors']}"))
+    mt = info.get("maint") or {}
+    if mt.get("state") in ("failed", "skipped") and mt.get("finished"):
+        events.append(("maint", f"{name}: the maintenance window {mt['state']}. {mt.get('note', '')}", mt["finished"]))
+    if mt.get("state") == "done" and mt.get("finished") and now - mt["finished"] < 3600:
+        events.append(("maint", f"{name}: maintenance done. " + ", ".join(f"{s_['task']} {s_['result']}" for s_ in mt.get("steps", [])), f"ok{mt['finished']}"))
     sd = info.get("sd_health") or {}
     if isinstance(sd.get("errors"), int) and sd["errors"] > 0:
         events.append(("storage", f"{name}: the SD card logged {sd['errors']} errors since the last restart", f"sd{sd['errors']}"))
@@ -1900,8 +1905,238 @@ def pdf(rep):
         "so a later copy can be checked against it.", 8, 0.35)
     return d.render(f"{title}. Fingerprint {rep['sha256'][:16]}")
 DPW_REPORT
+cat > /usr/local/lib/dnspairwatch/dpw_maint.py <<'DPW_MAINT'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# Maintenance window with rolling updates. Every 5 minutes cron calls this as root on both Pis. In the window,
+# the Pi that does not serve the network goes first: backup, then the chosen updates, then a restart when one
+# is needed. The Pi that serves the network starts later, and only when the first came back healthy.
+import datetime
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+import random
+import urllib.request
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+CONF = os.path.join(BASE, "conf", "maintenance.json")
+STATE = os.path.join(BASE, "www", "maint.json")
+SPOOL = os.path.join(BASE, "spool", "action.request")
+ACTION = os.environ.get("DPW_ACTION_BIN") or "/usr/local/bin/dnspairwatch-action"
+DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
+TASKS = ["apt-upgrade", "pihole-up", "docker-update", "eeprom-update", "dpw-update"]
+DEFAULT = {"on": False, "day": "sun", "time": "03:00", "offset_min": 45, "tasks": ["apt-upgrade", "pihole-up", "docker-update"],
+           "restart": True}
+
+
+def _load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return json.loads(json.dumps(default))
+
+
+def _save(path, obj, mode=0o644):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def load():
+    c = _load(CONF, DEFAULT)
+    return {k: c.get(k, v) for k, v in DEFAULT.items()}
+
+
+def clean(new):
+    if not isinstance(new, dict):
+        raise ValueError("the maintenance window must be an object")
+    day = new.get("day", "sun")
+    if day not in DAYS + ["daily"]:
+        raise ValueError("the day must be a weekday or daily")
+    t = str(new.get("time", "03:00"))
+    if not re.fullmatch(r"([01]\d|2[0-3]):[0-5]\d", t):
+        raise ValueError("the time must look like 03:00")
+    try:
+        off = max(20, min(240, int(new.get("offset_min", 45))))
+    except (TypeError, ValueError):
+        raise ValueError("the wait for the second Pi must be minutes") from None
+    tasks = [x for x in new.get("tasks", []) if x in TASKS]
+    return {"on": bool(new.get("on")), "day": day, "time": t, "offset_min": off, "tasks": tasks, "restart": bool(new.get("restart", True))}
+
+
+def save(c):
+    _save(CONF, c, 0o600)
+
+
+# ---- the window and who goes first
+
+def window_start(c, now):
+    """The start of the window that contains `now`, or None. A window lasts from its start for 3 hours."""
+    h, m = (int(x) for x in c["time"].split(":"))
+    today = datetime.datetime.fromtimestamp(now).replace(hour=h, minute=m, second=0, microsecond=0)
+    for d in (0, -1):
+        start = today + datetime.timedelta(days=d)
+        if c["day"] != "daily" and DAYS[start.weekday()] != c["day"]:
+            continue
+        ts = start.timestamp()
+        if ts <= now < ts + 3 * 3600:
+            return int(ts)
+    return None
+
+
+def cfg():
+    return _load(os.path.join(BASE, "conf", "config.json"), {"pis": [{}, {}], "shared_ip": "", "port": 8099, "https": False})
+
+
+def holds_vip(vip):
+    if not vip:
+        return None
+    out = subprocess.run(["ip", "-o", "-4", "addr", "show"], capture_output=True, text=True).stdout
+    return re.search(r"inet " + re.escape(vip) + r"/", out) is not None
+
+
+def me_and_peer(c):
+    mine = set(subprocess.run(["hostname", "-I"], capture_output=True, text=True).stdout.split())
+    me = next((i for i, p in enumerate(c["pis"]) if p.get("ip") in mine), 0)
+    return me, c["pis"][1 - me]
+
+
+def dns_alive(ip):
+    q = struct.pack(">HHHHHH", random.randint(0, 65535), 0x0100, 1, 0, 0, 0) + b"\x02pi\x04hole\x00" + struct.pack(">HH", 1, 1)
+    with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+        s.settimeout(3)
+        for _ in range(3):
+            try:
+                s.sendto(q, (ip, 53))
+                s.recvfrom(512)
+                return True
+            except OSError:
+                time.sleep(1)
+    return False
+
+
+def peer_state(c, peer):
+    import ssl
+    url = f"{'https' if c['https'] else 'http'}://{peer['ip']}:{peer.get('port') or c['port']}/maint.json"
+    ctx = None
+    if c["https"]:
+        ctx = ssl.create_default_context()
+        ca = os.path.join(BASE, "conf", "peer_ca.pem")
+        if os.path.exists(ca):
+            ctx.load_verify_locations(ca)
+        else:
+            ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    try:
+        with urllib.request.urlopen(url, timeout=10, context=ctx) as r:
+            return json.load(r)
+    except Exception:
+        return None
+
+
+# ---- the run itself, one task after the other through the same task runner the buttons use
+
+def run_task(action, peer_ip):
+    os.makedirs(os.path.dirname(SPOOL), exist_ok=True)
+    with open(SPOOL, "w") as f:
+        json.dump({"action": action, "peer": peer_ip, "user": "schedule"}, f)
+    subprocess.run([ACTION], timeout=3600)
+    st = _load(os.path.join(BASE, "www", "action.json"), {})
+    return st.get("state"), st.get("note", "")
+
+
+def audit(event, result, detail, target=""):
+    subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dpw_sec.py"),
+                    "audit", event, result, "schedule", detail, target], timeout=30)
+
+
+def run(c, start, peer_ip, state):
+    state.update(window=start, state="running", started=int(time.time()), steps=[])
+    _save(STATE, state)
+    audit("maint.start", "ok", "maintenance window started", "")
+    for task in ["backup"] + c["tasks"]:
+        if task == "eeprom-update" and not os.path.exists("/usr/bin/rpi-eeprom-update"):
+            continue
+        res, note = run_task(task, peer_ip)
+        state["steps"].append({"task": task, "result": res, "note": note[:150]})
+        _save(STATE, state)
+        if res == "restarting":
+            # boot firmware updates restart the Pi themselves, the next tick after boot finishes the record
+            state["state"] = "restarting"
+            _save(STATE, state)
+            return
+        if res in ("failed", "refused") and task != "dpw-update":
+            state.update(state="failed", finished=int(time.time()), note=f"{task}: {note[:150]}")
+            _save(STATE, state)
+            audit("maint.end", "failed", state["note"])
+            return
+    if c["restart"] and os.path.exists("/var/run/reboot-required"):
+        state["steps"].append({"task": "reboot", "result": "restarting", "note": "a restart was needed"})
+        state["state"] = "restarting"
+        _save(STATE, state)
+        audit("maint.end", "ok", "updates done, restarting")
+        run_task("reboot", peer_ip)
+        return
+    state.update(state="done", finished=int(time.time()), note="all steps done")
+    _save(STATE, state)
+    audit("maint.end", "ok", "all steps done")
+
+
+def tick(now=None):
+    now = now or time.time()
+    c = load()
+    state = _load(STATE, {})
+    # a restart during the window: once back up and answering DNS, the run counts as done
+    if state.get("state") == "restarting":
+        boot = time.time() - float(open("/proc/uptime").read().split()[0])
+        if boot > state.get("started", 0) and dns_alive("127.0.0.1"):
+            state.update(state="done", finished=int(now), note="done, restarted and answering DNS")
+            _save(STATE, state)
+            audit("maint.end", "ok", state["note"])
+        return
+    if not c["on"]:
+        return
+    start = window_start(c, now)
+    if start is None or state.get("window") == start:
+        return
+    g = cfg()
+    me, peer = me_and_peer(g)
+    serving = holds_vip(g.get("shared_ip"))
+    first = (not serving) if serving is not None else me == 1
+    if first:
+        return run(c, start, peer.get("ip", ""), state)
+    # the Pi that serves the network waits, then goes only when the first one is healthy again
+    if now < start + c["offset_min"] * 60:
+        return
+    ps = peer_state(g, peer) if peer.get("ip") else None
+    ok = ps and ps.get("window") == start and ps.get("state") == "done" and dns_alive(peer["ip"])
+    if not ok:
+        if now < start + c["offset_min"] * 60 + 3600 and (ps or {}).get("state") in ("running", "restarting", None):
+            return
+        why = "the other Pi did not finish its maintenance in good health" if ps else "the other Pi could not be asked"
+        state.update(window=start, state="skipped", finished=int(now), note=why, steps=[])
+        _save(STATE, state)
+        audit("maint.end", "skipped", why)
+        return
+    run(c, start, peer["ip"], state)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) == 2 and sys.argv[1] == "tick":
+        tick()
+    else:
+        print("usage: dpw_maint.py tick")
+DPW_MAINT
 echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
-chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/allowed_signers
+chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -2019,6 +2254,7 @@ import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill dow
 import dpw_backup as bkp  # noqa: E402  backup destinations
 import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 import dpw_report  # noqa: E402  the monthly availability report
+import dpw_maint  # noqa: E402  the maintenance window
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -2491,6 +2727,80 @@ def metrics():
     return "\n".join(out) + "\n"
 
 
+# ---- settings as files: every saved change keeps a version, which can be compared, exported and restored
+
+HISTORY = os.path.join(BASE, "conf", "history")
+
+
+def bundle():
+    """Everything that is set on the page, with every secret replaced by stars."""
+    i = sec.integrations()
+    return {"dns_pair_watch_settings": 1, "host": socket.gethostname(), "made": int(time.time()),
+            "config": load_config(), "alerts": watch.masked(watch.load_alerts()), "backup_targets": bkp.masked(bkp.load_targets()),
+            "maintenance": dpw_maint.load(), "integrations": {"syslog": i.get("syslog", {})},
+            "users": [{"name": u["name"], "role": u["role"], "mfa": u["mfa"]} for u in sec.list_users()]}
+
+
+def snapshot(user, what):
+    os.makedirs(HISTORY, exist_ok=True)
+    b = bundle()
+    b["by"], b["what"] = user, what
+    name = time.strftime("%Y%m%d-%H%M%S") + f"-{os.urandom(2).hex()}.json"
+    with open(os.path.join(HISTORY, name), "w") as f:
+        json.dump(b, f, indent=1)
+    os.chmod(os.path.join(HISTORY, name), 0o600)
+    for old in sorted(os.listdir(HISTORY))[:-60]:
+        os.remove(os.path.join(HISTORY, old))
+
+
+def history():
+    out = []
+    for n in sorted(os.listdir(HISTORY), reverse=True) if os.path.isdir(HISTORY) else []:
+        try:
+            b = json.load(open(os.path.join(HISTORY, n)))
+            out.append({"id": n[:-5], "made": b.get("made"), "by": b.get("by", ""), "what": b.get("what", "")})
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def apply_bundle(b):
+    """Checks every part before anything is written, then writes all of it. Users are never changed this way."""
+    if not isinstance(b, dict) or b.get("dns_pair_watch_settings") != 1:
+        raise ValueError("this is not a DNS Pair Watch settings file")
+    parts = {}
+    if "config" in b:
+        parts["config"] = clean_config(b["config"])
+    if "alerts" in b:
+        parts["alerts"] = watch.clean_alerts(b["alerts"])
+    if "backup_targets" in b:
+        parts["backup_targets"] = bkp.clean_targets(b["backup_targets"])
+    if "maintenance" in b:
+        parts["maintenance"] = dpw_maint.clean(b["maintenance"])
+    sl = (b.get("integrations") or {}).get("syslog")
+    if sl is not None:
+        if sl.get("host") and not re.fullmatch(r"[A-Za-z0-9.:-]{1,100}", str(sl["host"])):
+            raise ValueError("the syslog host does not look right")
+        parts["syslog"] = {"on": bool(sl.get("on")) and bool(sl.get("host")), "host": str(sl.get("host", "")),
+                           "port": max(1, min(65535, int(sl.get("port", 514)))), "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
+    old = load_config()
+    if "config" in parts:
+        save_config(parts["config"])
+        _csp[0] = None
+    if "alerts" in parts:
+        watch.save_alerts(parts["alerts"])
+    if "backup_targets" in parts:
+        bkp.save_targets(parts["backup_targets"])
+    if "maintenance" in parts:
+        dpw_maint.save(parts["maintenance"])
+    if "syslog" in parts:
+        i = sec.integrations()
+        i["syslog"] = parts["syslog"]
+        sec._save(sec.INTEGRATIONS, i)
+    new = load_config()
+    return sorted(parts), new["port"] != old["port"] or new["https"] != SERVING_HTTPS
+
+
 def whoami(c):
     """Which of the two Pis this is, found from this machine's own addresses."""
     try:
@@ -2519,6 +2829,10 @@ def alert_loop():
                 info = json.load(open(os.path.join(WWW, "info.json")))
             except (OSError, ValueError):
                 info = {}
+            try:
+                info["maint"] = json.load(open(os.path.join(WWW, "maint.json")))
+            except (OSError, ValueError):
+                pass
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
                            {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
         except Exception as e:
@@ -2616,7 +2930,7 @@ def busy(now):
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
 
-PUBLIC_FILES = {"/", "/index.html", "/help.html", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
+PUBLIC_FILES = {"/", "/index.html", "/help.html", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
                 "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"}
 _csp = [None]
 
@@ -2774,6 +3088,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 return self.wfile.write(data)
+            if u.path == "/api/maintenance":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, dpw_maint.load())
+            if u.path in ("/api/settings", "/api/settings/history", "/api/settings/version"):
+                s = self._auth("admin")
+                if not s:
+                    return
+                if u.path == "/api/settings/history":
+                    return self._json(200, {"versions": history()})
+                if u.path == "/api/settings/version":
+                    vid = q.get("id", [""])[0]
+                    if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", vid):
+                        return self._json(400, {"error": "Bad version"})
+                    try:
+                        return self._json(200, json.load(open(os.path.join(HISTORY, vid + ".json"))))
+                    except (OSError, ValueError):
+                        return self._json(404, {"error": "No such version"})
+                sec.audit("settings.export", "ok", s["user"], self._ip(), "settings exported, secrets left out")
+                return self._json(200, bundle())
             if u.path == "/api/integrations":
                 if not self._auth("admin"):
                     return
@@ -2935,6 +3269,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         save_config(new)
         _csp[0] = None
         changed = sorted(k for k in new if new[k] != old.get(k))
+        snapshot(self._user, "settings: " + (", ".join(changed) or "nothing"))
         sec.audit("config.save", "ok", self._user, self._ip(), "changed " + (", ".join(changed) or "nothing"))
         restart = new["port"] != old["port"] or new["https"] != SERVING_HTTPS
         if restart:
@@ -3004,7 +3339,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin",
+                "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -3024,6 +3360,37 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/mfa":
             with LOGIN_LOCK:
                 return self._mfa(s, body)
+        if path == "/api/maintenance":
+            try:
+                m = dpw_maint.clean(body)
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            dpw_maint.save(m)
+            snapshot(s["user"], "maintenance window")
+            sec.audit("maint.save", "ok", s["user"], self._ip(), (f"{m['day']} {m['time']}, " + ", ".join(m["tasks"])) if m["on"] else "off")
+            return self._json(200, {"saved": True})
+        if path in ("/api/settings/import", "/api/settings/rollback"):
+            if path.endswith("rollback"):
+                vid = str(body.get("id", ""))
+                if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", vid):
+                    return self._json(400, {"error": "Bad version"})
+                try:
+                    b = json.load(open(os.path.join(HISTORY, vid + ".json")))
+                except (OSError, ValueError):
+                    return self._json(404, {"error": "No such version"})
+            else:
+                b = body.get("bundle")
+            try:
+                parts, restart = apply_bundle(b)
+            except (ValueError, TypeError, KeyError) as e:
+                sec.audit("settings." + path.rsplit("/", 1)[1], "failed", s["user"], self._ip(), str(e)[:200])
+                return self._json(400, {"error": f"Not applied: {e}"})
+            what = ("restored version " + body["id"]) if path.endswith("rollback") else "imported from a file"
+            snapshot(s["user"], what)
+            sec.audit("settings." + path.rsplit("/", 1)[1], "ok", s["user"], self._ip(), what + ": " + ", ".join(parts))
+            if restart:
+                restart_soon()
+            return self._json(200, {"applied": parts, "restart": restart})
         if path == "/api/integrations":
             i = sec.integrations()
             if body.get("op") == "metrics-token":
@@ -3042,6 +3409,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {"error": "Not saved: the syslog port must be a number"})
             i["syslog"] = {"on": bool(sl.get("on")) and bool(host), "host": host, "port": port, "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
             sec._save(sec.INTEGRATIONS, i)
+            snapshot(s["user"], "integrations")
             sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}")
             return self._json(200, {"saved": True})
         if path == "/api/backup-targets":
@@ -3050,6 +3418,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except (ValueError, TypeError) as e:
                 return self._json(400, {"error": f"Not saved: {e}"})
             bkp.save_targets(t)
+            snapshot(s["user"], "backup destinations")
             sec.audit("backup.targets", "ok", s["user"], self._ip(), ", ".join(f"{d['name']} ({d['type']}{', on' if d['on'] else ', off'})" for d in t["targets"]) or "none")
             return self._json(200, {"saved": True, "targets": bkp.masked(t)["targets"]})
         if path == "/api/alerts":
@@ -3059,6 +3428,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {"error": f"Not saved: {e}"})
             watch.save_alerts(a)
             on = [k for k, v in a["channels"].items() if v["on"]]
+            snapshot(s["user"], "alerts")
             sec.audit("alerts.save", "ok", s["user"], self._ip(), ("on, " if a["enabled"] else "off, ") + "channels " + (", ".join(on) or "none"))
             return self._json(200, {"saved": True})
         if path == "/api/alerts/test":
@@ -4312,6 +4682,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */2 * * * * root /usr/local/bin/dnspairwatch-collect
 */5 * * * * root /usr/bin/python3 /usr/local/bin/dnspairwatch-info
 @reboot root sleep 60 && /usr/bin/python3 /usr/local/bin/dnspairwatch-info
+*/5 * * * * root /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_maint.py tick >/dev/null 2>&1
 30 3 * * * root DPW_NIGHTLY=1 /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1
 DPW_CRON
 cat > "$D/www/index.html" <<'DPW_WWW'
@@ -4323,11 +4694,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=26" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=26">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=26">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=26">
-<link rel="manifest" href="manifest.json?v=26">
+<link rel="icon" href="favicon.ico?v=27" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=27">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=27">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=27">
+<link rel="manifest" href="manifest.json?v=27">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -4454,6 +4825,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .pinform label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding-bottom: 6px; }
   .pinform input[type=password] { border: 1px solid var(--line); background: var(--card); color: var(--text);
                                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
+  .pinform label.gbtn { color: var(--text); font-size: 13px; cursor: pointer; justify-content: center; }
   .pinform input[type=text], .pinform select { border: 1px solid var(--line); background: var(--card); color: var(--text);
                                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
   .who { color: var(--text); font-size: 12px; margin-right: 12px; }
@@ -4515,6 +4887,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <button type="button" id="usersopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7.5" cy="7" r="2.6"/><path d="M2.5 16c.6-3 2.6-4.5 5-4.5s4.4 1.5 5 4.5"/><circle cx="14" cy="7.5" r="2"/><path d="M14 11.5c1.9 0 3.2 1.2 3.6 3.5"/></svg>Users</button>
     <button type="button" id="alertsopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 14V9a5 5 0 0110 0v5l1.5 1.5h-13z"/><path d="M8.5 17.5a1.7 1.7 0 003 0"/></svg>Alerts</button>
     <button type="button" id="bkopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l7-3 7 3v8l-7 3-7-3z"/><path d="M3 6l7 3 7-3M10 9v8"/></svg>Backups</button>
+    <button type="button" id="mtopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>Maintenance</button>
+    <button type="button" id="hiopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10a6.5 6.5 0 106.5-6.5c-2 0-3.8.9-5 2.4"/><path d="M4.5 3v3.5H8M10 6.5V10l2.5 1.5"/></svg>Settings history</button>
     <button type="button" id="repopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z"/><path d="M12 2.5v3h3M7.5 10h5M7.5 13h5"/></svg>Report</button>
     <button type="button" id="auditopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Audit trail</button>
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
@@ -4730,6 +5104,43 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <div id="repbox" class="note">DNS availability of the pair, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Both Pis must be reachable for a complete report.</div>
   </section>
 
+  <section class="panel" id="mtpanel" hidden>
+    <h3>Maintenance window</h3>
+    <form id="mtform" class="afs" autocomplete="off">
+      <fieldset><legend>When</legend>
+        <label class="chk"><input type="checkbox" id="m_on"> Update automatically in this window</label>
+        <label>Day <select id="m_day"><option value="daily">every day</option><option value="mon">Monday</option><option value="tue">Tuesday</option><option value="wed">Wednesday</option><option value="thu">Thursday</option><option value="fri">Friday</option><option value="sat">Saturday</option><option value="sun">Sunday</option></select></label>
+        <label>Start, local time of the Pis <input type="text" id="m_time" placeholder="03:00" pattern="[0-2][0-9]:[0-5][0-9]"></label>
+        <label>The Pi that serves the network starts this many minutes later <input type="number" id="m_off" min="20" max="240"></label>
+      </fieldset>
+      <fieldset><legend>What, after a configuration backup</legend>
+        <label class="chk"><input type="checkbox" data-t="apt-upgrade"> System updates</label>
+        <label class="chk"><input type="checkbox" data-t="pihole-up"> Pi-hole</label>
+        <label class="chk"><input type="checkbox" data-t="docker-update"> Docker containers</label>
+        <label class="chk"><input type="checkbox" data-t="eeprom-update"> Boot firmware, restarts the Pi when there is one</label>
+        <label class="chk"><input type="checkbox" data-t="dpw-update"> DNS Pair Watch itself, signed releases only</label>
+        <label class="chk"><input type="checkbox" id="m_restart"> Restart when the updates need it</label>
+      </fieldset>
+      <div class="wide pinform"><button type="submit" class="gbtn">Save to both Pis</button><button type="button" class="gbtn" id="mtclose">Close</button></div>
+    </form>
+    <div class="note">The Pi that does not serve the network goes first. The other starts later and only if the first finished in good health and answers DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.</div>
+    <div class="note" id="mtmsg"></div>
+  </section>
+
+  <section class="panel" id="hipanel" hidden>
+    <h3>Settings history</h3>
+    <div class="pinform">
+      <label>Pi <select id="hipick"></select></label>
+      <button type="button" class="gbtn" id="hiexport">Export the settings</button>
+      <label class="gbtn" style="flex-direction:row">Import a file <input type="file" id="hiimport" accept=".json,application/json" hidden></label>
+      <button type="button" class="gbtn" id="hiclose">Close</button>
+    </div>
+    <div class="note">Every saved change keeps a version, the last 60 on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.</div>
+    <div id="hilist"></div>
+    <div id="hidiff"></div>
+    <div class="note" id="himsg"></div>
+  </section>
+
   <section class="panel" id="intpanel" hidden>
     <h3>Integrations</h3>
     <form id="intform" class="afs" autocomplete="off">
@@ -4834,7 +5245,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "26", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "27", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -4906,7 +5317,7 @@ async function loadPi(i) {
       return json ? r.json() : r.text();
     };
     try {
-      const [latest, info, gravity, action, backups, version, bdest, drills, series, events] = await Promise.all([
+      const [latest, info, gravity, action, backups, version, bdest, drills, maint, series, events] = await Promise.all([
         get("/api/latest", true),
         get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
@@ -4915,13 +5326,14 @@ async function loadPi(i) {
         get("/version.json", true).catch(() => null),
         get("/backup_dest.json", true).catch(() => ({})),
         get("/drills.json", true).catch(() => []),
+        get("/maint.json", true).catch(() => ({})),
         get(`/api/${hourly ? "hourly" : "raw"}?from=${from}&to=${to}`, false),
         get(`/api/events?from=${from}&to=${to}`, true)
       ]);
       const rows = csvRows(series).map(r => hourly
         ? { ts: +r.ts, temp: num(r.temp_avg), tmax: num(r.temp_max), pct: +r.dns_ok_pct, ok: +r.dns_ok_pct === 100, ms: num(r.ms_avg), msmax: num(r.ms_max) }
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
-      st[i] = { latest, info, gravity, action, backups, version, bdest, drills, series: rows, hourly, events, err: null };
+      st[i] = { latest, info, gravity, action, backups, version, bdest, drills, maint, series: rows, hourly, events, err: null };
     } catch (e) {
       st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
@@ -5056,6 +5468,12 @@ function cards(now) {
       if (!l) return "–";
       if (!l.length) return `<span class="muted">none</span>`;
       return l.map(x => `${esc(x.name)}<br><span class="muted">${esc(x.image)}, ${esc(x.status)}${x.compose ? "" : ", not managed by Compose"}</span>`).join("<br>");
+    }],
+    ["Maintenance window", c => {
+      const m = c.s.maint || {};
+      if (!m.state) return `<span class="muted">no run yet</span>`;
+      const cls = { done: "ok", running: "warn", restarting: "warn", failed: "bad", skipped: "bad" }[m.state] || "";
+      return `<span class="${cls}">${esc(m.state)} ${fmtTime(m.finished || m.started || m.window)}</span>` + (m.note ? `<br><span class="muted">${esc(m.note)}</span>` : "");
     }],
     ["Last task", c => {
       const a = c.s.action || {};
@@ -5546,6 +5964,86 @@ $("i_newtok").onclick = async () => {
   $("i_tok").innerHTML = `Copy these now, they are shown only once:<br>${out.filter(Boolean).join("<br>")}`;
 };
 
+// ---- maintenance window: the same on both Pis
+async function postBoth(path, body) {
+  return (await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(p.base + path, { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, b, text: r.ok ? "saved" : b.error || "refused" }; } catch (e) { return { i, ok: false, b: {}, text: "unreachable" }; }
+  }))).filter(Boolean);
+}
+const resLine = res => res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+$("mtopen").onclick = async () => {
+  closeAll(); $("mtpanel").hidden = false; $("mtmsg").textContent = "";
+  const i = repPi(); if (i == null) return;
+  const r = await api(i, "/api/maintenance", null, "GET"); if (!r || !r.ok) return;
+  const m = await r.json();
+  $("m_on").checked = m.on; $("m_day").value = m.day; $("m_time").value = m.time; $("m_off").value = m.offset_min; $("m_restart").checked = m.restart;
+  document.querySelectorAll("#mtform [data-t]").forEach(x => x.checked = m.tasks.includes(x.dataset.t));
+};
+$("mtclose").onclick = () => { $("mtpanel").hidden = true; };
+$("mtform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = { on: $("m_on").checked, day: $("m_day").value, time: $("m_time").value.trim(), offset_min: +$("m_off").value, restart: $("m_restart").checked,
+                 tasks: [...document.querySelectorAll("#mtform [data-t]")].filter(x => x.checked).map(x => x.dataset.t) };
+  $("mtmsg").innerHTML = resLine(await postBoth("/api/maintenance", body));
+});
+
+// ---- settings history: versions, differences, restore, export and import
+const flat = (o, pre = "", out = {}) => {
+  if (o && typeof o === "object" && !Array.isArray(o)) Object.keys(o).forEach(k => flat(o[k], pre ? pre + "." + k : k, out));
+  else out[pre] = JSON.stringify(o);
+  return out;
+};
+const SKIP = /^(made|by|what|host|dns_pair_watch_settings)$/;
+function diffTable(a, b, la, lb) {
+  const A = flat(a), B = flat(b), keys = [...new Set([...Object.keys(A), ...Object.keys(B)])].filter(k => !SKIP.test(k) && A[k] !== B[k]).sort();
+  if (!keys.length) return `<span class="ok">No differences.</span>`;
+  return `<table class="ulist"><tr><th>Setting</th><th>${esc(la)}</th><th>${esc(lb)}</th></tr>` +
+    keys.map(k => `<tr><td>${esc(k)}</td><td>${A[k] === undefined ? `<span class="muted">not set</span>` : esc(A[k])}</td><td>${B[k] === undefined ? `<span class="muted">not set</span>` : esc(B[k])}</td></tr>`).join("") + `</table>`;
+}
+async function hiLoad() {
+  const i = +$("hipick").value;
+  $("hidiff").innerHTML = ""; $("hilist").textContent = "Reading…";
+  const r = await api(i, "/api/settings/history", null, "GET"); if (!r || !r.ok) { $("hilist").textContent = "Cannot read the history."; return; }
+  const v = (await r.json()).versions;
+  $("hilist").innerHTML = v.length ? `<table class="ulist"><tr><th>Saved</th><th>By</th><th>What</th><th></th></tr>` +
+    v.map(x => `<tr><td>${fmtTime(x.made)}</td><td>${esc(x.by)}</td><td>${esc(x.what)}</td><td><button type="button" class="linkbtn hicmp" data-id="${x.id}">Compare with now</button> <button type="button" class="linkbtn hirest" data-id="${x.id}">Restore</button></td></tr>`).join("") + `</table>`
+    : `<span class="muted">No saved versions yet. The next change in Settings, Alerts, Backups, Maintenance or Integrations makes the first.</span>`;
+}
+$("hiopen").onclick = () => {
+  closeAll(); $("hipanel").hidden = false; $("himsg").textContent = "";
+  $("hipick").innerHTML = PIS.map((p, i) => p.base && can("admin", i) ? `<option value="${i}">${esc(p.name)}</option>` : "").join("");
+  hiLoad();
+};
+$("hipick").onchange = hiLoad;
+$("hiclose").onclick = () => { $("hipanel").hidden = true; };
+$("hilist").addEventListener("click", async e => {
+  const i = +$("hipick").value, cmp = e.target.closest(".hicmp"), rest = e.target.closest(".hirest");
+  if (cmp) {
+    const [a, b] = await Promise.all([api(i, "/api/settings/version?id=" + cmp.dataset.id, null, "GET"), api(i, "/api/settings", null, "GET")]);
+    if (!a || !b || !a.ok || !b.ok) return;
+    $("hidiff").innerHTML = `<h4>That version compared with now</h4>` + diffTable(await a.json(), await b.json(), "that version", "now");
+  }
+  if (rest && confirm(`Restore the settings saved then on ${PIS[i].name}? The current settings are kept as a version first, so you can go back.`)) {
+    const r = await api(i, "/api/settings/rollback", { id: rest.dataset.id }); if (!r) return;
+    const b = await r.json().catch(() => ({}));
+    $("himsg").innerHTML = r.ok ? `<span class="ok">Restored ${esc(b.applied.join(", "))} on ${esc(PIS[i].name)}.</span> Restore the same on the other Pi, or import an exported file there, so both stay alike.` + (b.restart ? " The dashboard restarts with the restored connection settings." : "")
+      : `<span class="bad">${esc(b.error || "refused")}</span>`;
+    hiLoad(); load();
+  }
+});
+$("hiexport").onclick = () => { const i = +$("hipick").value; download(i, "/api/settings", `dns-pair-watch-settings-${PIS[i].name}-${new Date().toISOString().slice(0, 10)}.json`); };
+$("hiimport").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  let bundle;
+  try { bundle = JSON.parse(await f.text()); } catch (err) { $("himsg").innerHTML = `<span class="bad">That file is not a settings file.</span>`; return; }
+  if (!confirm(`Apply the settings from ${f.name} to both Pis? Each Pi keeps its current settings as a version first.`)) return;
+  const res = await postBoth("/api/settings/import", { bundle });
+  $("himsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "applied " + esc(r.b.applied.join(", ")) : esc(r.text)}</span>`).join(" · ");
+  e.target.value = ""; hiLoad(); load();
+};
+
 let statsBusy = false;
 async function statsTick() {
   if (statsBusy || document.hidden) return;
@@ -5875,12 +6373,12 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signlbl").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("adminsec").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -6023,7 +6521,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
 // two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
@@ -6365,6 +6863,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <li><a href="#pin">Users, roles and the audit trail</a></li>
   <li><a href="#backups">Backups in more than one place</a></li>
   <li><a href="#proof">Proving resilience</a></li>
+  <li><a href="#maint">Maintenance window and settings history</a></li>
   <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
@@ -6532,6 +7031,12 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <h3>Monitoring and SIEM</h3>
 <p>Each Pi serves Prometheus metrics at <code>/metrics</code>: DNS up, lookup time, temperature, which Pi holds the shared address, queries and blocked queries in the last 24 hours, backup times and copies, nebula-sync, and whether the audit trail is intact. Under <b>Integrations</b> an admin makes a metrics token, which Prometheus then sends as a Bearer token. Without a token, and while the dashboard does not ask everyone to sign in, anyone on your network can read the metrics.</p>
 <p>Under <b>Integrations</b> every audit entry can also go by syslog (RFC 5424, UDP or TCP) to Wazuh, Splunk, Graylog or another SIEM. That also keeps a copy of the audit trail outside the Pis, which protects it best.</p>
+
+<h2 id="maint">Maintenance window and settings history</h2>
+<h3>Maintenance window</h3>
+<p>Under <b>Maintenance</b> an admin picks a day and a time, and which updates run then: system updates, Pi-hole, Docker containers, boot firmware and DNS Pair Watch itself. Each run starts with a configuration backup and ends with a restart when the updates need one. The Pi that does not serve the network goes first. The Pi that serves it starts later, 45 minutes by default, and only when the first finished in good health and answers DNS. Otherwise it skips this window, and an alert says why. A failed step stops that Pi's run. Each card shows how its last window went, and every step is in the audit trail.</p>
+<h3>Settings history</h3>
+<p>Every saved change in Settings, Alerts, Backups, Maintenance and Integrations keeps a version, the last 60 on each Pi. Under <b>Settings history</b> you see who changed what and when, compare any version with now, and restore it. Restoring first keeps the current settings as a version, so you can always go back. <b>Export the settings</b> downloads them as a file, and <b>Import a file</b> applies such a file to both Pis, which is also the quickest way to set up a new pair the same way. Passwords, tokens and keys never leave the Pis: an exported file has stars in their place, and a restore or import keeps the ones that are set now. Users are not part of it.</p>
 
 <h2 id="alerts">Alerts</h2>
 <p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>
@@ -7667,7 +8172,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "26", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "27", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given
@@ -7775,7 +8280,8 @@ elif [ ! -s "$D/auth/users.json" ]; then
   echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
 fi
 for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
-for f in alerts.json alert_state.json backup_targets.json integrations.json peer_ca.pem; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
+mkdir -p "$D/conf/history" && chown nobody:nogroup "$D/conf/history" && chmod 700 "$D/conf/history"
+for f in alerts.json alert_state.json backup_targets.json integrations.json peer_ca.pem maintenance.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
 chown nobody:nogroup "$D/audit/audit.jsonl"
 DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 

@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "26", "2026-12-13"
+VERSION, DATE = "27", "2026-12-13"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 
@@ -163,10 +163,11 @@ files += block("/usr/local/lib/dnspairwatch/dpw_backup.py", src("bin/dpw_backup.
 files += block("/usr/local/lib/dnspairwatch/dpw_qr.py", src("bin/dpw_qr.py"), "DPW_QR")
 files += block("/usr/local/lib/dnspairwatch/dpw_pdf.py", src("bin/dpw_pdf.py"), "DPW_PDF")
 files += block("/usr/local/lib/dnspairwatch/dpw_report.py", src("bin/dpw_report.py"), "DPW_REPORT")
+files += block("/usr/local/lib/dnspairwatch/dpw_maint.py", src("bin/dpw_maint.py"), "DPW_MAINT")
 # the release key: the Update dashboard button installs only what this key signed
 pub = open(os.path.join(HERE, "keys", "release-signing.pub")).read().split()
 files += f"echo 'dpw-release namespaces=\"dpw-release\" {pub[0]} {pub[1]}' > /usr/local/lib/dnspairwatch/allowed_signers\n"
-files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/allowed_signers\n"
+files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/allowed_signers\n"
 for name, f in BINS.items():
     files += block(f"/usr/local/bin/dnspairwatch-{name}", src("bin/" + f), "DPW_" + name.upper())
 files += "chmod 755 " + " ".join(f"/usr/local/bin/dnspairwatch-{b}" for b in BINS) + "\n\n"
@@ -286,7 +287,8 @@ elif [ ! -s "$D/auth/users.json" ]; then
   echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
 fi
 for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
-for f in alerts.json alert_state.json backup_targets.json integrations.json peer_ca.pem; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
+mkdir -p "$D/conf/history" && chown nobody:nogroup "$D/conf/history" && chmod 700 "$D/conf/history"
+for f in alerts.json alert_state.json backup_targets.json integrations.json peer_ca.pem maintenance.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
 chown nobody:nogroup "$D/audit/audit.jsonl"
 DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 '''

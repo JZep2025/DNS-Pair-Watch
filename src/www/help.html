@@ -55,6 +55,7 @@
   <li><a href="#pin">Users, roles and the audit trail</a></li>
   <li><a href="#backups">Backups in more than one place</a></li>
   <li><a href="#proof">Proving resilience</a></li>
+  <li><a href="#maint">Maintenance window and settings history</a></li>
   <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
@@ -222,6 +223,12 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <h3>Monitoring and SIEM</h3>
 <p>Each Pi serves Prometheus metrics at <code>/metrics</code>: DNS up, lookup time, temperature, which Pi holds the shared address, queries and blocked queries in the last 24 hours, backup times and copies, nebula-sync, and whether the audit trail is intact. Under <b>Integrations</b> an admin makes a metrics token, which Prometheus then sends as a Bearer token. Without a token, and while the dashboard does not ask everyone to sign in, anyone on your network can read the metrics.</p>
 <p>Under <b>Integrations</b> every audit entry can also go by syslog (RFC 5424, UDP or TCP) to Wazuh, Splunk, Graylog or another SIEM. That also keeps a copy of the audit trail outside the Pis, which protects it best.</p>
+
+<h2 id="maint">Maintenance window and settings history</h2>
+<h3>Maintenance window</h3>
+<p>Under <b>Maintenance</b> an admin picks a day and a time, and which updates run then: system updates, Pi-hole, Docker containers, boot firmware and DNS Pair Watch itself. Each run starts with a configuration backup and ends with a restart when the updates need one. The Pi that does not serve the network goes first. The Pi that serves it starts later, 45 minutes by default, and only when the first finished in good health and answers DNS. Otherwise it skips this window, and an alert says why. A failed step stops that Pi's run. Each card shows how its last window went, and every step is in the audit trail.</p>
+<h3>Settings history</h3>
+<p>Every saved change in Settings, Alerts, Backups, Maintenance and Integrations keeps a version, the last 60 on each Pi. Under <b>Settings history</b> you see who changed what and when, compare any version with now, and restore it. Restoring first keeps the current settings as a version, so you can always go back. <b>Export the settings</b> downloads them as a file, and <b>Import a file</b> applies such a file to both Pis, which is also the quickest way to set up a new pair the same way. Passwords, tokens and keys never leave the Pis: an exported file has stars in their place, and a restore or import keeps the ones that are set now. Users are not part of it.</p>
 
 <h2 id="alerts">Alerts</h2>
 <p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>

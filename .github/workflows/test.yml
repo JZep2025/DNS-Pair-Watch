@@ -26,5 +26,7 @@ jobs:
         run: python -m unittest tests/test_watch.py -v
       - name: Availability report
         run: python -m unittest tests/test_report.py -v
+      - name: Maintenance window
+        run: python -m unittest tests/test_maint.py -v
       - name: Web service end to end
         run: python -m unittest tests/test_server.py -v

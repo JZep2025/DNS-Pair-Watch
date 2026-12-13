@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=26" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=26">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=26">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=26">
-<link rel="manifest" href="manifest.json?v=26">
+<link rel="icon" href="favicon.ico?v=27" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=27">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=27">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=27">
+<link rel="manifest" href="manifest.json?v=27">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -137,6 +137,7 @@
   .pinform label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding-bottom: 6px; }
   .pinform input[type=password] { border: 1px solid var(--line); background: var(--card); color: var(--text);
                                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
+  .pinform label.gbtn { color: var(--text); font-size: 13px; cursor: pointer; justify-content: center; }
   .pinform input[type=text], .pinform select { border: 1px solid var(--line); background: var(--card); color: var(--text);
                                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
   .who { color: var(--text); font-size: 12px; margin-right: 12px; }
@@ -198,6 +199,8 @@
     <button type="button" id="usersopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7.5" cy="7" r="2.6"/><path d="M2.5 16c.6-3 2.6-4.5 5-4.5s4.4 1.5 5 4.5"/><circle cx="14" cy="7.5" r="2"/><path d="M14 11.5c1.9 0 3.2 1.2 3.6 3.5"/></svg>Users</button>
     <button type="button" id="alertsopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 14V9a5 5 0 0110 0v5l1.5 1.5h-13z"/><path d="M8.5 17.5a1.7 1.7 0 003 0"/></svg>Alerts</button>
     <button type="button" id="bkopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l7-3 7 3v8l-7 3-7-3z"/><path d="M3 6l7 3 7-3M10 9v8"/></svg>Backups</button>
+    <button type="button" id="mtopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>Maintenance</button>
+    <button type="button" id="hiopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10a6.5 6.5 0 106.5-6.5c-2 0-3.8.9-5 2.4"/><path d="M4.5 3v3.5H8M10 6.5V10l2.5 1.5"/></svg>Settings history</button>
     <button type="button" id="repopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z"/><path d="M12 2.5v3h3M7.5 10h5M7.5 13h5"/></svg>Report</button>
     <button type="button" id="auditopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Audit trail</button>
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
@@ -413,6 +416,43 @@
     <div id="repbox" class="note">DNS availability of the pair, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Both Pis must be reachable for a complete report.</div>
   </section>
 
+  <section class="panel" id="mtpanel" hidden>
+    <h3>Maintenance window</h3>
+    <form id="mtform" class="afs" autocomplete="off">
+      <fieldset><legend>When</legend>
+        <label class="chk"><input type="checkbox" id="m_on"> Update automatically in this window</label>
+        <label>Day <select id="m_day"><option value="daily">every day</option><option value="mon">Monday</option><option value="tue">Tuesday</option><option value="wed">Wednesday</option><option value="thu">Thursday</option><option value="fri">Friday</option><option value="sat">Saturday</option><option value="sun">Sunday</option></select></label>
+        <label>Start, local time of the Pis <input type="text" id="m_time" placeholder="03:00" pattern="[0-2][0-9]:[0-5][0-9]"></label>
+        <label>The Pi that serves the network starts this many minutes later <input type="number" id="m_off" min="20" max="240"></label>
+      </fieldset>
+      <fieldset><legend>What, after a configuration backup</legend>
+        <label class="chk"><input type="checkbox" data-t="apt-upgrade"> System updates</label>
+        <label class="chk"><input type="checkbox" data-t="pihole-up"> Pi-hole</label>
+        <label class="chk"><input type="checkbox" data-t="docker-update"> Docker containers</label>
+        <label class="chk"><input type="checkbox" data-t="eeprom-update"> Boot firmware, restarts the Pi when there is one</label>
+        <label class="chk"><input type="checkbox" data-t="dpw-update"> DNS Pair Watch itself, signed releases only</label>
+        <label class="chk"><input type="checkbox" id="m_restart"> Restart when the updates need it</label>
+      </fieldset>
+      <div class="wide pinform"><button type="submit" class="gbtn">Save to both Pis</button><button type="button" class="gbtn" id="mtclose">Close</button></div>
+    </form>
+    <div class="note">The Pi that does not serve the network goes first. The other starts later and only if the first finished in good health and answers DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.</div>
+    <div class="note" id="mtmsg"></div>
+  </section>
+
+  <section class="panel" id="hipanel" hidden>
+    <h3>Settings history</h3>
+    <div class="pinform">
+      <label>Pi <select id="hipick"></select></label>
+      <button type="button" class="gbtn" id="hiexport">Export the settings</button>
+      <label class="gbtn" style="flex-direction:row">Import a file <input type="file" id="hiimport" accept=".json,application/json" hidden></label>
+      <button type="button" class="gbtn" id="hiclose">Close</button>
+    </div>
+    <div class="note">Every saved change keeps a version, the last 60 on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.</div>
+    <div id="hilist"></div>
+    <div id="hidiff"></div>
+    <div class="note" id="himsg"></div>
+  </section>
+
   <section class="panel" id="intpanel" hidden>
     <h3>Integrations</h3>
     <form id="intform" class="afs" autocomplete="off">
@@ -517,7 +557,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "26", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "27", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -589,7 +629,7 @@ async function loadPi(i) {
       return json ? r.json() : r.text();
     };
     try {
-      const [latest, info, gravity, action, backups, version, bdest, drills, series, events] = await Promise.all([
+      const [latest, info, gravity, action, backups, version, bdest, drills, maint, series, events] = await Promise.all([
         get("/api/latest", true),
         get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
@@ -598,13 +638,14 @@ async function loadPi(i) {
         get("/version.json", true).catch(() => null),
         get("/backup_dest.json", true).catch(() => ({})),
         get("/drills.json", true).catch(() => []),
+        get("/maint.json", true).catch(() => ({})),
         get(`/api/${hourly ? "hourly" : "raw"}?from=${from}&to=${to}`, false),
         get(`/api/events?from=${from}&to=${to}`, true)
       ]);
       const rows = csvRows(series).map(r => hourly
         ? { ts: +r.ts, temp: num(r.temp_avg), tmax: num(r.temp_max), pct: +r.dns_ok_pct, ok: +r.dns_ok_pct === 100, ms: num(r.ms_avg), msmax: num(r.ms_max) }
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
-      st[i] = { latest, info, gravity, action, backups, version, bdest, drills, series: rows, hourly, events, err: null };
+      st[i] = { latest, info, gravity, action, backups, version, bdest, drills, maint, series: rows, hourly, events, err: null };
     } catch (e) {
       st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
@@ -739,6 +780,12 @@ function cards(now) {
       if (!l) return "–";
       if (!l.length) return `<span class="muted">none</span>`;
       return l.map(x => `${esc(x.name)}<br><span class="muted">${esc(x.image)}, ${esc(x.status)}${x.compose ? "" : ", not managed by Compose"}</span>`).join("<br>");
+    }],
+    ["Maintenance window", c => {
+      const m = c.s.maint || {};
+      if (!m.state) return `<span class="muted">no run yet</span>`;
+      const cls = { done: "ok", running: "warn", restarting: "warn", failed: "bad", skipped: "bad" }[m.state] || "";
+      return `<span class="${cls}">${esc(m.state)} ${fmtTime(m.finished || m.started || m.window)}</span>` + (m.note ? `<br><span class="muted">${esc(m.note)}</span>` : "");
     }],
     ["Last task", c => {
       const a = c.s.action || {};
@@ -1229,6 +1276,86 @@ $("i_newtok").onclick = async () => {
   $("i_tok").innerHTML = `Copy these now, they are shown only once:<br>${out.filter(Boolean).join("<br>")}`;
 };
 
+// ---- maintenance window: the same on both Pis
+async function postBoth(path, body) {
+  return (await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(p.base + path, { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, b, text: r.ok ? "saved" : b.error || "refused" }; } catch (e) { return { i, ok: false, b: {}, text: "unreachable" }; }
+  }))).filter(Boolean);
+}
+const resLine = res => res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+$("mtopen").onclick = async () => {
+  closeAll(); $("mtpanel").hidden = false; $("mtmsg").textContent = "";
+  const i = repPi(); if (i == null) return;
+  const r = await api(i, "/api/maintenance", null, "GET"); if (!r || !r.ok) return;
+  const m = await r.json();
+  $("m_on").checked = m.on; $("m_day").value = m.day; $("m_time").value = m.time; $("m_off").value = m.offset_min; $("m_restart").checked = m.restart;
+  document.querySelectorAll("#mtform [data-t]").forEach(x => x.checked = m.tasks.includes(x.dataset.t));
+};
+$("mtclose").onclick = () => { $("mtpanel").hidden = true; };
+$("mtform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = { on: $("m_on").checked, day: $("m_day").value, time: $("m_time").value.trim(), offset_min: +$("m_off").value, restart: $("m_restart").checked,
+                 tasks: [...document.querySelectorAll("#mtform [data-t]")].filter(x => x.checked).map(x => x.dataset.t) };
+  $("mtmsg").innerHTML = resLine(await postBoth("/api/maintenance", body));
+});
+
+// ---- settings history: versions, differences, restore, export and import
+const flat = (o, pre = "", out = {}) => {
+  if (o && typeof o === "object" && !Array.isArray(o)) Object.keys(o).forEach(k => flat(o[k], pre ? pre + "." + k : k, out));
+  else out[pre] = JSON.stringify(o);
+  return out;
+};
+const SKIP = /^(made|by|what|host|dns_pair_watch_settings)$/;
+function diffTable(a, b, la, lb) {
+  const A = flat(a), B = flat(b), keys = [...new Set([...Object.keys(A), ...Object.keys(B)])].filter(k => !SKIP.test(k) && A[k] !== B[k]).sort();
+  if (!keys.length) return `<span class="ok">No differences.</span>`;
+  return `<table class="ulist"><tr><th>Setting</th><th>${esc(la)}</th><th>${esc(lb)}</th></tr>` +
+    keys.map(k => `<tr><td>${esc(k)}</td><td>${A[k] === undefined ? `<span class="muted">not set</span>` : esc(A[k])}</td><td>${B[k] === undefined ? `<span class="muted">not set</span>` : esc(B[k])}</td></tr>`).join("") + `</table>`;
+}
+async function hiLoad() {
+  const i = +$("hipick").value;
+  $("hidiff").innerHTML = ""; $("hilist").textContent = "Reading…";
+  const r = await api(i, "/api/settings/history", null, "GET"); if (!r || !r.ok) { $("hilist").textContent = "Cannot read the history."; return; }
+  const v = (await r.json()).versions;
+  $("hilist").innerHTML = v.length ? `<table class="ulist"><tr><th>Saved</th><th>By</th><th>What</th><th></th></tr>` +
+    v.map(x => `<tr><td>${fmtTime(x.made)}</td><td>${esc(x.by)}</td><td>${esc(x.what)}</td><td><button type="button" class="linkbtn hicmp" data-id="${x.id}">Compare with now</button> <button type="button" class="linkbtn hirest" data-id="${x.id}">Restore</button></td></tr>`).join("") + `</table>`
+    : `<span class="muted">No saved versions yet. The next change in Settings, Alerts, Backups, Maintenance or Integrations makes the first.</span>`;
+}
+$("hiopen").onclick = () => {
+  closeAll(); $("hipanel").hidden = false; $("himsg").textContent = "";
+  $("hipick").innerHTML = PIS.map((p, i) => p.base && can("admin", i) ? `<option value="${i}">${esc(p.name)}</option>` : "").join("");
+  hiLoad();
+};
+$("hipick").onchange = hiLoad;
+$("hiclose").onclick = () => { $("hipanel").hidden = true; };
+$("hilist").addEventListener("click", async e => {
+  const i = +$("hipick").value, cmp = e.target.closest(".hicmp"), rest = e.target.closest(".hirest");
+  if (cmp) {
+    const [a, b] = await Promise.all([api(i, "/api/settings/version?id=" + cmp.dataset.id, null, "GET"), api(i, "/api/settings", null, "GET")]);
+    if (!a || !b || !a.ok || !b.ok) return;
+    $("hidiff").innerHTML = `<h4>That version compared with now</h4>` + diffTable(await a.json(), await b.json(), "that version", "now");
+  }
+  if (rest && confirm(`Restore the settings saved then on ${PIS[i].name}? The current settings are kept as a version first, so you can go back.`)) {
+    const r = await api(i, "/api/settings/rollback", { id: rest.dataset.id }); if (!r) return;
+    const b = await r.json().catch(() => ({}));
+    $("himsg").innerHTML = r.ok ? `<span class="ok">Restored ${esc(b.applied.join(", "))} on ${esc(PIS[i].name)}.</span> Restore the same on the other Pi, or import an exported file there, so both stay alike.` + (b.restart ? " The dashboard restarts with the restored connection settings." : "")
+      : `<span class="bad">${esc(b.error || "refused")}</span>`;
+    hiLoad(); load();
+  }
+});
+$("hiexport").onclick = () => { const i = +$("hipick").value; download(i, "/api/settings", `dns-pair-watch-settings-${PIS[i].name}-${new Date().toISOString().slice(0, 10)}.json`); };
+$("hiimport").onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  let bundle;
+  try { bundle = JSON.parse(await f.text()); } catch (err) { $("himsg").innerHTML = `<span class="bad">That file is not a settings file.</span>`; return; }
+  if (!confirm(`Apply the settings from ${f.name} to both Pis? Each Pi keeps its current settings as a version first.`)) return;
+  const res = await postBoth("/api/settings/import", { bundle });
+  $("himsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "applied " + esc(r.b.applied.join(", ")) : esc(r.text)}</span>`).join(" · ");
+  e.target.value = ""; hiLoad(); load();
+};
+
 let statsBusy = false;
 async function statsTick() {
   if (statsBusy || document.hidden) return;
@@ -1558,12 +1685,12 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signlbl").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("adminsec").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -1706,7 +1833,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
 // two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

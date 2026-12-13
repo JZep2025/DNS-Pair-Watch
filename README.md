@@ -35,6 +35,8 @@ The full user guide is built in: open **Help** at the top of the dashboard, or r
 * **Failover drill.** One button pauses keepalived on the Pi that serves the network, times the handover to the other Pi and the way back, and records the result.
 * **Monthly availability report** as a PDF: DNS availability of the pair, outages and time to recover, failovers, drills and every maintenance task, with a fingerprint in the audit trail.
 * **Prometheus metrics** at `/metrics` and **syslog** of every audit entry to a SIEM such as Wazuh or Splunk.
+* **Maintenance window with rolling updates.** Pick a day and time. The Pi that does not serve the network updates first, the other follows only when the first came back healthy.
+* **Settings as files.** Every change keeps a version you can compare and restore, and the settings export to a file and import on another pair, secrets left out.
 * **Drift check.** Compares blocklists, allow and deny rules, groups, local DNS records and DNS servers on both Pis, and lists exactly what only one of them has.
 
 ## What you need

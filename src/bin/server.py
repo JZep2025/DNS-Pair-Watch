@@ -33,6 +33,7 @@ import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill dow
 import dpw_backup as bkp  # noqa: E402  backup destinations
 import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 import dpw_report  # noqa: E402  the monthly availability report
+import dpw_maint  # noqa: E402  the maintenance window
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -505,6 +506,80 @@ def metrics():
     return "\n".join(out) + "\n"
 
 
+# ---- settings as files: every saved change keeps a version, which can be compared, exported and restored
+
+HISTORY = os.path.join(BASE, "conf", "history")
+
+
+def bundle():
+    """Everything that is set on the page, with every secret replaced by stars."""
+    i = sec.integrations()
+    return {"dns_pair_watch_settings": 1, "host": socket.gethostname(), "made": int(time.time()),
+            "config": load_config(), "alerts": watch.masked(watch.load_alerts()), "backup_targets": bkp.masked(bkp.load_targets()),
+            "maintenance": dpw_maint.load(), "integrations": {"syslog": i.get("syslog", {})},
+            "users": [{"name": u["name"], "role": u["role"], "mfa": u["mfa"]} for u in sec.list_users()]}
+
+
+def snapshot(user, what):
+    os.makedirs(HISTORY, exist_ok=True)
+    b = bundle()
+    b["by"], b["what"] = user, what
+    name = time.strftime("%Y%m%d-%H%M%S") + f"-{os.urandom(2).hex()}.json"
+    with open(os.path.join(HISTORY, name), "w") as f:
+        json.dump(b, f, indent=1)
+    os.chmod(os.path.join(HISTORY, name), 0o600)
+    for old in sorted(os.listdir(HISTORY))[:-60]:
+        os.remove(os.path.join(HISTORY, old))
+
+
+def history():
+    out = []
+    for n in sorted(os.listdir(HISTORY), reverse=True) if os.path.isdir(HISTORY) else []:
+        try:
+            b = json.load(open(os.path.join(HISTORY, n)))
+            out.append({"id": n[:-5], "made": b.get("made"), "by": b.get("by", ""), "what": b.get("what", "")})
+        except (OSError, ValueError):
+            continue
+    return out
+
+
+def apply_bundle(b):
+    """Checks every part before anything is written, then writes all of it. Users are never changed this way."""
+    if not isinstance(b, dict) or b.get("dns_pair_watch_settings") != 1:
+        raise ValueError("this is not a DNS Pair Watch settings file")
+    parts = {}
+    if "config" in b:
+        parts["config"] = clean_config(b["config"])
+    if "alerts" in b:
+        parts["alerts"] = watch.clean_alerts(b["alerts"])
+    if "backup_targets" in b:
+        parts["backup_targets"] = bkp.clean_targets(b["backup_targets"])
+    if "maintenance" in b:
+        parts["maintenance"] = dpw_maint.clean(b["maintenance"])
+    sl = (b.get("integrations") or {}).get("syslog")
+    if sl is not None:
+        if sl.get("host") and not re.fullmatch(r"[A-Za-z0-9.:-]{1,100}", str(sl["host"])):
+            raise ValueError("the syslog host does not look right")
+        parts["syslog"] = {"on": bool(sl.get("on")) and bool(sl.get("host")), "host": str(sl.get("host", "")),
+                           "port": max(1, min(65535, int(sl.get("port", 514)))), "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
+    old = load_config()
+    if "config" in parts:
+        save_config(parts["config"])
+        _csp[0] = None
+    if "alerts" in parts:
+        watch.save_alerts(parts["alerts"])
+    if "backup_targets" in parts:
+        bkp.save_targets(parts["backup_targets"])
+    if "maintenance" in parts:
+        dpw_maint.save(parts["maintenance"])
+    if "syslog" in parts:
+        i = sec.integrations()
+        i["syslog"] = parts["syslog"]
+        sec._save(sec.INTEGRATIONS, i)
+    new = load_config()
+    return sorted(parts), new["port"] != old["port"] or new["https"] != SERVING_HTTPS
+
+
 def whoami(c):
     """Which of the two Pis this is, found from this machine's own addresses."""
     try:
@@ -533,6 +608,10 @@ def alert_loop():
                 info = json.load(open(os.path.join(WWW, "info.json")))
             except (OSError, ValueError):
                 info = {}
+            try:
+                info["maint"] = json.load(open(os.path.join(WWW, "maint.json")))
+            except (OSError, ValueError):
+                pass
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
                            {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
         except Exception as e:
@@ -630,7 +709,7 @@ def busy(now):
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
 
-PUBLIC_FILES = {"/", "/index.html", "/help.html", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
+PUBLIC_FILES = {"/", "/index.html", "/help.html", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
                 "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"}
 _csp = [None]
 
@@ -788,6 +867,26 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 self.send_header("Content-Length", str(len(data)))
                 self.end_headers()
                 return self.wfile.write(data)
+            if u.path == "/api/maintenance":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, dpw_maint.load())
+            if u.path in ("/api/settings", "/api/settings/history", "/api/settings/version"):
+                s = self._auth("admin")
+                if not s:
+                    return
+                if u.path == "/api/settings/history":
+                    return self._json(200, {"versions": history()})
+                if u.path == "/api/settings/version":
+                    vid = q.get("id", [""])[0]
+                    if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", vid):
+                        return self._json(400, {"error": "Bad version"})
+                    try:
+                        return self._json(200, json.load(open(os.path.join(HISTORY, vid + ".json"))))
+                    except (OSError, ValueError):
+                        return self._json(404, {"error": "No such version"})
+                sec.audit("settings.export", "ok", s["user"], self._ip(), "settings exported, secrets left out")
+                return self._json(200, bundle())
             if u.path == "/api/integrations":
                 if not self._auth("admin"):
                     return
@@ -949,6 +1048,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         save_config(new)
         _csp[0] = None
         changed = sorted(k for k in new if new[k] != old.get(k))
+        snapshot(self._user, "settings: " + (", ".join(changed) or "nothing"))
         sec.audit("config.save", "ok", self._user, self._ip(), "changed " + (", ".join(changed) or "nothing"))
         restart = new["port"] != old["port"] or new["https"] != SERVING_HTTPS
         if restart:
@@ -1018,7 +1118,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin",
+                "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -1038,6 +1139,37 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/mfa":
             with LOGIN_LOCK:
                 return self._mfa(s, body)
+        if path == "/api/maintenance":
+            try:
+                m = dpw_maint.clean(body)
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            dpw_maint.save(m)
+            snapshot(s["user"], "maintenance window")
+            sec.audit("maint.save", "ok", s["user"], self._ip(), (f"{m['day']} {m['time']}, " + ", ".join(m["tasks"])) if m["on"] else "off")
+            return self._json(200, {"saved": True})
+        if path in ("/api/settings/import", "/api/settings/rollback"):
+            if path.endswith("rollback"):
+                vid = str(body.get("id", ""))
+                if not re.fullmatch(r"\d{8}-\d{6}-[0-9a-f]{4}", vid):
+                    return self._json(400, {"error": "Bad version"})
+                try:
+                    b = json.load(open(os.path.join(HISTORY, vid + ".json")))
+                except (OSError, ValueError):
+                    return self._json(404, {"error": "No such version"})
+            else:
+                b = body.get("bundle")
+            try:
+                parts, restart = apply_bundle(b)
+            except (ValueError, TypeError, KeyError) as e:
+                sec.audit("settings." + path.rsplit("/", 1)[1], "failed", s["user"], self._ip(), str(e)[:200])
+                return self._json(400, {"error": f"Not applied: {e}"})
+            what = ("restored version " + body["id"]) if path.endswith("rollback") else "imported from a file"
+            snapshot(s["user"], what)
+            sec.audit("settings." + path.rsplit("/", 1)[1], "ok", s["user"], self._ip(), what + ": " + ", ".join(parts))
+            if restart:
+                restart_soon()
+            return self._json(200, {"applied": parts, "restart": restart})
         if path == "/api/integrations":
             i = sec.integrations()
             if body.get("op") == "metrics-token":
@@ -1056,6 +1188,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {"error": "Not saved: the syslog port must be a number"})
             i["syslog"] = {"on": bool(sl.get("on")) and bool(host), "host": host, "port": port, "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
             sec._save(sec.INTEGRATIONS, i)
+            snapshot(s["user"], "integrations")
             sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}")
             return self._json(200, {"saved": True})
         if path == "/api/backup-targets":
@@ -1064,6 +1197,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except (ValueError, TypeError) as e:
                 return self._json(400, {"error": f"Not saved: {e}"})
             bkp.save_targets(t)
+            snapshot(s["user"], "backup destinations")
             sec.audit("backup.targets", "ok", s["user"], self._ip(), ", ".join(f"{d['name']} ({d['type']}{', on' if d['on'] else ', off'})" for d in t["targets"]) or "none")
             return self._json(200, {"saved": True, "targets": bkp.masked(t)["targets"]})
         if path == "/api/alerts":
@@ -1073,6 +1207,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {"error": f"Not saved: {e}"})
             watch.save_alerts(a)
             on = [k for k, v in a["channels"].items() if v["on"]]
+            snapshot(s["user"], "alerts")
             sec.audit("alerts.save", "ok", s["user"], self._ip(), ("on, " if a["enabled"] else "off, ") + "channels " + (", ".join(on) or "none"))
             return self._json(200, {"saved": True})
         if path == "/api/alerts/test":
