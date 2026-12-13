@@ -7,6 +7,7 @@
 import base64
 import datetime
 import fcntl
+import gzip
 import hashlib
 import hmac
 import ipaddress
@@ -29,6 +30,9 @@ LOCKS = os.path.join(AUTH, "lockout.json")
 LEGACY_TOKEN = os.path.join(AUTH, "token")
 AUDIT_DIR = os.path.join(BASE, "audit")
 AUDIT = os.path.join(AUDIT_DIR, "audit.jsonl")
+# when the live file passes this size it is sealed into a compressed archive and the chain carries on in an empty file
+AUDIT_ROTATE = int(os.environ.get("DPW_AUDIT_ROTATE", 10 * 1024 * 1024))
+ANCHOR = os.path.join(AUDIT_DIR, "anchor.json")
 TLS = os.path.join(BASE, "tls")
 INTEGRATIONS = os.path.join(BASE, "conf", "integrations.json")
 
@@ -312,7 +316,8 @@ def audit(event, result="ok", user="", ip="", detail="", target=""):
     fd = os.open(AUDIT, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
     with os.fdopen(fd, "r+") as f:
         fcntl.flock(f, fcntl.LOCK_EX)
-        prev, seq = "0" * 64, 0
+        anc = _anchor()
+        prev, seq = anc["hash"], anc["seq"]
         try:
             size = os.fstat(f.fileno()).st_size
             f.seek(max(0, size - 8192))
@@ -330,9 +335,62 @@ def audit(event, result="ok", user="", ip="", detail="", target=""):
         f.write(_canon(e) + "\n")
         f.flush()
         os.fsync(f.fileno())
+        if f.tell() > AUDIT_ROTATE:
+            try:
+                _seal(f, anc, e)
+            except OSError:
+                pass   # the file keeps growing and the next entry tries again
         fcntl.flock(f, fcntl.LOCK_UN)
     forward(e)
     return e
+
+
+def _anchor():
+    """Where the live file's chain starts: after the last sealed archive, or at the very beginning."""
+    try:
+        with open(ANCHOR) as f:
+            a = json.load(f)
+        if isinstance(a.get("seq"), int) and isinstance(a.get("hash"), str) and isinstance(a.get("archives"), list):
+            return a
+    except (OSError, ValueError, AttributeError):
+        pass
+    return {"seq": 0, "hash": "0" * 64, "archives": []}
+
+
+def _own_like(path, st):
+    if os.geteuid() == 0:
+        os.chown(path, st.st_uid, st.st_gid)
+    os.chmod(path, 0o600)
+
+
+def _seal(f, anc, last):
+    """Called with the lock held. Compresses the live file into an archive, records its fingerprint
+    and the chain head in anchor.json, then empties the live file. The next entry links to that head."""
+    st = os.fstat(f.fileno())
+    f.seek(0)
+    first = json.loads(f.readline())
+    f.seek(0)
+    name = f"audit-{first['seq']:09d}-{last['seq']:09d}.jsonl.gz"
+    path = os.path.join(AUDIT_DIR, name)
+    with gzip.open(path + ".tmp", "wt", encoding="utf-8") as z:
+        for line in f:
+            z.write(line)
+    with open(path + ".tmp", "rb") as z:
+        digest = hashlib.sha256(z.read()).hexdigest()
+    os.replace(path + ".tmp", path)
+    _own_like(path, st)
+    a = {"seq": last["seq"], "hash": last["hash"], "archives": anc["archives"] + [
+        {"name": name, "sha256": digest, "first": first["seq"], "last": last["seq"],
+         "from": first.get("ts", 0), "to": last.get("ts", 0), "start": first.get("prev", ""), "hash": last["hash"]}]}
+    with open(ANCHOR + ".tmp", "w") as t:
+        t.write(_canon(a))
+        t.flush()
+        os.fsync(t.fileno())
+    _own_like(ANCHOR + ".tmp", st)
+    os.replace(ANCHOR + ".tmp", ANCHOR)
+    f.truncate(0)
+    f.flush()
+    os.fsync(f.fileno())
 
 
 def integrations():
@@ -360,42 +418,94 @@ def forward(e):
         pass
 
 
+def _lines(path):
+    opener = gzip.open if path.endswith(".gz") else open
+    with opener(path, "rt", encoding="utf-8") as f:
+        yield from f
+
+
 def audit_read(frm=0, to=None, limit=None):
+    """Entries in the time range, from the sealed archives that overlap it and from the live file."""
     to = to or time.time() + 60
     out = []
-    try:
-        with open(AUDIT) as f:
-            for line in f:
+    paths = [os.path.join(AUDIT_DIR, a["name"]) for a in _anchor()["archives"]
+             if a.get("to", 0) >= frm and a.get("from", 0) <= to]
+    for p in paths + [AUDIT]:
+        try:
+            for line in _lines(p):
                 try:
                     e = json.loads(line)
                 except ValueError:
                     continue
                 if frm <= e.get("ts", 0) <= to:
                     out.append(e)
-    except OSError:
-        pass
+        except (OSError, EOFError):
+            pass
     return out[-limit:] if limit else out
 
 
-def audit_verify():
-    """Walks the whole chain. Any edited, removed or inserted line breaks it at that point."""
-    prev, n = "0" * 64, 0
+def _walk(lines, prev, n):
+    for line in lines:
+        n += 1
+        try:
+            e = json.loads(line)
+        except ValueError:
+            return prev, n, "a line is not valid"
+        h = e.pop("hash", "")
+        if e.get("prev") != prev or e.get("seq") != n or hashlib.sha256(_canon(e).encode()).hexdigest() != h:
+            return prev, n, "the line was changed, removed or put in" if e.get("prev") == prev else "the chain does not link to the line before"
+        prev = h
+    return prev, n, None
+
+
+_VERIFIED = {}
+
+
+def audit_verify(full=False, cached=False):
+    """Checks the chain. Any edited, removed or inserted line breaks it at that point.
+    Sealed archives are checked against the fingerprints in anchor.json, and with full=True walked line by line
+    as well. With cached=True an answer for the same file size, change time and inode is reused for up to a minute,
+    because the metrics scrape asks every 15 seconds. Size and change time cannot be kept as they were by an edit."""
     try:
-        with open(AUDIT) as f:
-            for line in f:
-                n += 1
-                try:
-                    e = json.loads(line)
-                except ValueError:
-                    return {"ok": False, "entries": n, "broken_at": n, "why": "a line is not valid"}
-                h = e.pop("hash", "")
-                if e.get("prev") != prev or e.get("seq") != n or hashlib.sha256(_canon(e).encode()).hexdigest() != h:
-                    return {"ok": False, "entries": n, "broken_at": n,
-                            "why": "the line was changed, removed or put in" if e.get("prev") == prev else "the chain does not link to the line before"}
-                prev = h
+        key = tuple((st.st_size, st.st_ctime_ns, st.st_ino) for st in (os.stat(AUDIT), os.stat(ANCHOR) if os.path.exists(ANCHOR) else os.stat(AUDIT)))
     except OSError:
-        pass
-    return {"ok": True, "entries": n, "head": prev}
+        key = None
+    if cached and not full and key and _VERIFIED.get("key") == key and time.time() - _VERIFIED["at"] < 60:
+        return dict(_VERIFIED["res"])
+    anc = _anchor()
+    prev, n = "0" * 64, 0
+    for a in anc["archives"]:
+        p = os.path.join(AUDIT_DIR, a["name"])
+        try:
+            with open(p, "rb") as z:
+                good = hashlib.sha256(z.read()).hexdigest() == a["sha256"]
+        except OSError:
+            good = False
+        if not good:
+            return {"ok": False, "entries": a["first"], "broken_at": a["first"], "archive": a["name"],
+                    "why": "a sealed archive is missing or was changed"}
+        if full:
+            try:
+                prev, n, why = _walk(_lines(p), prev, n)
+            except (OSError, EOFError):
+                why = "a sealed archive cannot be read"
+            if why or n != a["last"] or prev != a.get("hash"):
+                return {"ok": False, "entries": n, "broken_at": n, "archive": a["name"], "why": why or "the archive ends early"}
+        else:
+            if a.get("start") != prev:
+                return {"ok": False, "entries": a["first"], "broken_at": a["first"], "archive": a["name"],
+                        "why": "the chain does not link to the archive before"}
+            n, prev = a["last"], a.get("hash")
+    if anc["archives"] and (n != anc["seq"] or prev != anc["hash"]):
+        return {"ok": False, "entries": n, "broken_at": n, "why": "anchor.json does not match the last archive"}
+    try:
+        prev, n, why = _walk(_lines(AUDIT), prev, n)
+    except OSError:
+        why = None
+    res = {"ok": False, "entries": n, "broken_at": n, "why": why} if why else {"ok": True, "entries": n, "head": prev, "archives": len(anc["archives"])}
+    if key and not full:
+        _VERIFIED.update(key=key, res=dict(res), at=time.time())
+    return res
 
 
 def audit_csv(entries):
@@ -549,9 +659,10 @@ def main(argv):
             return 1
         audit("user.set", "ok", "installer", "", f"role {argv[3]}, password set", argv[2])
         return 0
-    if len(argv) == 2 and argv[1] == "verify":
-        print(json.dumps(audit_verify()))
-        return 0
+    if len(argv) in (2, 3) and argv[1] == "verify":
+        v = audit_verify(full=argv[2:] == ["--full"])
+        print(json.dumps(v))
+        return 0 if v["ok"] else 1
     if len(argv) == 3 and argv[1] == "mfa-off":
         err = mfa_off(argv[2])
         if err:
@@ -567,7 +678,7 @@ def main(argv):
         for u in list_users():
             print(f"{u['name']:20} {u['role']}")
         return 0
-    print("usage: dpw_sec.py audit EVENT RESULT USER DETAIL TARGET | set-user NAME ROLE | mfa-off NAME | verify | unlock | users")
+    print("usage: dpw_sec.py audit EVENT RESULT USER DETAIL TARGET | set-user NAME ROLE | mfa-off NAME | verify [--full] | unlock | users")
     return 2
 
 

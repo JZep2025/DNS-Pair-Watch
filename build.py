@@ -332,7 +332,8 @@ if [ "$DPW_LOG2RAM" = 1 ]; then
 fi
 url=$(python3 -c 'import json, sys
 c = json.load(open(sys.argv[1]))
-print(("https" if c["https"] else "http") + "://" + sys.argv[2] + ":" + str(c["port"]) + "/")' "$D/conf/config.json" "${ME:-this-pi}")
+h = sys.argv[2]
+print(("https" if c["https"] else "http") + "://" + ("[" + h + "]" if ":" in h else h) + ":" + str(c["port"]) + "/")' "$D/conf/config.json" "${ME:-this-pi}")
 echo
 echo "DNS Pair Watch version $VERSION is installed."
 echo "Latest reading: $(tail -1 "$D/www/data.csv" 2>/dev/null)"

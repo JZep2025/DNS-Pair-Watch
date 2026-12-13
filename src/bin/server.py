@@ -523,7 +523,7 @@ def metrics():
             out += ["# TYPE dpw_nebula_last_ok_timestamp_seconds gauge", f"dpw_nebula_last_ok_timestamp_seconds{{{lab}}} {neb['last_ok']}"]
     except (OSError, ValueError):
         pass
-    v = sec.audit_verify()
+    v = sec.audit_verify(cached=True)
     out += ["# HELP dpw_audit_chain_ok 1 when the audit trail is intact", "# TYPE dpw_audit_chain_ok gauge", f"dpw_audit_chain_ok{{{lab}}} {1 if v['ok'] else 0}",
             "# TYPE dpw_audit_entries gauge", f"dpw_audit_entries{{{lab}}} {v['entries']}"]
     try:
@@ -757,7 +757,7 @@ def busy(now):
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
 
-PUBLIC_FILES = {"/", "/index.html", "/help.html", "/help.de.html", "/help.fr.html", "/help.it.html", "/help.es.html", "/help.js", "/i18n.js", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
+PUBLIC_FILES = {"/api/health", "/", "/index.html", "/help.html", "/help.de.html", "/help.fr.html", "/help.it.html", "/help.es.html", "/help.js", "/i18n.js", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
                 "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"}
 _csp = [None]
 
@@ -1006,6 +1006,13 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(200, cached(("qs", frm // 300, to // 300), 120, lambda: qseries(frm, to, step)))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
+            if u.path == "/api/health":
+                # for an uptime monitor such as Uptime Kuma: 200 while this Pi answers DNS, 503 when it does not
+                rs = DATA.get()
+                last = rs[-1] if rs else None
+                age = int(time.time() - last[0]) if last else None
+                good = bool(last and last[2] and age < 600)
+                return self._json(200 if good else 503, {"ok": good, "dns": bool(last and last[2]), "reading_age_s": age})
             if u.path == "/api/lookup":
                 name = q.get("name", [""])[0].strip().lower().rstrip(".")
                 if not DOMAIN_RE.fullmatch(name):

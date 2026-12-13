@@ -34,6 +34,43 @@ class Sec(unittest.TestCase):
         self.assertFalse(v["ok"])
         self.assertEqual(v["broken_at"], 3)
 
+    def test_sealed_archives_keep_the_chain(self):
+        import gzip
+        self.s.AUDIT_ROTATE = 2000
+        for i in range(60):
+            self.s.audit("test", "ok", "u", "", f"entry {i}")
+        anc = json.load(open(self.s.ANCHOR))
+        self.assertGreaterEqual(len(anc["archives"]), 3)
+        self.assertLess(os.path.getsize(self.s.AUDIT), 2600)
+        v = self.s.audit_verify()
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["entries"], 60)
+        self.assertTrue(self.s.audit_verify(full=True)["ok"])
+        # every entry is still readable, in order, from the archives and the live file
+        seqs = [e["seq"] for e in self.s.audit_read()]
+        self.assertEqual(seqs, list(range(1, 61)))
+        self.assertEqual(self.s.audit_read(limit=5)[-1]["detail"], "entry 59")
+        # a cached answer is reused only for the metrics scrape, never for a real check
+        self.assertTrue(self.s.audit_verify(cached=True)["ok"])
+        lines = open(self.s.AUDIT).read().splitlines()
+        lines[0] = lines[0].replace('"u"', '"x"')
+        open(self.s.AUDIT, "w").write("\n".join(lines) + "\n")
+        self.assertFalse(self.s.audit_verify()["ok"])
+        open(self.s.AUDIT, "w").write("\n".join(lines).replace('"x"', '"u"') + "\n")
+        self.assertTrue(self.s.audit_verify()["ok"])
+        # an archive rewritten with an edited line: the fingerprint catches it, and so does the full walk
+        p = os.path.join(self.s.AUDIT_DIR, anc["archives"][1]["name"])
+        body = gzip.open(p, "rt").read().replace("entry 2", "entry Z", 1)
+        with gzip.open(p, "wt") as z:
+            z.write(body)
+        v = self.s.audit_verify()
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["archive"], anc["archives"][1]["name"])
+        self.assertFalse(self.s.audit_verify(full=True)["ok"])
+        # an archive deleted
+        os.remove(p)
+        self.assertFalse(self.s.audit_verify()["ok"])
+
     def test_last_admin_is_kept(self):
         os.environ["DPW_PASSWORD"] = "First-Admin-1"
         self.assertEqual(self.s.main(["x", "set-user", "boss", "admin"]), 0)

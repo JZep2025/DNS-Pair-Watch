@@ -1,0 +1,49 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+# Installs Pi-hole 6 and then DNS Pair Watch on a fresh Ubuntu machine, on every push, and checks that the
+# two work together: readings, the self check, lookups, Pi-hole's own allow and deny commands, tasks, the
+# audit trail, a second install over the first, keepalived failover and the uninstall.
+name: install
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"   # every Monday, to notice when a new Pi-hole release changes something we rely on
+permissions:
+  contents: read
+jobs:
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free port 53
+        run: |
+          sudo mkdir -p /etc/systemd/resolved.conf.d
+          printf '[Resolve]\nDNSStubListener=no\n' | sudo tee /etc/systemd/resolved.conf.d/no-stub.conf
+          sudo systemctl restart systemd-resolved
+          sudo rm -f /etc/resolv.conf
+          echo "nameserver 1.1.1.1" | sudo tee /etc/resolv.conf
+      - name: Install Pi-hole 6 without questions
+        run: |
+          IFACE=$(ip route get 1.1.1.1 | awk '{for (i = 1; i < NF; i++) if ($i == "dev") print $(i + 1); exit}')
+          sudo mkdir -p /etc/pihole
+          printf '[dns]\nupstreams = ["1.1.1.1", "9.9.9.9"]\ninterface = "%s"\nlisteningMode = "ALL"\n[webserver]\nport = "8080o"\n' "$IFACE" | sudo tee /etc/pihole/pihole.toml
+          curl -sSL https://install.pi-hole.net -o /tmp/pihole-install.sh
+          sudo PIHOLE_SKIP_OS_CHECK=true bash /tmp/pihole-install.sh --unattended
+          pihole -v
+          echo "nameserver 127.0.0.1" | sudo tee /etc/resolv.conf
+      - name: Build the installer
+        run: python3 build.py
+      - name: Install DNS Pair Watch and check every part
+        run: sudo bash tests/e2e/run.sh
+      - name: Logs when something failed
+        if: failure()
+        run: |
+          sudo journalctl -u dnspairwatch-web -u keepalived --no-pager -n 120 || true
+          sudo cat /var/lib/dnspairwatch/www/action.json /var/log/dnspairwatch*.log 2>/dev/null | tail -80 || true
+          sudo tail -40 /var/log/pihole/FTL.log || true
