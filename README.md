@@ -23,7 +23,7 @@ A dashboard for people who run **two Pi-hole DNS servers** side by side, a main 
 * SSD and SD card details: maker, type and speed class, the link speed they run at and their top data rate, the SD card's production date and the SSD's firmware
 * Board revision and maker, memory type and speed, boot firmware date, and every connected peripheral: USB, PCIe, HAT, displays, cameras, Wi-Fi, Bluetooth and network ports
 
-From the page you can update gravity, upgrade Pi-hole, install system updates, update the boot firmware of a Pi 4 or Pi 5, update Docker containers, update DNS Pair Watch itself from the latest release, restart a Pi and take backups, and a Terminal button opens your own terminal with ssh to that Pi. Every one of these needs a PIN, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.
+From the page you can update gravity, upgrade Pi-hole, install system updates, update the boot firmware of a Pi 4 or Pi 5, update Docker containers, update DNS Pair Watch itself from the latest release, restart a Pi and take backups, and a Terminal button opens your own terminal with ssh to that Pi. Every one of these needs a signed in operator or admin, is recorded in a tamper evident audit trail, runs one Pi at a time, and only starts when the other Pi answers DNS, so your network is never left without it.
 
 The full user guide is built in: open **Help** at the top of the dashboard, or read [src/www/help.html](src/www/help.html).
 
@@ -36,19 +36,24 @@ The full user guide is built in: open **Help** at the top of the dashboard, or r
 
 ## Installing
 
-Run this on **each** Pi, with the same answers and the same PIN on both:
+Run this on **each** Pi, with the same answers and the same admin password on both:
 
 ```bash
 curl -fsSL https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh -o install.sh
-sudo DPW_PIN='choose-a-pin' bash install.sh
+curl -fsSL https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh.sig -o install.sh.sig
+echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig < install.sh
+sudo DPW_PASSWORD='a-strong-password' bash install.sh
 ```
+
+The `ssh-keygen` line checks that the installer was signed with the DNS Pair Watch release key and must answer `Good "dpw-release" signature`. The key fingerprint is `SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s`.
 
 The installer asks for the names and addresses of both Pis and for the shared failover address, if you have one. When it finishes it prints the address of the dashboard, normally `http://<address of the Pi>:8099`.
 
 Everything can also be given up front, which suits scripts:
 
 ```bash
-sudo DPW_PIN='choose-a-pin' \
+sudo DPW_PASSWORD='a-strong-password' \
      DPW_PI1_NAME='pi-hole'   DPW_PI1_ROLE='Master' DPW_PI1_IP='192.168.1.10' \
      DPW_PI2_NAME='pi-backup' DPW_PI2_ROLE='Backup' DPW_PI2_IP='192.168.1.11' \
      DPW_SHARED_IP='192.168.1.12' bash install.sh
@@ -56,7 +61,9 @@ sudo DPW_PIN='choose-a-pin' \
 
 | Option | Meaning |
 |---|---|
-| `DPW_PIN` | PIN for the buttons and the settings, at least 6 characters |
+| `DPW_ADMIN` | User name of the first admin, `admin` by default |
+| `DPW_PASSWORD` | Password of that admin, at least 8 characters. The first install asks for one when it is left out |
+| `DPW_PIN` | The shared PIN of versions up to 22, still accepted as the admin password |
 | `DPW_PI1_NAME`, `DPW_PI1_ROLE`, `DPW_PI1_IP` | Name, short role and address of the first Pi |
 | `DPW_PI2_NAME`, `DPW_PI2_ROLE`, `DPW_PI2_IP` | The same for the second Pi |
 | `DPW_SHARED_IP` | The keepalived failover address, or `-` for none |
@@ -66,7 +73,7 @@ sudo DPW_PIN='choose-a-pin' \
 | `DPW_LOG2RAM=1` | Keep the system logs in memory to spare an SD card |
 | `DPW_PIHOLE_CONTAINER` | The Docker container Pi-hole runs in, if the installer should not find it by itself |
 
-Running the installer again updates the dashboard and keeps your settings, PIN, history and backups. To remove it, run `sudo bash install.sh --uninstall`. Your history stays in `/var/lib/dnspairwatch` until you delete it.
+Running the installer again updates the dashboard and keeps your settings, users, audit trail, history and backups. To remove it, run `sudo bash install.sh --uninstall`. Your history stays in `/var/lib/dnspairwatch` until you delete it.
 
 ## Settings
 
@@ -79,9 +86,12 @@ Everything that differs from one home to the next is a setting, changed from the
 DNS Pair Watch is built for a private home network.
 
 * **Never forward its port on your router.** To see it away from home, use a private network link such as Tailscale with a subnet route, or a WireGuard VPN.
-* Reading the dashboard needs no PIN. Every change does. Only a salted hash of the PIN is stored.
+* **Named users with roles.** Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Passwords are stored as salted PBKDF2 hashes, five wrong attempts lock a user for 15 minutes, and sessions travel as a header, never as a cookie. Settings can require sign in before anyone sees the dashboard.
+* **Tamper evident audit trail.** Every sign in, task, change and download is recorded with who, when, from where and the result. Each entry carries the hash of the one before, so an edited, removed or inserted entry is detected. Export it as CSV or JSON lines.
+* **Signed releases.** The Update dashboard button installs only a release signed with the release key the Pi already holds.
+* **Web hardening.** A strict Content Security Policy lets only the page's own script run and only talk to the two Pis and GitHub. The page cannot be framed, and no referrer leaves it.
 * The web server runs as the unprivileged user `nobody`. Tasks that need administrator rights are run by separate system services, which only accept a fixed list of tasks.
-* Without HTTPS the PIN crosses your home network unencrypted. Switch HTTPS on in Settings if other people or guest devices share your network. Each Pi then makes its own certificate, and your browser asks you once per Pi to accept it. To remove the warning for good, install a certificate your devices trust, for example one made with mkcert. The help page shows how.
+* **HTTPS from a private certificate authority.** Switch HTTPS on in Settings and each Pi creates its own authority, limited by name constraints to your home networks and its own names, so a stolen authority cannot fake other websites. Trust each Pi's authority once on each device and the browser never warns again. The Pi renews its certificate by itself.
 * Nothing is sent to the author or any other service. The Pis create outside traffic only for a test lookup every 2 minutes, the tests of three public DNS services every 5 minutes, and the updates you start. Your browser asks GitHub whether a newer release exists.
 
 ## Opening it as an app

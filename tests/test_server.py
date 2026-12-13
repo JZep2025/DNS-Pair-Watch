@@ -1,0 +1,162 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+# Starts the real web service in a temporary folder and checks sign in, roles, lockout,
+# the audit trail, the security headers and the live query counts over HTTP.
+import hashlib
+import json
+import os
+import shutil
+import socket
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+import urllib.error
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(os.path.dirname(HERE), "src")
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+class Server(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dir = tempfile.mkdtemp()
+        base = cls.dir
+        for d in ("www", "conf", "auth", "spool", "audit", "tls", "backups"):
+            os.makedirs(os.path.join(base, d))
+        for f in os.listdir(os.path.join(SRC, "www")):
+            shutil.copy(os.path.join(SRC, "www", f), os.path.join(base, "www", f))
+        open(os.path.join(base, "www", "info.json"), "w").write('{"ip": "127.0.0.1"}')
+        cls.port = free_port()
+        json.dump({"pis": [{"name": "one", "role": "Master", "ip": "127.0.0.1"}, {"name": "two", "role": "Backup", "ip": ""}],
+                   "shared_ip": "", "port": cls.port, "https": False, "hot": 70, "alert": 80},
+                  open(os.path.join(base, "conf", "config.json"), "w"))
+        # the PIN of an earlier version, which must become the admin password
+        salt = "ab" * 8
+        open(os.path.join(base, "auth", "token"), "w").write(salt + ":" + hashlib.sha256((salt + "oldpin1").encode()).hexdigest())
+        # a small query database laid out like Pi-hole's
+        db = os.path.join(base, "ftl.db")
+        c = sqlite3.connect(db)
+        c.executescript("""create table query_storage(id integer primary key, timestamp int, type int, status int, domain int, client int);
+            create table domain_by_id(id integer primary key, domain text); create table client_by_id(id integer primary key, ip text, name text);
+            create view queries as select q.id, q.timestamp, q.type, q.status, d.domain domain, cl.ip client from query_storage q
+              join domain_by_id d on d.id = q.domain join client_by_id cl on cl.id = q.client;
+            create table network_addresses(network_id int, ip text, name text);
+            insert into domain_by_id values (1, 'blocked.example'), (2, 'fine.example');
+            insert into client_by_id values (1, '192.168.2.148', null);""")
+        now = int(time.time())
+        c.executemany("insert into query_storage(timestamp, type, status, domain, client) values (?, 1, ?, ?, 1)",
+                      [(now - i * 60, 1 if i % 3 == 0 else 2, 1 if i % 3 == 0 else 2) for i in range(300)])
+        c.commit()
+        c.close()
+        open(os.path.join(base, "ftl_db"), "w").write(db)
+        env = dict(os.environ, DPW_WWW=os.path.join(base, "www"), DPW_BASE=base, DPW_LIB=os.path.join(SRC, "bin"))
+        cls.proc = subprocess.Popen([sys.executable, os.path.join(SRC, "bin", "server.py")], env=env,
+                                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        for _ in range(50):
+            try:
+                socket.create_connection(("127.0.0.1", cls.port), 0.2).close()
+                break
+            except OSError:
+                time.sleep(0.1)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.proc.terminate()
+        cls.proc.wait()
+        shutil.rmtree(cls.dir)
+
+    def call(self, path, body=None, token=None, method=None):
+        req = urllib.request.Request(f"http://127.0.0.1:{self.port}{path}", method=method or ("POST" if body is not None else "GET"),
+                                     data=json.dumps(body).encode() if body is not None else None,
+                                     headers=dict({"Content-Type": "application/json"}, **({"Authorization": "Bearer " + token} if token else {})))
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                raw = r.read()
+                return r.status, (json.loads(raw) if r.headers.get("Content-Type", "").startswith("application/json") else raw), r.headers
+        except urllib.error.HTTPError as e:
+            raw = e.read()
+            try:
+                return e.code, json.loads(raw), e.headers
+            except ValueError:
+                return e.code, raw, e.headers
+
+    def signin(self, user, pw):
+        code, b, _ = self.call("/api/login", {"user": user, "password": pw})
+        self.assertEqual(code, 200, b)
+        return b["token"]
+
+    def test_1_pin_becomes_admin_and_roles(self):
+        tok = self.signin("admin", "oldpin1")
+        code, b, _ = self.call("/api/me", token=tok)
+        self.assertEqual((b["user"], b["role"]), ("admin", "admin"))
+        self.assertEqual(self.call("/api/users", {"op": "set", "name": "olga", "role": "operator", "password": "Op-Pass-2026"}, tok)[0], 200)
+        self.assertEqual(self.call("/api/users", {"op": "set", "name": "vera", "role": "viewer", "password": "View-Pass-2026"}, tok)[0], 200)
+        op, vw = self.signin("olga", "Op-Pass-2026"), self.signin("vera", "View-Pass-2026")
+        # a viewer may not run tasks, an operator may not change settings or users
+        self.assertEqual(self.call("/api/gravity", {}, vw)[0], 403)
+        self.assertEqual(self.call("/api/gravity", {}, op)[0], 202)
+        self.assertEqual(self.call("/api/users", {"op": "delete", "name": "vera"}, op)[0], 403)
+        self.assertEqual(self.call("/api/audit", token=op)[0], 403)
+        self.assertEqual(self.call("/api/gravity", {})[0], 401)
+        self.assertEqual(self.call("/api/pin", {"new": "x"})[0], 410)
+
+    def test_2_lockout(self):
+        for _ in range(5):
+            code, _, _ = self.call("/api/login", {"user": "vera", "password": "wrong-one"})
+        self.assertEqual(code, 429)
+        self.assertEqual(self.call("/api/login", {"user": "vera", "password": "View-Pass-2026"})[0], 429)
+        tok = self.signin("admin", "oldpin1")
+        self.assertEqual(self.call("/api/unlock", {}, tok)[0], 200)
+        self.signin("vera", "View-Pass-2026")
+
+    def test_3_audit_chain_and_export(self):
+        tok = self.signin("admin", "oldpin1")
+        code, b, _ = self.call("/api/audit", token=tok)
+        self.assertEqual(code, 200)
+        self.assertTrue(b["verify"]["ok"], b["verify"])
+        events = {(e["event"], e["result"]) for e in b["entries"]}
+        for want in [("login", "ok"), ("login", "failed"), ("login", "locked"), ("user.set", "ok"), ("task.request", "queued"), ("lockout.clear", "ok")]:
+            self.assertIn(want, events)
+        code, csv, h = self.call("/api/audit.csv", token=tok)
+        self.assertEqual(code, 200)
+        self.assertIn(b"seq,ts,time,host,user", csv)
+
+    def test_4_headers_and_view_lock(self):
+        code, _, h = self.call("/index.html")
+        self.assertEqual(code, 200)
+        self.assertIn("script-src 'self' 'sha256-", h["Content-Security-Policy"])
+        self.assertEqual(h["X-Frame-Options"], "DENY")
+        self.assertEqual(self.call("/info.json")[0], 200)
+        tok = self.signin("admin", "oldpin1")
+        cfg = self.call("/api/config")[1]
+        cfg = {k: cfg[k] for k in ("pis", "shared_ip", "port", "https", "hot", "alert")}
+        cfg["login_to_view"] = True
+        self.assertEqual(self.call("/api/config", cfg, tok)[0], 200)
+        self.assertEqual(self.call("/info.json")[0], 401)
+        self.assertEqual(self.call("/api/stats")[0], 401)
+        self.assertEqual(self.call("/index.html")[0], 200)
+        self.assertEqual(self.call("/info.json", token=tok)[0], 200)
+        cfg["login_to_view"] = False
+        self.assertEqual(self.call("/api/config", cfg, tok)[0], 200)
+
+    def test_5_stats(self):
+        code, b, _ = self.call("/api/stats?from=%d&to=%d" % (time.time() - 86400, time.time()))
+        self.assertEqual(code, 200)
+        self.assertEqual(b["total"], 300)
+        self.assertEqual(b["blocked"], 100)
+        self.assertEqual(b["top_blocked"][0], ["blocked.example", 100])
+
+
+if __name__ == "__main__":
+    unittest.main()

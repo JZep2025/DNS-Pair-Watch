@@ -1,5 +1,14 @@
 # Changes
 
+## Version 23, 13 December 2026
+
+* Named users with the roles viewer, operator and admin replace the shared PIN. Five wrong passwords lock a user for 15 minutes. The old PIN becomes the password of the user admin, who is asked to choose a proper one at the first sign in.
+* A hash chained audit trail records every sign in, task, change, certificate, backup download and update with who, when and the result, checks itself for edits and exports as CSV or JSON lines.
+* Signed releases: the Update dashboard button installs a release only when its signature matches the release key the Pi already holds.
+* HTTPS from each Pi's own certificate authority, limited to your home networks, trusted once per device and renewed automatically.
+* A strict Content Security Policy and other security headers, and an option to require sign in before anyone sees the dashboard.
+* An automatic test run on GitHub for every change: shell checks, the build, the security module and the web service end to end.
+
 ## Version 22, 13 December 2026
 
 * A Sync now button on the Pi that runs nebula-sync copies its settings, lists and local DNS records to the other Pi at once, waits for nebula-sync to confirm the sync and checks that the other Pi still answers DNS.

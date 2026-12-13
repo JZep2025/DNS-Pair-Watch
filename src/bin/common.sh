@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Shared by the root scripts: reaches Pi-hole whether it is installed directly or runs in a Docker container.

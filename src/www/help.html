@@ -52,7 +52,7 @@
   <li><a href="#need">What you need</a></li>
   <li><a href="#install">Installing</a></li>
   <li><a href="#settings">Settings</a></li>
-  <li><a href="#pin">The PIN</a></li>
+  <li><a href="#pin">Users, roles and the audit trail</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
   <li><a href="#https">HTTPS</a></li>
@@ -86,7 +86,7 @@
   <tr><td>Sampler</td><td>Runs every 2 minutes and records temperature, a test lookup, throttling, waiting updates, fan, power and whether the Pi holds the shared address.</td></tr>
   <tr><td>Details</td><td>Runs every 5 minutes and records the hardware, versions, DNS servers, blocklist size, today's statistics, storage health and tests of three public DNS services (Quad9, Google and Cloudflare).</td></tr>
   <tr><td>Web server</td><td>Serves the page and the history on port 8099 by default. It runs as the unprivileged user <code>nobody</code>.</td></tr>
-  <tr><td>Task runners</td><td>Small system services that carry out the tasks you start from the page, after the web server has checked the PIN.</td></tr>
+  <tr><td>Task runners</td><td>Small system services that carry out the tasks you start from the page, after the web server has checked that the signed in user may start them.</td></tr>
   <tr><td>Nightly backup</td><td>Exports the Pi-hole configuration with Teleporter at 03:30 and keeps the newest 14.</td></tr>
 </table>
 <p>The web server never runs anything as administrator itself. It leaves a request file in a folder, and a system service started for that one purpose picks it up. This keeps the part that faces the network as small and as powerless as possible.</p>
@@ -103,15 +103,17 @@
 
 <h2 id="install">5. Installing</h2>
 <p>Copy <code>install.sh</code> to each Pi and run it there. It asks for the addresses of both Pis and the shared address, and you should give the same answers on both.</p>
-<pre>sudo DPW_PIN='choose-a-pin' bash install.sh</pre>
+<pre>sudo DPW_PASSWORD='a-strong-password' bash install.sh</pre>
 <p>You can also answer everything up front, which suits a script or a second run:</p>
-<pre>sudo DPW_PIN='choose-a-pin' \
+<pre>sudo DPW_PASSWORD='a-strong-password' \
      DPW_PI1_NAME='pi-hole' DPW_PI1_ROLE='Master' DPW_PI1_IP='192.168.1.10' \
      DPW_PI2_NAME='pi-backup' DPW_PI2_ROLE='Backup' DPW_PI2_IP='192.168.1.11' \
      DPW_SHARED_IP='192.168.1.12' bash install.sh</pre>
 <table>
   <tr><th>Option</th><th>Meaning</th></tr>
-  <tr><td><code>DPW_PIN</code></td><td>The PIN for the buttons and the settings, at least 6 characters. Use the same PIN on both Pis.</td></tr>
+  <tr><td><code>DPW_ADMIN</code></td><td>The user name of the first admin, admin unless you choose another.</td></tr>
+  <tr><td><code>DPW_PASSWORD</code></td><td>The password of that admin, at least 8 characters. Use the same on both Pis. Without it, the first install asks for one.</td></tr>
+  <tr><td><code>DPW_PIN</code></td><td>The shared PIN of versions up to 22. Still accepted as the admin password.</td></tr>
   <tr><td><code>DPW_PI1_*</code>, <code>DPW_PI2_*</code></td><td>Name, role and address of the first and the second Pi.</td></tr>
   <tr><td><code>DPW_SHARED_IP</code></td><td>The failover address, or leave it out if you do not use one.</td></tr>
   <tr><td><code>DPW_PORT</code></td><td>The port, 8099 unless you choose another.</td></tr>
@@ -120,10 +122,10 @@
   <tr><td><code>DPW_LOG2RAM=1</code></td><td>Keeps the system logs in memory to spare an SD card. Needs a restart afterwards.</td></tr>
   <tr><td><code>DPW_PIHOLE_CONTAINER</code></td><td>The name of the Docker container Pi-hole runs in, when the installer should not look for it by itself.</td></tr>
 </table>
-<p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your PIN and all history.</p>
+<p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your users, the audit trail and all history.</p>
 
 <h2 id="settings">6. Settings</h2>
-<p>Open <b>Settings</b> at the top left of the dashboard. Saving needs the PIN. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
+<p>Open <b>Settings</b> at the top left of the dashboard. Saving needs an admin. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
 <table>
   <tr><th>Setting</th><th>What it is for</th></tr>
   <tr><td>Name</td><td>How the Pi is called on its card and in the charts, for example its host name.</td></tr>
@@ -138,9 +140,23 @@
 </table>
 <p>Changing the port or HTTPS restarts the dashboard on the Pis you saved to, and the page moves to the new address by itself after about 10 seconds. The other settings take effect at once.</p>
 
-<h2 id="pin">7. The PIN</h2>
-<p>Reading the dashboard needs no PIN. Anything that changes a Pi does: updating gravity, upgrades, system updates, backups and their downloads, settings and certificates. The page asks once and remembers the PIN in this browser until it is rejected.</p>
-<p>Change it with <b>Change PIN</b>. Keep the same PIN on both Pis so one PIN works everywhere. The Pis store only a salted hash of it, and a wrong PIN costs a one second delay to slow down guessing. If you forget it, run the installer again with a new <code>DPW_PIN</code>.</p>
+<h2 id="pin">7. Users, roles and the audit trail</h2>
+<p>Everyone who changes anything signs in with their own name, so the audit trail can show who did what. <b>Sign in</b> at the top left signs you in on both Pis for 12 hours. The session is kept in this browser and sent with each request, never as a cookie, so another website cannot act in your name.</p>
+<table>
+  <tr><th>Role</th><th>May</th></tr>
+  <tr><td>viewer</td><td>See the dashboard. Useful when <b>Everyone must sign in before seeing the dashboard</b> is ticked in Settings.</td></tr>
+  <tr><td>operator</td><td><ul><li>Everything a viewer may</li><li>Update gravity, run the maintenance tasks, restart a Pi, sync, take and download backups</li></ul></td></tr>
+  <tr><td>admin</td><td><ul><li>Everything an operator may</li><li>Change the settings and certificates</li><li>Add, change and remove users</li><li>Read and export the audit trail</li></ul></td></tr>
+</table>
+<p>An admin manages users under <b>Users</b>. Every change is saved on both Pis, so the same names and passwords work everywhere. There is always at least one admin, and nobody can remove themselves. Passwords need at least 8 characters and are stored only as salted PBKDF2 hashes. Five wrong passwords lock that user for 15 minutes, and ten from one address lock that address. An admin can lift a lock under <b>Users</b>.</p>
+<p>After the update from version 22 or earlier, sign in as <b>admin</b> with your old PIN. The page then asks you to choose a proper password.</p>
+<h3>The audit trail</h3>
+<p>Each Pi records every sign in, failed sign in and lock, every task with who asked for it and how it ended, every settings, user and certificate change, every backup download and every update. Each entry carries the hash of the one before it, so changing, removing or inserting an entry breaks the chain from that point. <b>Audit trail</b> shows the newest 300 entries with the result of that check, and exports the whole record as CSV or JSON lines for your own archive. Keep regular exports somewhere else: someone with full administrator rights on the Pi could rewrite the whole chain, but not the copies you already hold.</p>
+<h3>Forgotten password or locked out</h3>
+<p>On the Pi, set a new admin password and lift every lock:</p>
+<pre>sudo DPW_PASSWORD='a-new-password' python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
+<p>Do the same on the other Pi so both keep the same password.</p>
 
 <h2 id="read">8. Reading the dashboard</h2>
 <h3>The top panel</h3>
@@ -177,45 +193,43 @@
 <h2 id="buttons">9. Buttons and their safeguards</h2>
 <table>
   <tr><th>Button</th><th>What happens</th><th>Safeguards</th></tr>
-  <tr><td>Refresh</td><td>Takes a fresh reading of that Pi.</td><td><ul><li>No PIN needed</li><li>At most once every 15 seconds</li></ul></td></tr>
-  <tr><td>Update gravity now</td><td>Downloads the blocklists again. DNS keeps working meanwhile.</td><td><ul><li>PIN</li><li>Not within 5 minutes of the last update</li><li>Not while another task runs on either Pi</li></ul></td></tr>
-  <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
-  <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
-  <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
-  <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
-  <tr><td>Sync now</td><td>Shown on the Pi that runs nebula-sync. Restarts the nebula-sync container, which copies the settings, lists and local DNS records to the other Pi at once instead of waiting for its schedule. The card shows when the last sync worked, where it sends to and how often.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Waits for nebula-sync to report the sync completed</li><li>Checks that the other Pi answers DNS afterwards</li></ul></td></tr>
-  <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
-  <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, PIN, history and backups. Enabled when a newer release exists.</td><td><ul><li>PIN</li><li>Checks that the download is a DNS Pair Watch installer before running it</li><li>DNS is not affected</li></ul></td></tr>
-  <tr><td>Proxy servers, Apply</td><td>Changes which of the encrypted servers dnscrypt-proxy may use. Only servers already defined in its configuration can be ticked. dnscrypt-proxy itself sends most questions to the two fastest servers it may use, so a slower one mostly serves as a spare.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Puts the previous list back if DNS does not answer afterwards</li></ul></td></tr>
-  <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
-  <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
+  <tr><td>Refresh</td><td>Takes a fresh reading of that Pi.</td><td><ul><li>No sign in needed</li><li>At most once every 15 seconds</li></ul></td></tr>
+  <tr><td>Update gravity now</td><td>Downloads the blocklists again. DNS keeps working meanwhile.</td><td><ul><li>Operator or admin</li><li>Not within 5 minutes of the last update</li><li>Not while another task runs on either Pi</li></ul></td></tr>
+  <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
+  <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>Operator or admin</li><li>Same checks as above</li></ul></td></tr>
+  <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
+  <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
+  <tr><td>Sync now</td><td>Shown on the Pi that runs nebula-sync. Restarts the nebula-sync container, which copies the settings, lists and local DNS records to the other Pi at once instead of waiting for its schedule. The card shows when the last sync worked, where it sends to and how often.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Waits for nebula-sync to report the sync completed</li><li>Checks that the other Pi answers DNS afterwards</li></ul></td></tr>
+  <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
+  <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, users, the audit trail, history and backups. Enabled when a newer release exists.</td><td><ul><li>Operator or admin</li><li>Installs only a release signed with the DNS Pair Watch release key</li><li>DNS is not affected</li></ul></td></tr>
+  <tr><td>Proxy servers, Apply</td><td>Changes which of the encrypted servers dnscrypt-proxy may use. Only servers already defined in its configuration can be ticked. dnscrypt-proxy itself sends most questions to the two fastest servers it may use, so a slower one mostly serves as a spare.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Puts the previous list back if DNS does not answer afterwards</li></ul></td></tr>
+  <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
+  <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>Operator or admin</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
 <p>A Raspberry Pi does not record the year it was made anywhere its software can read, so the Board row shows the revision and the factory instead. The Model row also names the revision.</p>
 <p>A Raspberry Pi 5 connects an NVMe SSD at PCIe Gen 2 with one lane, about 500 MB/s, even when the drive itself is built for much more. The SSD details row then shows the connection in orange. Raspberry Pi lets you raise this to Gen 3 with the line <code>dtparam=pciex1_gen=3</code> in <code>/boot/firmware/config.txt</code>, but does not certify it, so not every drive runs reliably that way. For a Pi-hole, Gen 2 is far more than it needs.</p>
 <p>DNS Pair Watch does not update SSD firmware. Makers publish it, if at all, through their own programs, usually for Windows.</p>
 <h3>Restart</h3>
-<p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs the PIN, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
+<p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs an operator or admin, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
 <h3>Terminal</h3>
 <p>The Terminal button in each card's title opens your computer's own terminal and connects to that Pi with <code>ssh</code>, using the SSH user from Settings. On a Mac it opens Terminal, and your browser asks the first time whether it may. On Windows it needs a program that handles ssh links, such as Windows Terminal or PuTTY. On a phone you need an SSH app such as Termius. The dashboard never runs a terminal itself, so nobody can reach a shell on your Pis through the web page.</p>
 <p>Upgrade one Pi, wait until its card says done, and only then upgrade the other. The page blocks a second task while one is running, so you cannot take both down by accident.</p>
 
 <h2 id="https">10. HTTPS</h2>
-<p>Without HTTPS the dashboard and your PIN travel unencrypted across your home network. That is acceptable on a private network you trust, and HTTPS is better as soon as other people or guest devices share it.</p>
+<p>Without HTTPS the dashboard and your password travel unencrypted across your home network. That is acceptable on a private network you trust, and HTTPS is better as soon as other people or guest devices share it.</p>
 <h3>Switching it on</h3>
-<p>Tick <b>Use HTTPS</b> in Settings and save to both Pis. Each Pi makes its own certificate, valid for 825 days and for all its own addresses and the shared address. Make new certificates in Settings before they run out. Because no public authority vouches for such a certificate, your browser warns the first time you open each Pi. Open each Pi's address once, choose to continue (in Safari <b>Show Details</b> and <b>visit this website</b>, in Chrome or Edge <b>Advanced</b> and <b>Proceed</b>), and the dashboard can then reach both. If a card says it cannot reach a Pi over HTTPS, use the link on that card to accept its certificate.</p>
-<p>After you change a Pi's address, use <b>Make new certificates</b> in Settings so the certificates cover the new addresses.</p>
-<h3>Removing the browser warning with your own certificate</h3>
-<p>A certificate your computer trusts removes the warning and the "Not Secure" label for good. The free tool mkcert makes a small certificate authority that only your own devices trust. On a Mac with Homebrew:</p>
-<pre>brew install mkcert
-mkcert -install
-mkcert -cert-file ~/dpw-cert.pem -key-file ~/dpw-key.pem 192.168.1.10 192.168.1.11 192.168.1.12</pre>
-<p>Use the addresses of your two Pis and the shared address. Copy both files to each Pi with <code>scp</code>, then install them there and restart the dashboard:</p>
-<pre>sudo install -o nobody -g nogroup -m 644 ~/dpw-cert.pem /var/lib/dnspairwatch/tls/cert.pem
-sudo install -o nobody -g nogroup -m 600 ~/dpw-key.pem /var/lib/dnspairwatch/tls/key.pem
-sudo systemctl restart dnspairwatch-web
-rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
-<p>Quit the browser completely, or restart the computer if it still remembers an earlier warning, and open the <code>https://</code> address again. Phones and other computers need the mkcert authority too: send them the file <code>rootCA.pem</code> from the folder <code>mkcert -CAROOT</code> shows, and on an iPhone switch on full trust for it under Settings, General, About, Certificate Trust Settings.</p>
-<p>Keep the file <code>rootCA-key.pem</code> on your computer only. Anyone who has it can make certificates your devices trust for any website. Do not press <b>Make new certificates</b> in Settings afterwards, because that replaces your certificate with one the Pi makes itself. The installer options <code>DPW_CERT</code> and <code>DPW_KEY</code> install your files in the same way.</p>
+<p>Tick <b>Use HTTPS</b> in Settings and save to both Pis. Each Pi then creates its own small certificate authority and signs a certificate for its own addresses and the shared address. The authority may only vouch for addresses in your home networks and for that Pi's own names, so even someone who stole it could not fake any other website. The Pi renews its certificate by itself a month before it runs out, and devices that trust the authority accept the new one without a warning.</p>
+<h3>Trusting each Pi once</h3>
+<p>Open each Pi once over HTTPS and accept the warning (in Safari <b>Show Details</b> and <b>visit this website</b>, in Chrome or Edge <b>Advanced</b> and <b>Proceed</b>). Then open Settings, where each Pi has a link <b>Download the certificate authority</b>, and trust that file on every device you use. Check that the SHA-256 fingerprint shown next to the link matches the one your device shows.</p>
+<table>
+  <tr><th>Device</th><th>Steps</th></tr>
+  <tr><td>Mac</td><td><ul><li>Double click the downloaded file, Keychain Access opens and adds it to the login keychain</li><li>Double click the new entry DNS Pair Watch CA, open Trust</li><li>Set When using this certificate to Always Trust, close the window and confirm with your password</li><li>Quit the browser completely and open the dashboard again</li></ul></td></tr>
+  <tr><td>iPhone or iPad</td><td><ul><li>Open the link in Safari and allow the download</li><li>Settings, General, VPN and Device Management, tap the downloaded profile and install it</li><li>Settings, General, About, Certificate Trust Settings, switch on full trust for DNS Pair Watch CA</li></ul></td></tr>
+  <tr><td>Windows</td><td><ul><li>Double click the file, Install Certificate, Current User</li><li>Place it in Trusted Root Certification Authorities</li><li>Restart the browser</li></ul></td></tr>
+</table>
+<p>Do this for both Pis. After you change a Pi's address, press <b>Make new certificates</b> in Settings. A new address on the same home network keeps the same authority, so nothing needs trusting again.</p>
+<h3>Using your own certificate instead</h3>
+<p>If you already run your own certificate authority, for example with mkcert, install your files with the installer options <code>DPW_CERT</code> and <code>DPW_KEY</code>, or copy them to <code>/var/lib/dnspairwatch/tls/cert.pem</code> and <code>key.pem</code> owned by <code>nobody</code> and restart the service. Do not press <b>Make new certificates</b> afterwards, because that replaces them with one from the Pi's own authority.</p>
 <h3>If HTTPS stops working</h3>
 <p>A Pi that cannot load its certificate falls back to plain HTTP, so you can always reach it. To switch HTTPS off by hand, edit <code>/var/lib/dnspairwatch/conf/config.json</code>, set <code>"https": false</code> and restart the service.</p>
 
@@ -262,9 +276,14 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
 <p>Safari keeps icons in its own cache. Quit Safari, delete the folder <code>~/Library/Safari/Favicon Cache</code> and open Safari again.</p>
 
 <h2 id="update">15. Updating and removing</h2>
-<p>To update, press <b>Update dashboard</b> on each card when the Dashboard version row says a new version is out, or run the new <code>install.sh</code> on each Pi, one after the other. Your settings, PIN, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
+<p>To update, press <b>Update dashboard</b> on each card when the Dashboard version row says a new version is out, or run the new <code>install.sh</code> on each Pi, one after the other. Your settings, users, audit trail, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
+<h3>Signed releases</h3>
+<p>Every release carries a signature, <code>install.sh.sig</code>, made with the DNS Pair Watch release key. Each installed Pi keeps the public half of that key, and <b>Update dashboard</b> installs a download only when its signature matches. Someone who took over the download or the repository still could not get their own code onto your Pis this way. To check a downloaded installer by hand before the first install:</p>
+<pre>echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
+<p>It must answer Good "dpw-release" signature. The key fingerprint is <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 <p>To remove it, run <code>sudo bash install.sh --uninstall</code>. It stops and removes the services and the programs. Your history and backups stay in <code>/var/lib/dnspairwatch</code> until you delete that folder yourself.</p>
-<p>Version 15 replaces the earlier dashboard called Pi-hole watch. The installer moves its history, PIN and backups across automatically.</p>
+<p>Version 15 replaces the earlier dashboard called Pi-hole watch. The installer moves its history, PIN and backups across automatically, and version 23 turns that PIN into the password of the user admin.</p>
 
 <h2 id="licence">16. Licence and support</h2>
 <p>DNS Pair Watch is © 2026 John Zeppos and released under the MIT licence. You may use, copy, change and share it, also commercially, as long as the copyright notice and the licence stay with it. It comes without any warranty. It was written with AI assistance under the design and direction of John Zeppos.</p>

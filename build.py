@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "22", "2026-12-13"
+VERSION, DATE = "23", "2026-12-13"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 
@@ -37,9 +37,12 @@ head = f'''#!/bin/bash
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
 # Run it on each of your two Pi-hole servers:
-#   sudo DPW_PIN='your-pin' bash install.sh
+#   sudo DPW_PASSWORD='a-strong-password' bash install.sh
 # It asks for the addresses of both Pis the first time. Every option can also be given up front:
-#   DPW_PIN            PIN for the buttons and the settings, at least 6 characters, the same on both Pis
+#   DPW_ADMIN          user name of the first admin, admin by default
+#   DPW_PASSWORD       password of that admin, at least 8 characters, the same on both Pis.
+#                      Add more users, operators and viewers on the dashboard under Users.
+#   DPW_PIN            the shared PIN of versions up to 22, still accepted as the admin password
 #   DPW_PI1_NAME, DPW_PI1_ROLE, DPW_PI1_IP    name, short role (e.g. Master) and address of the first Pi
 #   DPW_PI2_NAME, DPW_PI2_ROLE, DPW_PI2_IP    the same for the second Pi
 #   DPW_SHARED_IP      the keepalived failover address, if you use one
@@ -89,8 +92,11 @@ if [ "$1" = "--uninstall" ]; then
 fi
 
 DPW_PIN=${{DPW_PIN:-$PIWATCH_PIN}}
+DPW_ADMIN=${{DPW_ADMIN:-admin}}
+DPW_PASSWORD=${{DPW_PASSWORD:-$DPW_PIN}}
 DPW_LOG2RAM=${{DPW_LOG2RAM:-$PIWATCH_LOG2RAM}}
-if [ -n "$DPW_PIN" ] && [ ${{#DPW_PIN}} -lt 6 ]; then echo "The PIN must have at least 6 characters"; exit 1; fi
+if [ -n "$DPW_PASSWORD" ] && [ ${{#DPW_PASSWORD}} -lt 8 ]; then echo "The admin password must have at least 8 characters"; exit 1; fi
+command -v ssh-keygen >/dev/null 2>&1 || apt-get install -y openssh-client >/dev/null 2>&1 || echo "Note: could not install ssh-keygen, the Update dashboard button will refuse updates it cannot verify"
 command -v apt-get >/dev/null 2>&1 || {{ echo "DNS Pair Watch needs a Debian based system (Raspberry Pi OS, Debian or Ubuntu)"; exit 1; }}
 command -v python3 >/dev/null 2>&1 || {{ echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }}
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
@@ -132,17 +138,14 @@ chmod 755 "$D/conf"
 if ls /dev/nvme0 >/dev/null 2>&1 && ! command -v nvme >/dev/null 2>&1; then
   apt-get install -y nvme-cli >/dev/null 2>&1 || echo "Note: could not install nvme-cli, SSD health will stay empty"
 fi
-# the PIN: only a salted hash is stored
+# the PIN of versions up to 22 moves to the auth folder, users are set up once the programs are in place
 if [ -f "$D/token" ] && [ ! -f "$D/auth/token" ]; then mv "$D/token" "$D/auth/token"; fi
-if [ -n "$DPW_PIN" ]; then
-  salt=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \\n')
-  hash=$(printf '%s%s' "$salt" "$DPW_PIN" | sha256sum | cut -d' ' -f1)
-  echo "$salt:$hash" > "$D/auth/token"
-  echo "PIN set."
-elif [ ! -f "$D/auth/token" ]; then
-  echo "Note: no PIN set, so the buttons and the settings stay locked. Rerun with DPW_PIN='your-pin' to unlock them."
-fi
 [ -f "$D/auth/token" ] && chown nobody:nogroup "$D/auth/token" && chmod 600 "$D/auth/token"
+mkdir -p "$D/audit"
+touch "$D/audit/audit.jsonl"
+chown nobody:nogroup "$D/audit" "$D/audit/audit.jsonl"
+chmod 700 "$D/audit"
+chmod 600 "$D/audit/audit.jsonl"
 # machine specific settings that only the installer may change (never the web page)
 printf '{{"pihole_container": "%s"}}\\n' "$PHC" > "$D/local.json"
 chown root:root "$D/local.json"
@@ -152,7 +155,11 @@ mkdir -p /usr/local/lib/dnspairwatch
 '''
 
 files = block("/usr/local/lib/dnspairwatch/common.sh", src("bin/common.sh"), "DPW_COMMON")
-files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh\n"
+files += block("/usr/local/lib/dnspairwatch/dpw_sec.py", src("bin/dpw_sec.py"), "DPW_SEC")
+# the release key: the Update dashboard button installs only what this key signed
+pub = open(os.path.join(HERE, "keys", "release-signing.pub")).read().split()
+files += f"echo 'dpw-release namespaces=\"dpw-release\" {pub[0]} {pub[1]}' > /usr/local/lib/dnspairwatch/allowed_signers\n"
+files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/allowed_signers\n"
 for name, f in BINS.items():
     files += block(f"/usr/local/bin/dnspairwatch-{name}", src("bin/" + f), "DPW_" + name.upper())
 files += "chmod 755 " + " ".join(f"/usr/local/bin/dnspairwatch-{b}" for b in BINS) + "\n\n"
@@ -250,6 +257,30 @@ if python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["htt
     && echo "This Pi made its own HTTPS certificate." || echo "Note: making a certificate failed, the dashboard stays on HTTP until it works"
 fi
 chown -R nobody:nogroup "$D/tls"
+# users: the first admin, the old PIN carried over, or a question on first install
+SEC=/usr/local/lib/dnspairwatch/dpw_sec.py
+if [ -n "$DPW_PASSWORD" ]; then
+  DPW_BASE="$D" DPW_PASSWORD="$DPW_PASSWORD" python3 "$SEC" set-user "$DPW_ADMIN" admin || exit 1
+  echo "Admin user $DPW_ADMIN is set."
+elif [ ! -s "$D/auth/users.json" ] && [ -f "$D/auth/token" ]; then
+  echo "Your PIN from the earlier version becomes the password of the user admin. Choose a proper password after you sign in."
+elif [ ! -s "$D/auth/users.json" ] && ( : </dev/tty ) 2>/dev/null; then
+  while :; do
+    printf 'Choose a password for the dashboard user %s (at least 8 characters): ' "$DPW_ADMIN" > /dev/tty
+    read -rs p1 < /dev/tty; echo > /dev/tty
+    printf 'Type it again: ' > /dev/tty
+    read -rs p2 < /dev/tty; echo > /dev/tty
+    [ "$p1" = "$p2" ] || { echo "The two do not match." > /dev/tty; continue; }
+    DPW_BASE="$D" DPW_PASSWORD="$p1" python3 "$SEC" set-user "$DPW_ADMIN" admin && break
+  done
+  unset p1 p2
+  echo "Use the same user and password on the other Pi."
+elif [ ! -s "$D/auth/users.json" ]; then
+  echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
+fi
+for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
+chown nobody:nogroup "$D/audit/audit.jsonl"
+DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 '''
 
 tail = r'''
@@ -279,7 +310,7 @@ echo
 echo "DNS Pair Watch version $VERSION is installed."
 echo "Latest reading: $(tail -1 "$D/www/data.csv" 2>/dev/null)"
 echo "Open the dashboard at $url"
-echo "Run this installer on the other Pi as well, with the same answers and the same PIN."
+echo "Run this installer on the other Pi as well, with the same answers and the same admin password."
 '''
 
 out = head + files + config + tail

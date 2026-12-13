@@ -33,3 +33,14 @@ Issues labelled [good first issue](https://github.com/JZep2025/DNS-Pair-Watch/la
 ## Licence
 
 By contributing you agree that your contribution is released under the [MIT licence](LICENSE) of this project.
+
+## Tests
+
+Every push and pull request runs the checks in `.github/workflows/test.yml`: shellcheck on the scripts, the build, the security module and the web service end to end. Run them yourself before you open a pull request:
+
+```bash
+python3 build.py
+python3 -m unittest discover -s tests -v
+```
+
+The committed `install.sh` must be exactly what `build.py` makes, so run the build and commit its output together with your change. Releases are signed with the maintainer's release key, so a pull request never needs a signature.

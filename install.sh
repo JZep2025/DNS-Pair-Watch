@@ -1,12 +1,15 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 22 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 23 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
 # Run it on each of your two Pi-hole servers:
-#   sudo DPW_PIN='your-pin' bash install.sh
+#   sudo DPW_PASSWORD='a-strong-password' bash install.sh
 # It asks for the addresses of both Pis the first time. Every option can also be given up front:
-#   DPW_PIN            PIN for the buttons and the settings, at least 6 characters, the same on both Pis
+#   DPW_ADMIN          user name of the first admin, admin by default
+#   DPW_PASSWORD       password of that admin, at least 8 characters, the same on both Pis.
+#                      Add more users, operators and viewers on the dashboard under Users.
+#   DPW_PIN            the shared PIN of versions up to 22, still accepted as the admin password
 #   DPW_PI1_NAME, DPW_PI1_ROLE, DPW_PI1_IP    name, short role (e.g. Master) and address of the first Pi
 #   DPW_PI2_NAME, DPW_PI2_ROLE, DPW_PI2_IP    the same for the second Pi
 #   DPW_SHARED_IP      the keepalived failover address, if you use one
@@ -19,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=22
+VERSION=23
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -56,8 +59,11 @@ if [ "$1" = "--uninstall" ]; then
 fi
 
 DPW_PIN=${DPW_PIN:-$PIWATCH_PIN}
+DPW_ADMIN=${DPW_ADMIN:-admin}
+DPW_PASSWORD=${DPW_PASSWORD:-$DPW_PIN}
 DPW_LOG2RAM=${DPW_LOG2RAM:-$PIWATCH_LOG2RAM}
-if [ -n "$DPW_PIN" ] && [ ${#DPW_PIN} -lt 6 ]; then echo "The PIN must have at least 6 characters"; exit 1; fi
+if [ -n "$DPW_PASSWORD" ] && [ ${#DPW_PASSWORD} -lt 8 ]; then echo "The admin password must have at least 8 characters"; exit 1; fi
+command -v ssh-keygen >/dev/null 2>&1 || apt-get install -y openssh-client >/dev/null 2>&1 || echo "Note: could not install ssh-keygen, the Update dashboard button will refuse updates it cannot verify"
 command -v apt-get >/dev/null 2>&1 || { echo "DNS Pair Watch needs a Debian based system (Raspberry Pi OS, Debian or Ubuntu)"; exit 1; }
 command -v python3 >/dev/null 2>&1 || { echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
@@ -99,17 +105,14 @@ chmod 755 "$D/conf"
 if ls /dev/nvme0 >/dev/null 2>&1 && ! command -v nvme >/dev/null 2>&1; then
   apt-get install -y nvme-cli >/dev/null 2>&1 || echo "Note: could not install nvme-cli, SSD health will stay empty"
 fi
-# the PIN: only a salted hash is stored
+# the PIN of versions up to 22 moves to the auth folder, users are set up once the programs are in place
 if [ -f "$D/token" ] && [ ! -f "$D/auth/token" ]; then mv "$D/token" "$D/auth/token"; fi
-if [ -n "$DPW_PIN" ]; then
-  salt=$(head -c 16 /dev/urandom | od -An -tx1 | tr -d ' \n')
-  hash=$(printf '%s%s' "$salt" "$DPW_PIN" | sha256sum | cut -d' ' -f1)
-  echo "$salt:$hash" > "$D/auth/token"
-  echo "PIN set."
-elif [ ! -f "$D/auth/token" ]; then
-  echo "Note: no PIN set, so the buttons and the settings stay locked. Rerun with DPW_PIN='your-pin' to unlock them."
-fi
 [ -f "$D/auth/token" ] && chown nobody:nogroup "$D/auth/token" && chmod 600 "$D/auth/token"
+mkdir -p "$D/audit"
+touch "$D/audit/audit.jsonl"
+chown nobody:nogroup "$D/audit" "$D/audit/audit.jsonl"
+chmod 700 "$D/audit"
+chmod 600 "$D/audit/audit.jsonl"
 # machine specific settings that only the installer may change (never the web page)
 printf '{"pihole_container": "%s"}\n' "$PHC" > "$D/local.json"
 chown root:root "$D/local.json"
@@ -117,6 +120,7 @@ chmod 644 "$D/local.json"
 mkdir -p /usr/local/lib/dnspairwatch
 
 cat > /usr/local/lib/dnspairwatch/common.sh <<'DPW_COMMON'
+# shellcheck shell=bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Shared by the root scripts: reaches Pi-hole whether it is installed directly or runs in a Docker container.
@@ -131,7 +135,445 @@ except Exception:
 ph() { if [ -n "$PH_CONTAINER" ]; then docker exec "$PH_CONTAINER" pihole "$@"; else pihole "$@"; fi; }
 ftl() { if [ -n "$PH_CONTAINER" ]; then docker exec "$PH_CONTAINER" pihole-FTL "$@"; else pihole-FTL "$@"; fi; }
 DPW_COMMON
-chmod 644 /usr/local/lib/dnspairwatch/common.sh
+cat > /usr/local/lib/dnspairwatch/dpw_sec.py <<'DPW_SEC'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# Security for the dashboard: named users with roles, lockout after failed sign ins, sessions,
+# a hash chained audit trail and a private certificate authority for HTTPS.
+# The web service imports it, and the root scripts call it from the command line to add audit entries.
+import base64
+import fcntl
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import socket
+import subprocess
+import sys
+import time
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+AUTH = os.path.join(BASE, "auth")
+USERS = os.path.join(AUTH, "users.json")
+SESSIONS = os.path.join(AUTH, "sessions.json")
+LOCKS = os.path.join(AUTH, "lockout.json")
+LEGACY_TOKEN = os.path.join(AUTH, "token")
+AUDIT_DIR = os.path.join(BASE, "audit")
+AUDIT = os.path.join(AUDIT_DIR, "audit.jsonl")
+TLS = os.path.join(BASE, "tls")
+
+ROLES = {"viewer": 1, "operator": 2, "admin": 3}
+ITER = 150_000
+SESSION_HOURS = 12
+MAX_FAILS_USER, MAX_FAILS_IP, LOCK_MIN = 5, 10, 15
+NAME_RE = r"[a-z][a-z0-9._-]{1,31}"
+
+
+# ---- small file helpers: every file is written whole and replaced at once
+
+def _load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def _save(path, obj, mode=0o600):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+# ---- users
+
+def _hash(password, salt, it=ITER):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), it).hex()
+
+
+def load_users():
+    u = _load(USERS, None)
+    if u is None:
+        # the first run after the update: the old shared PIN becomes the password of a user called admin
+        try:
+            salt, digest = open(LEGACY_TOKEN).read().strip().split(":", 1)
+            u = {"admin": {"role": "admin", "algo": "sha256", "salt": salt, "hash": digest,
+                           "created": int(time.time()), "changed": int(time.time()), "from_pin": True}}
+            _save(USERS, u)
+        except (OSError, ValueError):
+            u = {}
+    return u
+
+
+def check_password(password):
+    if not isinstance(password, str) or not 8 <= len(password) <= 128:
+        return "the password needs 8 to 128 characters"
+    if len(set(password)) < 4:
+        return "the password is too simple"
+    return None
+
+
+def set_user(name, role=None, password=None, by="installer"):
+    """Adds a user or changes a role or password. Returns an error text or None."""
+    if not isinstance(name, str) or not re.fullmatch(NAME_RE, name):
+        return "a user name is 2 to 32 small letters, digits, dot, dash or underscore, starting with a letter"
+    users = load_users()
+    if name not in users and (role is None or password is None):
+        return "a new user needs a role and a password"
+    if role is not None and role not in ROLES:
+        return "the role must be viewer, operator or admin"
+    if role is not None and role != "admin" and users.get(name, {}).get("role") == "admin" and _admins(users) == 1:
+        return "this is the only admin, make someone else admin first"
+    u = users.get(name, {"created": int(time.time())})
+    if role is not None:
+        u["role"] = role
+    if password is not None:
+        err = check_password(password)
+        if err:
+            return err
+        salt = secrets.token_hex(16)
+        u.update({"algo": "pbkdf2", "iter": ITER, "salt": salt, "hash": _hash(password, salt)})
+        u.pop("from_pin", None)
+        drop_sessions(name)
+    u["changed"] = int(time.time())
+    users[name] = u
+    _save(USERS, users)
+    return None
+
+
+def _admins(users):
+    return sum(1 for x in users.values() if x.get("role") == "admin")
+
+
+def delete_user(name):
+    users = load_users()
+    if name not in users:
+        return "no such user"
+    if users[name].get("role") == "admin" and _admins(users) == 1:
+        return "this is the only admin and cannot be removed"
+    del users[name]
+    _save(USERS, users)
+    drop_sessions(name)
+    return None
+
+
+def list_users():
+    return [{"name": n, "role": u.get("role"), "created": u.get("created"), "changed": u.get("changed"),
+             "from_pin": bool(u.get("from_pin"))} for n, u in sorted(load_users().items())]
+
+
+def _verify(u, password):
+    if u.get("algo") == "pbkdf2":
+        return hmac.compare_digest(_hash(password, u["salt"], u.get("iter", ITER)), u["hash"])
+    if u.get("algo") == "sha256":
+        return hmac.compare_digest(hashlib.sha256((u["salt"] + password).encode()).hexdigest(), u["hash"])
+    return False
+
+
+# ---- lockout: five wrong passwords lock the user, ten lock the address, each for fifteen minutes
+
+def _locked(locks, key, now):
+    e = locks.get(key)
+    return bool(e and e.get("until", 0) > now)
+
+
+def login(name, password, ip):
+    """Returns (token, role, None) or (None, None, reason). reason is 'locked' or 'wrong'."""
+    now = time.time()
+    locks = _load(LOCKS, {})
+    ku, ki = "user:" + str(name)[:40], "ip:" + ip
+    if _locked(locks, ku, now) or _locked(locks, ki, now):
+        return None, None, "locked"
+    users = load_users()
+    u = users.get(name) if isinstance(name, str) else None
+    ok = bool(u) and isinstance(password, str) and _verify(u, password)
+    if not ok:
+        for k, most in ((ku, MAX_FAILS_USER), (ki, MAX_FAILS_IP)):
+            e = locks.get(k, {"n": 0})
+            e["n"] = e.get("n", 0) + 1
+            if e["n"] >= most:
+                e["until"], e["n"] = now + LOCK_MIN * 60, 0
+            locks[k] = e
+        _save(LOCKS, locks)
+        time.sleep(1)
+        return None, None, "locked" if _locked(locks, ku, now) or _locked(locks, ki, now) else "wrong"
+    locks.pop(ku, None)
+    locks.pop(ki, None)
+    _save(LOCKS, locks)
+    if u.get("algo") != "pbkdf2":
+        # the old PIN hash is replaced by a proper password hash at the first sign in
+        salt = secrets.token_hex(16)
+        u.update({"algo": "pbkdf2", "iter": ITER, "salt": salt, "hash": _hash(password, salt)})
+        users[name] = u
+        _save(USERS, users)
+    token = secrets.token_urlsafe(32)
+    s = _sessions(now)
+    s[hashlib.sha256(token.encode()).hexdigest()] = {"user": name, "role": u["role"], "ip": ip,
+                                                     "created": int(now), "expires": int(now + SESSION_HOURS * 3600)}
+    _save(SESSIONS, s)
+    return token, u["role"], None
+
+
+def _sessions(now):
+    return {k: v for k, v in _load(SESSIONS, {}).items() if v.get("expires", 0) > now}
+
+
+def session(token):
+    """The user and role behind a token, checked against the current users file, or None."""
+    if not token:
+        return None
+    s = _sessions(time.time()).get(hashlib.sha256(token.encode()).hexdigest())
+    if not s:
+        return None
+    u = load_users().get(s["user"])
+    if not u:
+        return None
+    return {"user": s["user"], "role": u["role"], "expires": s["expires"]}
+
+
+def logout(token):
+    s = _sessions(time.time())
+    s.pop(hashlib.sha256((token or "").encode()).hexdigest(), None)
+    _save(SESSIONS, s)
+
+
+def drop_sessions(name):
+    s = {k: v for k, v in _sessions(time.time()).items() if v.get("user") != name}
+    _save(SESSIONS, s)
+
+
+def lockouts():
+    now = time.time()
+    return [{"what": k, "until": int(v["until"])} for k, v in _load(LOCKS, {}).items() if v.get("until", 0) > now]
+
+
+def unlock_all():
+    _save(LOCKS, {})
+
+
+# ---- audit trail: one JSON line per event, each carrying the hash of the line before it
+
+def _canon(e):
+    return json.dumps(e, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def audit(event, result="ok", user="", ip="", detail="", target=""):
+    os.makedirs(AUDIT_DIR, exist_ok=True)
+    fd = os.open(AUDIT, os.O_RDWR | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "r+") as f:
+        fcntl.flock(f, fcntl.LOCK_EX)
+        prev, seq = "0" * 64, 0
+        try:
+            size = os.fstat(f.fileno()).st_size
+            f.seek(max(0, size - 8192))
+            tail = f.read().splitlines()
+            if tail:
+                last = json.loads(tail[-1])
+                prev, seq = last["hash"], last["seq"]
+        except (ValueError, KeyError, IndexError):
+            prev, seq = "broken", -1
+        e = {"seq": seq + 1, "ts": int(time.time()), "host": socket.gethostname(), "user": str(user)[:40],
+             "ip": str(ip)[:45], "event": str(event)[:40], "target": str(target)[:80], "result": str(result)[:20],
+             "detail": str(detail)[:300], "prev": prev}
+        e["hash"] = hashlib.sha256(_canon(e).encode()).hexdigest()
+        f.seek(0, 2)
+        f.write(_canon(e) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+        fcntl.flock(f, fcntl.LOCK_UN)
+    return e
+
+
+def audit_read(frm=0, to=None, limit=None):
+    to = to or time.time() + 60
+    out = []
+    try:
+        with open(AUDIT) as f:
+            for line in f:
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    continue
+                if frm <= e.get("ts", 0) <= to:
+                    out.append(e)
+    except OSError:
+        pass
+    return out[-limit:] if limit else out
+
+
+def audit_verify():
+    """Walks the whole chain. Any edited, removed or inserted line breaks it at that point."""
+    prev, n = "0" * 64, 0
+    try:
+        with open(AUDIT) as f:
+            for line in f:
+                n += 1
+                try:
+                    e = json.loads(line)
+                except ValueError:
+                    return {"ok": False, "entries": n, "broken_at": n, "why": "a line is not valid"}
+                h = e.pop("hash", "")
+                if e.get("prev") != prev or e.get("seq") != n or hashlib.sha256(_canon(e).encode()).hexdigest() != h:
+                    return {"ok": False, "entries": n, "broken_at": n,
+                            "why": "the line was changed, removed or put in" if e.get("prev") == prev else "the chain does not link to the line before"}
+                prev = h
+    except OSError:
+        pass
+    return {"ok": True, "entries": n, "head": prev}
+
+
+def audit_csv(entries):
+    cols = ["seq", "ts", "time", "host", "user", "ip", "event", "target", "result", "detail", "hash"]
+    q = lambda v: '"' + str(v).replace('"', '""') + '"'
+    rows = [",".join(cols)]
+    for e in entries:
+        e = dict(e, time=time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(e.get("ts", 0))))
+        rows.append(",".join(q(e.get(c, "")) for c in cols))
+    return "\n".join(rows) + "\n"
+
+
+# ---- private certificate authority: one per Pi, trusted once on each device, limited to the home network
+
+def _openssl(args, inp=None):
+    r = subprocess.run(["openssl"] + args, capture_output=True, text=True, timeout=60, input=inp)
+    if r.returncode != 0:
+        raise RuntimeError((r.stderr.strip().splitlines() or ["openssl failed"])[-1])
+    return r.stdout
+
+
+def ca_paths():
+    return os.path.join(TLS, "ca.pem"), os.path.join(TLS, "ca.key")
+
+
+def _nets(addrs):
+    nets = set()
+    for a in addrs:
+        try:
+            ip = ipaddress.ip_address(a)
+        except ValueError:
+            continue
+        if ip.version == 4 and ip.is_private:
+            n = ipaddress.ip_network(f"{a}/24", strict=False)
+            nets.add(f"IP:{n.network_address}/{n.netmask}")
+        elif ip.is_loopback:
+            nets.add("IP:127.0.0.0/255.0.0.0")
+    return sorted(nets)
+
+
+def ensure_ca(addrs):
+    """Makes this Pi's certificate authority once. It may only vouch for addresses in the home networks
+    of this pair and for this machine's own names, so even a stolen CA key cannot fake any other site."""
+    os.makedirs(TLS, mode=0o700, exist_ok=True)
+    ca, key = ca_paths()
+    if os.path.isfile(ca) and os.path.isfile(key):
+        return False
+    host = socket.gethostname()
+    perm = _nets(list(addrs) + ["127.0.0.1"])
+    if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
+        perm += [f"DNS:{host}", f"DNS:{host}.local", f"DNS:{host}.lan"]
+    cons = "critical," + ",".join("permitted;" + p for p in perm)
+    _openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes", "-sha256",
+              "-days", "3650", "-keyout", key + ".tmp", "-out", ca + ".tmp",
+              "-subj", f"/O=DNS Pair Watch/CN=DNS Pair Watch CA {host}",
+              "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+              "-addext", "keyUsage=critical,keyCertSign,cRLSign",
+              "-addext", "nameConstraints=" + cons])
+    os.chmod(key + ".tmp", 0o600)
+    os.replace(key + ".tmp", key)
+    os.replace(ca + ".tmp", ca)
+    return True
+
+
+def issue_cert(addrs, cert, key, days=397):
+    """A server certificate signed by this Pi's CA. 397 days is the longest browsers accept."""
+    ca, cakey = ca_paths()
+    host = socket.gethostname()
+    san = []
+    for a in sorted(set(addrs) | {"127.0.0.1"}):
+        try:
+            ipaddress.ip_address(a)
+            san.append("IP:" + a)
+        except ValueError:
+            pass
+    if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
+        san += [f"DNS:{host}", f"DNS:{host}.local", f"DNS:{host}.lan"]
+    csr = key + ".csr"
+    ext = key + ".ext"
+    _openssl(["req", "-new", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:prime256v1", "-nodes",
+              "-keyout", key + ".tmp", "-out", csr, "-subj", f"/O=DNS Pair Watch/CN={host}"])
+    with open(ext, "w") as f:
+        f.write("basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n"
+                "extendedKeyUsage=serverAuth\nsubjectAltName=" + ",".join(san) + "\n")
+    try:
+        _openssl(["x509", "-req", "-in", csr, "-CA", ca, "-CAkey", cakey, "-CAcreateserial", "-sha256",
+                  "-days", str(days), "-extfile", ext, "-out", cert + ".tmp"])
+    finally:
+        for p in (csr, ext):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    # the chain file carries the CA too, so a device that trusts the CA can build the path
+    with open(cert + ".tmp", "a") as f, open(ca) as c:
+        f.write(c.read())
+    os.chmod(key + ".tmp", 0o600)
+    os.replace(key + ".tmp", key)
+    os.replace(cert + ".tmp", cert)
+
+
+def ca_info():
+    ca, _ = ca_paths()
+    if not os.path.isfile(ca):
+        return None
+    out = _openssl(["x509", "-in", ca, "-noout", "-fingerprint", "-sha256", "-enddate", "-subject"])
+    fp = re.search(r"Fingerprint=([0-9A-F:]+)", out)
+    end = re.search(r"notAfter=(.+)", out)
+    sub = re.search(r"CN\s*=\s*(.+)", out)
+    return {"fingerprint": fp.group(1) if fp else "", "name": sub.group(1).strip() if sub else "",
+            "expires": end.group(1).strip() if end else ""}
+
+
+# ---- command line, for the installer and the root scripts
+
+def main(argv):
+    if len(argv) >= 2 and argv[1] == "audit":
+        a = argv[2:] + [""] * 5
+        audit(a[0], a[1] or "ok", a[2], "", a[3], a[4])
+        return 0
+    if len(argv) == 4 and argv[1] == "set-user":
+        # the password comes from the DPW_PASSWORD variable, never from the command line where others could see it
+        err = set_user(argv[2], argv[3], os.environ.get("DPW_PASSWORD"))
+        if err:
+            print(err)
+            return 1
+        audit("user.set", "ok", "installer", "", f"role {argv[3]}, password set", argv[2])
+        return 0
+    if len(argv) == 2 and argv[1] == "verify":
+        print(json.dumps(audit_verify()))
+        return 0
+    if len(argv) == 2 and argv[1] == "unlock":
+        unlock_all()
+        audit("lockout.clear", "ok", "installer")
+        return 0
+    if len(argv) == 2 and argv[1] == "users":
+        for u in list_users():
+            print(f"{u['name']:20} {u['role']}")
+        return 0
+    print("usage: dpw_sec.py audit EVENT RESULT USER DETAIL TARGET | set-user NAME ROLE | verify | unlock | users")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+DPW_SEC
+echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
+chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -219,9 +661,11 @@ cat > /usr/local/bin/dnspairwatch-web <<'DPW_WEB'
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 #
 # Serves the dashboard and this Pi's history, over HTTP or HTTPS, on the port set in conf/config.json (8099 by default).
-# Read endpoints: /api/config, /api/stats, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
-# Actions (PIN protected): /api/config (save), /api/cert, /api/gravity, /api/action, /api/pin, /api/backup (download).
-# /api/refresh needs no PIN.
+# Read endpoints: /api/config, /api/ca, /api/me, /api/users, /api/audit, /api/stats, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
+# Sign in: /api/login, /api/logout, /api/password. Operators: /api/gravity, /api/action, /api/backup (download).
+# Admins: /api/config (save), /api/cert, /api/users, /api/unlock. /api/refresh needs no sign in.
+# Every change and every sign in is written to the hash chained audit trail.
+import base64
 import bisect
 import functools
 import hashlib
@@ -235,9 +679,14 @@ import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
+
+LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
+sys.path.insert(0, LIB)
+import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the private CA
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -246,7 +695,6 @@ TLS = os.path.join(BASE, "tls")                        # cert.pem and key.pem fo
 RAW = os.path.join(WWW, "data.csv")
 UPS = os.path.join(BASE, "upstreams.csv")
 GAP = 300  # seconds without a sample that count as the Pi being off
-TOKEN = os.path.join(BASE, "auth", "token")            # "salt:sha256(salt+pin)"
 SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by the root services
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
@@ -258,7 +706,7 @@ _last_refresh = [0.0]
 
 DEFAULTS = {
     "pis": [{"name": "Pi 1", "role": "Primary", "ip": "", "ssh_user": ""}, {"name": "Pi 2", "role": "Secondary", "ip": "", "ssh_user": ""}],
-    "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80,
+    "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80, "login_to_view": False,
 }
 
 
@@ -323,7 +771,10 @@ def clean_config(c):
     hot, alert = _int(c.get("hot", 70), "the warning temperature"), _int(c.get("alert", 80), "the alarm temperature")
     if not 40 <= hot <= 95 or not hot < alert <= 100:
         raise ValueError("the warning temperature must be 40 to 95 and the alarm higher, at most 100")
-    return {"pis": out_pis, "shared_ip": shared, "port": port, "https": https, "hot": hot, "alert": alert}
+    view = c.get("login_to_view", False)
+    if not isinstance(view, bool):
+        raise ValueError("sign in to view must be on or off")
+    return {"pis": out_pis, "shared_ip": shared, "port": port, "https": https, "hot": hot, "alert": alert, "login_to_view": view}
 
 
 def load_config():
@@ -348,7 +799,7 @@ def cert_paths():
 def cert_info():
     cert, key = cert_paths()
     if not (os.path.isfile(cert) and os.path.isfile(key)):
-        return None
+        return {"ca": sec.ca_info()} if sec.ca_info() else None
     out = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-enddate", "-subject", "-ext", "subjectAltName"],
                          capture_output=True, text=True, timeout=10).stdout
     end = re.search(r"notAfter=(.+)", out)
@@ -360,41 +811,42 @@ def cert_info():
         expires = int(ssl.cert_time_to_seconds(end.group(1).strip())) if end else None
     except ValueError:
         expires = None
-    return {"expires": expires, "names": names, "self_signed": self_signed}
+    issuer = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-issuer"], capture_output=True, text=True, timeout=10).stdout
+    ca = sec.ca_info()
+    return {"expires": expires, "names": names, "self_signed": self_signed,
+            "by_ca": bool(ca and ca["name"] and ca["name"] in issuer), "ca": ca}
 
 
-def make_cert(c):
-    """Makes a self-signed certificate for this Pi for all its own addresses and the shared one.
-    825 days is the longest validity Apple devices accept for a certificate the user trusts by hand."""
-    os.makedirs(TLS, mode=0o700, exist_ok=True)
+def pair_addresses(c):
     names = set()
     try:
         names.update(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
     except (OSError, subprocess.SubprocessError):
         pass
     names.update(x for x in [c["shared_ip"], c["pis"][0]["ip"], c["pis"][1]["ip"], "127.0.0.1"] if x)
-    host = socket.gethostname()
-    san = []
-    for n in sorted(names):
+    return sorted(n for n in names if ":" not in n)
+
+
+def make_cert(c):
+    """A certificate for this Pi's own addresses and the shared one, signed by this Pi's private CA.
+    Trust the CA once on each device and every renewal after that is trusted without a warning."""
+    addrs = pair_addresses(c)
+    sec.ensure_ca(addrs)
+    sec.issue_cert(addrs, *cert_paths())
+
+
+def renew_loop():
+    """Once a day: a certificate from this Pi's CA that ends within 30 days is renewed and the server restarts."""
+    while True:
+        time.sleep(86400)
         try:
-            ipaddress.ip_address(n)
-            san.append("IP:" + n)
-        except ValueError:
-            pass
-    if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
-        san += ["DNS:" + host, "DNS:" + host + ".local", "DNS:" + host + ".lan"]
-    cert, key = cert_paths()
-    r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "825",
-                        "-keyout", key + ".tmp", "-out", cert + ".tmp", "-subj", f"/CN={host} DNS Pair Watch",
-                        "-addext", "subjectAltName=" + ",".join(san),
-                        "-addext", "basicConstraints=critical,CA:FALSE",
-                        "-addext", "extendedKeyUsage=serverAuth"],
-                       capture_output=True, text=True, timeout=60)
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr.strip().splitlines() or ["openssl failed"])[-1])
-    os.chmod(key + ".tmp", 0o600)
-    os.replace(key + ".tmp", key)
-    os.replace(cert + ".tmp", cert)
+            i = cert_info() or {}
+            if SERVING_HTTPS and i.get("by_ca") and i.get("expires") and i["expires"] - time.time() < 30 * 86400:
+                make_cert(load_config())
+                sec.audit("cert.renew", "ok", "system", "", "certificate renewed by this Pi's CA")
+                restart_soon()
+        except Exception as e:
+            sec.audit("cert.renew", "failed", "system", "", str(e)[:200])
 
 
 def restart_soon():
@@ -669,11 +1121,75 @@ def busy(now):
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
 
+PUBLIC_FILES = {"/", "/index.html", "/help.html", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
+                "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"}
+_csp = [None]
+
+
+def csp():
+    """Only this page's own script may run, it may only talk to the two Pis and GitHub, and it may not be framed."""
+    if _csp[0] is None:
+        hashes = set()
+        for name in ("index.html", "help.html"):
+            try:
+                html = open(os.path.join(WWW, name), encoding="utf-8").read()
+            except OSError:
+                continue
+            for js in re.findall(r"<script>(.*?)</script>", html, re.S):
+                hashes.add("'sha256-" + base64.b64encode(hashlib.sha256(js.encode()).digest()).decode() + "'")
+        c = load_config()
+        hosts = []
+        for i, p in enumerate(c["pis"]):
+            if p["ip"]:
+                port = p.get("port") or c["port"]
+                hosts += [f"http://{p['ip']}:{port}", f"https://{p['ip']}:{port}"]
+        if c["shared_ip"]:
+            hosts += [f"http://{c['shared_ip']}:{c['port']}", f"https://{c['shared_ip']}:{c['port']}"]
+        _csp[0] = ("default-src 'self'; script-src 'self' " + " ".join(sorted(hashes)) + "; style-src 'self' 'unsafe-inline'; "
+                   "img-src 'self' data: blob:; connect-src 'self' https://api.github.com " + " ".join(hosts) + "; "
+                   "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+    return _csp[0]
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
+    server_version = "DNSPairWatch"
+    sys_version = ""
+
     def end_headers(self):
+        # the dashboards of the two Pis read each other, so any page may ask, but no cookie is ever used:
+        # a request only counts as signed in with the Authorization header the page adds itself
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", csp())
+        if SERVING_HTTPS:
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         super().end_headers()
+
+    def _ip(self):
+        return self.client_address[0]
+
+    def _token(self):
+        h = self.headers.get("Authorization", "")
+        return h[7:].strip() if h.startswith("Bearer ") else ""
+
+    def _auth(self, need):
+        """The signed in user if their role is at least `need`, otherwise answers 401 or 403 and returns None."""
+        s = sec.session(self._token())
+        if not s:
+            self._json(401, {"error": "Sign in first", "signin": True})
+            return None
+        if sec.ROLES.get(s["role"], 0) < sec.ROLES[need]:
+            self._json(403, {"error": f"This needs the {need} role, you are {s['role']}"})
+            return None
+        return s
+
+    def _viewer_ok(self):
+        return not load_config()["login_to_view"] or self._auth("viewer") is not None
 
     def _send(self, body, ctype, code=200):
         data = body.encode() if isinstance(body, str) else body
@@ -696,7 +1212,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/ca":
+            ca, _ = sec.ca_paths()
+            try:
+                data = open(ca, "rb").read()
+            except OSError:
+                return self._json(404, {"error": "This Pi has no certificate authority yet, turn on HTTPS first"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-x509-ca-cert")
+            self.send_header("Content-Disposition", f'attachment; filename="DNS-Pair-Watch-CA-{socket.gethostname()}.crt"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
         if not u.path.startswith("/api/"):
+            if u.path not in PUBLIC_FILES and not self._viewer_ok():
+                return
             return super().do_GET()
         q = urllib.parse.parse_qs(u.query)
         now = int(time.time())
@@ -711,6 +1241,34 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 c["tls"] = cert_info()
                 c["serving"] = "https" if SERVING_HTTPS else "http"
                 return self._json(200, c)
+            if u.path == "/api/me":
+                s = sec.session(self._token())
+                users = sec.load_users()
+                return self._json(200, {"user": s["user"], "role": s["role"], "expires": s["expires"],
+                                        "from_pin": bool(users.get(s["user"], {}).get("from_pin"))} if s else
+                                  {"user": None, "have_users": bool(users)})
+            if u.path == "/api/users":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path in ("/api/audit", "/api/audit.csv", "/api/audit.jsonl"):
+                s = self._auth("admin")
+                if not s:
+                    return
+                if u.path == "/api/audit":
+                    return self._json(200, {"entries": sec.audit_read(frm, to, 300), "verify": sec.audit_verify()})
+                rows = sec.audit_read(frm, to)
+                sec.audit("audit.export", "ok", s["user"], self._ip(), f"{len(rows)} entries as {u.path[-4:].strip('.')}")
+                body = sec.audit_csv(rows) if u.path.endswith(".csv") else "".join(json.dumps(e, sort_keys=True) + "\n" for e in rows)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv" if u.path.endswith(".csv") else "application/x-ndjson")
+                self.send_header("Content-Disposition", f'attachment; filename="dns-pair-watch-audit-{socket.gethostname()}{u.path[10:]}"')
+                data = body.encode()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            if not self._viewer_ok():
+                return
             if u.path == "/api/raw":
                 return self._send(raw_csv(frm, to), "text/csv")
             if u.path == "/api/hourly":
@@ -741,35 +1299,47 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "X-DPW-Pin, X-Piwatch-Pin, Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
         self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
-    def _pin_ok(self):
-        try:
-            salt, digest = open(TOKEN).read().strip().split(":", 1)
-        except (OSError, ValueError):
-            self._json(403, {"error": "No PIN set on this Pi. Rerun the installer with a PIN."})
-            return False
-        pin = self.headers.get("X-DPW-Pin") or self.headers.get("X-Piwatch-Pin") or ""
-        if not hmac.compare_digest(hashlib.sha256((salt + pin).encode()).hexdigest(), digest):
-            time.sleep(1)  # slows down guessing
-            self._json(401, {"error": "Wrong PIN"})
-            return False
-        return True
+    def _login(self, body):
+        name, pw = body.get("user", ""), body.get("password", "")
+        token, role, why = sec.login(name, pw, self._ip())
+        if not token:
+            sec.audit("login", "locked" if why == "locked" else "failed", str(name)[:40], self._ip())
+            return self._json(429 if why == "locked" else 401,
+                              {"error": "Too many wrong attempts, try again in 15 minutes" if why == "locked" else "Wrong user name or password"})
+        sec.audit("login", "ok", name, self._ip(), f"role {role}")
+        u = sec.load_users().get(name, {})
+        return self._json(200, {"token": token, "user": name, "role": role, "expires": int(time.time()) + sec.SESSION_HOURS * 3600,
+                                "from_pin": bool(u.get("from_pin"))})
 
-    def _set_pin(self, body):
-        new = body.get("new", "")
-        if not isinstance(new, str) or len(new) < 6 or len(new) > 64:
-            return self._json(400, {"error": "The new PIN must have 6 to 64 characters"})
-        salt = os.urandom(16).hex()
-        tmp = TOKEN + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(salt + ":" + hashlib.sha256((salt + new).encode()).hexdigest() + "\n")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, TOKEN)
-        return self._json(200, {"changed": True})
+    def _password(self, s, body):
+        cur, new = body.get("current", ""), body.get("new", "")
+        token, _, why = sec.login(s["user"], cur, self._ip())
+        if not token:
+            sec.audit("password.change", "failed", s["user"], self._ip(), "current password wrong")
+            return self._json(401, {"error": "The current password is wrong" if why != "locked" else "Too many wrong attempts, try again in 15 minutes"})
+        sec.logout(token)
+        err = sec.set_user(s["user"], password=new)
+        sec.audit("password.change", "failed" if err else "ok", s["user"], self._ip(), err or "")
+        return self._json(400, {"error": err}) if err else self._json(200, {"changed": True, "signin": True})
+
+    def _users(self, s, body):
+        op, name = body.get("op"), body.get("name", "")
+        if op == "set":
+            role, pw = body.get("role"), body.get("password") or None
+            err = sec.set_user(name, role, pw)
+            sec.audit("user.set", "failed" if err else "ok", s["user"], self._ip(),
+                      err or f"role {role}" + (", password set" if pw else ""), name)
+        elif op == "delete":
+            err = "you cannot remove yourself" if name == s["user"] else sec.delete_user(name)
+            sec.audit("user.delete", "failed" if err else "ok", s["user"], self._ip(), err or "", name)
+        else:
+            err = "unknown operation"
+        return self._json(400, {"error": err}) if err else self._json(200, {"users": sec.list_users()})
 
     def _save_config(self, body):
         try:
@@ -781,8 +1351,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 make_cert(new)
             except Exception as e:
+                sec.audit("config.save", "failed", self._user, self._ip(), f"certificate: {e}")
                 return self._json(500, {"error": f"Not saved, HTTPS needs a certificate and making one failed: {e}"})
         save_config(new)
+        _csp[0] = None
+        changed = sorted(k for k in new if new[k] != old.get(k))
+        sec.audit("config.save", "ok", self._user, self._ip(), "changed " + (", ".join(changed) or "nothing"))
         restart = new["port"] != old["port"] or new["https"] != SERVING_HTTPS
         if restart:
             restart_soon()
@@ -795,7 +1369,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = peer.split(".") if isinstance(peer, str) else []
         if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
-        req = {"action": action, "peer": peer}
+        req = {"action": action, "peer": peer, "user": self._user}
         if action == "proxy-servers":
             servers = body.get("servers")
             if (not isinstance(servers, list) or not 1 <= len(servers) <= 8
@@ -803,9 +1377,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {"error": "Tick between one and eight encrypted servers"})
             req["servers"] = servers
         if busy(now):
+            sec.audit("task.request", "refused", self._user, self._ip(), "busy with another task", action)
             return self._json(409, {"error": "This Pi is busy with another task right now"})
         with open(os.path.join(SPOOLDIR, "action.request"), "w") as f:
             json.dump(req, f)
+        sec.audit("task.request", "queued", self._user, self._ip(), ",".join(req.get("servers", [])), action)
         return self._json(202, {"queued": int(now)})
 
     def _download(self, body):
@@ -817,6 +1393,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             data = open(path, "rb").read()
         except OSError:
             return self._json(404, {"error": "No such backup"})
+        sec.audit("backup.download", "ok", self._user, self._ip(), "", name)
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Disposition", f'attachment; filename="{name}"')
@@ -835,23 +1412,47 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with open(os.path.join(SPOOLDIR, "refresh.request"), "w") as f:
                 f.write(str(int(now)))
             return self._json(202, {"queued": int(now)})
-        if path not in ("/api/gravity", "/api/pin", "/api/action", "/api/backup", "/api/config", "/api/cert"):
-            return self.send_error(404)
-        if not self._pin_ok():
-            return
         body = self._body()
+        if path == "/api/login":
+            with LOGIN_LOCK:
+                return self._login(body)
+        if path == "/api/pin":
+            return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
+        need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/gravity": "operator", "/api/action": "operator",
+                "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
+                "/api/unlock": "admin"}.get(path)
+        if not need:
+            return self.send_error(404)
+        s = self._auth(need)
+        if not s:
+            return
+        self._user = s["user"]
+        if path == "/api/logout":
+            sec.logout(self._token())
+            sec.audit("logout", "ok", s["user"], self._ip())
+            return self._json(200, {"signed_out": True})
+        if path == "/api/password":
+            with LOGIN_LOCK:
+                return self._password(s, body)
+        if path == "/api/users":
+            with LOGIN_LOCK:
+                return self._users(s, body)
+        if path == "/api/unlock":
+            sec.unlock_all()
+            sec.audit("lockout.clear", "ok", s["user"], self._ip())
+            return self._json(200, {"unlocked": True})
         if path == "/api/config":
             return self._save_config(body)
         if path == "/api/cert":
             try:
                 make_cert(load_config())
             except Exception as e:
+                sec.audit("cert.make", "failed", s["user"], self._ip(), str(e)[:200])
                 return self._json(500, {"error": f"Could not make a certificate: {e}"})
+            sec.audit("cert.make", "ok", s["user"], self._ip(), "new certificate from this Pi's CA")
             if SERVING_HTTPS:
                 restart_soon()
             return self._json(200, {"made": True, "tls": cert_info(), "restart": SERVING_HTTPS})
-        if path == "/api/pin":
-            return self._set_pin(body)
         if path == "/api/action":
             return self._action(body, now)
         if path == "/api/backup":
@@ -863,6 +1464,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(429, {"error": "Gravity was updated less than 5 minutes ago"})
         with open(os.path.join(SPOOLDIR, "gravity.request"), "w") as f:
             f.write(str(int(now)))
+        sec.audit("task.request", "queued", s["user"], self._ip(), "", "gravity")
         return self._json(202, {"queued": int(now)})
 
     def log_message(self, *a):
@@ -870,6 +1472,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 SERVING_HTTPS = False
+LOGIN_LOCK = threading.Lock()
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -906,6 +1509,8 @@ def main():
             srv.tls, SERVING_HTTPS = ctx, True
         except (OSError, ssl.SSLError):
             pass                       # no usable certificate: serve plain HTTP so the page stays reachable
+    threading.Thread(target=renew_loop, daemon=True).start()
+    sec.audit("service.start", "ok", "system", "", "serving " + ("https" if SERVING_HTTPS else "http") + f" on port {port}")
     srv.serve_forever()
 
 
@@ -1612,6 +2217,7 @@ echo "{\"state\":\"running\",\"started\":$start}" > "$S.tmp" && mv "$S.tmp" "$S"
 if ph -g > "$D/gravity.log" 2>&1; then st=done; else st=failed; fi
 n=$(ftl sqlite3 /etc/pihole/gravity.db "select count(*) from gravity;" 2>/dev/null | tr -dc 0-9)
 echo "{\"state\":\"$st\",\"started\":$start,\"finished\":$(date +%s),\"domains\":${n:-0}}" > "$S.tmp" && mv "$S.tmp" "$S" && chmod 644 "$S"
+python3 /usr/local/lib/dnspairwatch/dpw_sec.py audit task.result "$st" "" "gravity has ${n:-0} domains" gravity || true
 /usr/bin/python3 /usr/local/bin/dnspairwatch-info || true
 DPW_GRAVITY
 cat > /usr/local/bin/dnspairwatch-refresh <<'DPW_REFRESH'
@@ -1640,6 +2246,21 @@ rm -f "$R"
 field() { echo "$req" | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
 action=$(field action)
 peer=$(field peer | tr -dc '0-9.')
+user=$(field user | tr -dc 'a-z0-9._-')
+SEC=/usr/local/lib/dnspairwatch/dpw_sec.py
+# every task ends with its result in the audit trail, whichever way the script leaves
+audit_result() {
+  python3 - "$S" "$SEC" "$user" <<'PY' 2>/dev/null || true
+import json, subprocess, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)
+if d.get("state") in ("done", "failed", "refused", "restarting"):
+    subprocess.run(["python3", sys.argv[2], "audit", "task.result", d["state"], sys.argv[3], d.get("note", ""), d.get("action", "")])
+PY
+}
+trap audit_result EXIT
 servers=$(echo "$req" | python3 -c 'import json, re, sys
 s = json.load(sys.stdin).get("servers") or []
 print(",".join(x for x in s if isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", x)))' 2>/dev/null)
@@ -1684,11 +2305,21 @@ if [ "$action" = dpw-update ]; then
   if ! head -n 3 "$U" | grep -q "DNS Pair Watch for Pi-hole, installer version" || ! bash -n "$U"; then
     rm -f "$U"; state action=$action state=failed started=$start finished=$(date +%s) "note=the downloaded file is not a DNS Pair Watch installer"; exit 0
   fi
+  # the signature must come from the release key that was installed with this version, not from the download
+  AS=/usr/local/lib/dnspairwatch/allowed_signers
+  if ! curl -fsSL --max-time 60 -o "$U.sig" https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh.sig; then
+    rm -f "$U"; state action=$action state=failed started=$start finished=$(date +%s) "note=the latest release has no signature file, so it was not installed"; exit 0
+  fi
+  if ! ssh-keygen -Y verify -f "$AS" -I dpw-release -n dpw-release -s "$U.sig" < "$U" >> "$LOG" 2>&1; then
+    rm -f "$U" "$U.sig"; state action=$action state=failed started=$start finished=$(date +%s) "note=the signature of the latest release does not match the release key, so it was not installed"; exit 0
+  fi
+  rm -f "$U.sig"
   new=$(head -n 3 "$U" | grep -oE 'installer version [0-9]+' | grep -oE '[0-9]+')
   old=$(python3 -c 'import json; print(json.load(open("/var/lib/dnspairwatch/www/version.json"))["version"])' 2>/dev/null)
   cat > "$D/update-run.sh" <<RUN
 #!/bin/bash
-if bash "$U" > "$LOG" 2>&1 < /dev/null; then st=done; note="updated from version $old to $new"; else st=failed; note="the installer failed, see $LOG"; fi
+if bash "$U" > "$LOG" 2>&1 < /dev/null; then st=done; note="updated from version $old to $new, signature verified"; else st=failed; note="the installer failed, see $LOG"; fi
+python3 /usr/local/lib/dnspairwatch/dpw_sec.py audit task.result "\$st" "$user" "\$note" dpw-update || true
 python3 - "$S" "\$st" "\$note" <<'PY'
 import json, os, sys, time
 json.dump({"action": "dpw-update", "state": sys.argv[2], "started": $start, "finished": int(time.time()), "note": sys.argv[3]}, open(sys.argv[1] + ".tmp", "w"))
@@ -1697,6 +2328,7 @@ os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 PY
 rm -f "$U" "$D/update-run.sh"
 RUN
+  trap - EXIT
   exec bash "$D/update-run.sh"
 fi
 if [ "$action" = eeprom-update ] && ! command -v rpi-eeprom-update >/dev/null 2>&1; then
@@ -1961,11 +2593,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=22" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=22">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=22">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=22">
-<link rel="manifest" href="manifest.json?v=22">
+<link rel="icon" href="favicon.ico?v=23" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=23">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=23">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=23">
+<link rel="manifest" href="manifest.json?v=23">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -2064,6 +2696,16 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .pinform label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding-bottom: 6px; }
   .pinform input[type=password] { border: 1px solid var(--line); background: var(--card); color: var(--text);
                                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
+  .pinform input[type=text], .pinform select { border: 1px solid var(--line); background: var(--card); color: var(--text);
+                                  border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
+  .who { color: var(--text); font-size: 12px; margin-right: 12px; }
+  .who b { font-weight: 600; }
+  .ulist { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 12px; }
+  .ulist td, .ulist th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .ulist th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .auditwrap { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+  .auditwrap .ulist { margin: 0; font-size: 12px; }
+  .auditwrap .ulist th { position: sticky; top: 0; background: var(--card); }
   .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 24px; }
   @media (max-width: 760px) { .pair { grid-template-columns: minmax(0, 1fr); } }
   .pair .lbl { color: var(--muted); font-size: 12px; }
@@ -2092,7 +2734,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       <div class="theme" id="theme" role="group" aria-label="Colour theme">
         <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
       </div>
-      <div class="hlinks"><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="pinopen" type="button">Change PIN</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
+      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -2133,7 +2775,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <label>Port <input type="number" id="s_port" min="1024" max="65535" required></label>
         <label class="chk"><input type="checkbox" id="s_https"> Use HTTPS (encrypted)</label>
         <div class="hint" id="s_tls"></div>
-        <div class="hint">Each Pi makes its own certificate. Your browser will warn the first time you open each Pi over HTTPS, and you accept it once per Pi. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address. The Help page explains how to use your own certificate instead.</div>
+        <div class="hint">Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.</div>
+        <label class="chk"><input type="checkbox" id="s_view"> Everyone must sign in before seeing the dashboard</label>
       </fieldset>
       <div class="wide pinform">
         <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
@@ -2144,21 +2787,55 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <button type="button" class="gbtn" id="setclose">Close</button>
       </div>
     </form>
-    <div class="note" id="setmsg">Saving needs the PIN. Save to both Pis so they show the same dashboard.</div>
+    <div class="note" id="setmsg">Saving needs an admin. Save to both Pis so they show the same dashboard.</div>
   </section>
 
-  <section class="panel" id="pinpanel" hidden>
-    <h3>Change the PIN</h3>
-    <form id="pinform" class="pinform" autocomplete="off">
-      <label>Current PIN <input type="password" id="pincur" required minlength="1"></label>
-      <label>New PIN <input type="password" id="pinnew" required minlength="6" maxlength="64"></label>
-      <label>New PIN again <input type="password" id="pinnew2" required minlength="6" maxlength="64"></label>
-      <label class="chk"><input type="checkbox" id="pin0" checked> <span id="pinl0">First Pi</span></label>
-      <label class="chk"><input type="checkbox" id="pin1" checked> <span id="pinl1">Second Pi</span></label>
-      <button type="submit" class="gbtn">Change PIN</button>
-      <button type="button" class="gbtn" id="pinclose">Close</button>
+  <section class="panel" id="signpanel" hidden>
+    <h3>Sign in</h3>
+    <form id="signform" class="pinform">
+      <label>User name <input type="text" id="su" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+      <label>Password <input type="password" id="sp" autocomplete="current-password" required></label>
+      <button type="submit" class="gbtn">Sign in</button>
+      <button type="button" class="gbtn" id="signclose">Close</button>
     </form>
-    <div class="note" id="pinmsg">At least 6 characters. Keep the same PIN on both Pis so one PIN works everywhere.</div>
+    <div class="note" id="signmsg">Signs you in on both Pis for 12 hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.</div>
+  </section>
+
+  <section class="panel" id="pwpanel" hidden>
+    <h3>My password</h3>
+    <form id="pwform" class="pinform" autocomplete="off">
+      <label>Current password <input type="password" id="pwcur" autocomplete="current-password" required></label>
+      <label>New password <input type="password" id="pwnew" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+      <label>New password again <input type="password" id="pwnew2" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+      <button type="submit" class="gbtn">Change password</button>
+      <button type="button" class="gbtn" id="pwclose">Close</button>
+    </form>
+    <div class="note" id="pwmsg">At least 8 characters. It changes on both Pis, then you sign in again.</div>
+  </section>
+
+  <section class="panel" id="userpanel" hidden>
+    <h3>Users</h3>
+    <div id="userlist">Loading…</div>
+    <form id="userform" class="pinform" autocomplete="off">
+      <label>User name <input type="text" id="un" pattern="[a-z][a-z0-9._\-]{1,31}" autocapitalize="off" spellcheck="false" required></label>
+      <label>Role <select id="ur"><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select></label>
+      <label>Password, empty keeps the current one <input type="password" id="upw" autocomplete="new-password" maxlength="128"></label>
+      <button type="submit" class="gbtn">Add or change</button>
+      <button type="button" class="gbtn" id="userclose">Close</button>
+    </form>
+    <div class="note" id="usermsg">Saved on both Pis, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.</div>
+  </section>
+
+  <section class="panel" id="auditpanel" hidden>
+    <h3>Audit trail</h3>
+    <div class="pinform">
+      <label>Pi <select id="apick"></select></label>
+      <button type="button" class="gbtn" id="auditcsv">Export CSV</button>
+      <button type="button" class="gbtn" id="auditjson">Export JSON lines</button>
+      <button type="button" class="gbtn" id="auditclose">Close</button>
+    </div>
+    <div class="note" id="auditver"></div>
+    <div class="auditwrap"><table class="ulist" id="audittab"></table></div>
   </section>
 
   <section class="panel pair" id="pair"></section>
@@ -2226,7 +2903,8 @@ let st = [emptyState(), emptyState()];
 const qstats = [null, null];        // live query counts for the chosen period, one per Pi
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "22", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const $ = id => document.getElementById(id);
+const APP_VERSION = "23", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -2239,7 +2917,6 @@ function applyConfig(c) {
                base: p.ip ? `${location.protocol}//${p.ip}:${port}` : null });
   });
   PIS.forEach((p, i) => {
-    document.getElementById("pinl" + i).textContent = p.short;
     document.getElementById("s_tol" + i).textContent = p.short;
     document.getElementById("lt" + i).textContent = `Lookup time for a new name, ${p.short.toLowerCase()} (ms)`;
   });
@@ -2254,7 +2931,6 @@ async function loadConfig() {
   return { pis: [{ name: "Pi 1", role: "", ip: location.hostname }, { name: "Pi 2", role: "", ip: "" }], shared_ip: "",
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
-const PINKEY = "dpw-pin";
 const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
   "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
@@ -2294,14 +2970,14 @@ async function loadPi(i) {
   const hourly = to - from > 8 * 86400;
   {
     const get = async (path, json) => {
-      const r = await fetch(p.base + path + (path.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
+      const r = await fetch(p.base + path + (path.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store", headers: authH(i) });
       if (!r.ok) throw new Error(r.status);
       return json ? r.json() : r.text();
     };
     try {
       const [latest, info, gravity, action, backups, version, series, events] = await Promise.all([
         get("/api/latest", true),
-        get("/info.json", true).catch(() => null),
+        get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
         get("/action.json", true).catch(() => null),
         get("/api/backups", true).catch(() => []),
@@ -2314,7 +2990,7 @@ async function loadPi(i) {
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
       st[i] = { latest, info, gravity, action, backups, version, series: rows, hourly, events, err: null };
     } catch (e) {
-      st[i] = { ...st[i], err: "unreachable" };
+      st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
   }
 }
@@ -2399,6 +3075,7 @@ function cards(now) {
   const ROWS = [
     { cat: "Status" },
     ["DNS", c => c.s.err === "not set" ? `<span class="warn">not set up, add its address in Settings</span>`
+      : c.s.err === "signin" ? `<span class="warn">sign in to see this Pi</span>`
       : c.s.err && location.protocol === "https:" ? `<span class="bad">cannot reach</span><br><a href="${esc(c.p.base)}/" target="_blank" rel="noopener">open it once to accept its certificate</a>`
       : c.s.err ? `<span class="bad">cannot reach</span>` : !c.has ? "no data yet" : c.stale ? `<span class="warn">no recent data</span>` : c.last.ok ? `<span class="ok">answering</span>` : `<span class="bad">NOT answering</span>`],
     ["Last lookup time", c => c.has && c.last.ok && c.last.ms != null ? c.last.ms + " ms" : "–"],
@@ -2446,7 +3123,8 @@ function cards(now) {
     }],
     ["Maintenance", c => {
       const mine = busyPi(c.i, now), other = busyPi(1 - c.i, now), off = !c.has || !!c.s.err, nopeer = !PIS[1 - c.i].ip;
-      const dis = off || mine || other || nopeer;
+      const viewer = !!sessionOf(c.i) && !can("operator", c.i);
+      const dis = off || mine || other || nopeer || viewer;
       const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
       const docker = /^Docker/.test(c.inf.pihole_runtime || "");
       const ee = c.inf.eeprom, composed = (c.inf.containers || []).some(x => x.compose);
@@ -2455,6 +3133,7 @@ function cards(now) {
         (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
         (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
+        (viewer ? `<br><span class="muted">you are a viewer, an operator or admin can run these</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
     }],
     { cat: "Temperatures" },
@@ -2625,7 +3304,7 @@ async function loadStats(i) {
   if (!p.base) { qstats[i] = null; return; }
   const key = rangeKey(), [from, to] = range().map(Math.floor);
   try {
-    const r = await fetch(`${p.base}/api/stats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store" });
+    const r = await fetch(`${p.base}/api/stats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) });
     if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     if (key === rangeKey()) qstats[i] = { ...d, key };
@@ -2966,31 +3645,103 @@ document.getElementById("custom").addEventListener("submit", e => {
 })();
 async function updateGravity(i) {
   const p = PIS[i];
-  let pin = null;
-  try { pin = localStorage.getItem(PINKEY); } catch (e) {}
-  if (!pin) pin = getPin(`PIN to update gravity on ${p.name}`);
-  if (!pin) return;
   if (!confirm(`Update gravity on ${p.name} now? It takes a few minutes and DNS keeps working meanwhile.`)) return;
   try {
-    const r = await fetch(p.base + "/api/gravity", { method: "POST", headers: { "X-DPW-Pin": pin } });
+    const r = await api(i, "/api/gravity");
+    if (!r) return;
     const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { try { localStorage.removeItem(PINKEY); } catch (e) {} alert("Wrong PIN."); return; }
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
-    try { localStorage.setItem(PINKEY, pin); } catch (e) {}
     st[i].gravity = { state: "queued", started: Date.now() / 1000 };
     render();
     fastPoll();
   } catch (e) { alert(`Cannot reach ${p.name}.`); }
 }
-function getPin(text) {
-  // an older version kept the PIN under another name
-  try { const o = localStorage.getItem("piwatch-pin"); if (o && !localStorage.getItem(PINKEY)) localStorage.setItem(PINKEY, o); localStorage.removeItem("piwatch-pin"); } catch (e) {}
-  let pin = null;
-  try { pin = localStorage.getItem(PINKEY); } catch (e) {}
-  return pin || prompt(text);
+// ---- sign in: one session per Pi, kept in this browser, sent as a header and never as a cookie
+const ROLE_N = { viewer: 1, operator: 2, admin: 3 };
+const tokKey = i => "dpw-session-" + (PIS[i] && PIS[i].ip || i);
+function sessionOf(i) {
+  try { const s = JSON.parse(localStorage.getItem(tokKey(i))); if (s && s.expires > Date.now() / 1000) return s; } catch (e) {}
+  return null;
 }
-function forgetPin() { try { localStorage.removeItem(PINKEY); } catch (e) {} }
-function keepPin(pin) { try { localStorage.setItem(PINKEY, pin); } catch (e) {} }
+function dropSession(i) { try { localStorage.removeItem(tokKey(i)); } catch (e) {} }
+const authH = (i, extra) => { const s = sessionOf(i); return Object.assign(s ? { Authorization: "Bearer " + s.token } : {}, extra || {}); };
+const me = () => sessionOf(0) || sessionOf(1);
+const can = (need, i) => { const s = i == null ? me() : sessionOf(i); return !!s && ROLE_N[s.role] >= ROLE_N[need]; };
+function showWho() {
+  const s = me();
+  $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
+  $("signbtn").textContent = s ? "Sign out" : "Sign in";
+  $("usersopen").hidden = $("auditopen").hidden = !can("admin");
+  $("pwopen").hidden = !s;
+}
+let signWait = null;
+function askSignIn(msg) {
+  ["setpanel", "pwpanel", "userpanel", "auditpanel"].forEach(id => $(id).hidden = true);
+  $("signpanel").hidden = false;
+  $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
+  $("su").focus();
+  if (signWait) signWait(false);
+  return new Promise(res => { signWait = res; });
+}
+function endSignIn(ok) { $("signpanel").hidden = true; if (signWait) { const w = signWait; signWait = null; w(ok); } }
+$("signclose").onclick = () => endSignIn(false);
+$("signform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const user = $("su").value.trim().toLowerCase(), password = $("sp").value;
+  $("signmsg").textContent = "Signing in…";
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return { i, ok: false, text: "not set up" };
+    try {
+      const r = await fetch(p.base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user, password }) });
+      const b = await r.json().catch(() => ({}));
+      if (r.ok) { try { localStorage.setItem(tokKey(i), JSON.stringify(b)); } catch (err) {} }
+      return { i, ok: r.ok, b, text: r.ok ? "signed in" : (r.status === 410 || r.status === 404 ? "runs an older version, update it" : b.error || "refused") };
+    } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("sp").value = "";
+  if (!res.some(r => r.ok)) { $("signmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="bad">${esc(r.text)}</span>`).join(" · "); return; }
+  showWho();
+  endSignIn(true);
+  render();
+  const bad = res.filter(r => !r.ok && PIS[r.i].base);
+  if (bad.length) alert(bad.map(r => `${PIS[r.i].name}: ${r.text}`).join("\n"));
+  if (res.some(r => r.ok && r.b.from_pin)) {
+    $("pwpanel").hidden = false;
+    $("pwmsg").innerHTML = `<span class="warn">You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.</span>`;
+  }
+  load();
+});
+$("signbtn").onclick = async () => {
+  if (!me()) return askSignIn();
+  await Promise.all(PIS.map(async (p, i) => {
+    if (p.base && sessionOf(i)) { try { await fetch(p.base + "/api/logout", { method: "POST", headers: authH(i) }); } catch (e) {} }
+    dropSession(i);
+  }));
+  showWho(); render();
+};
+// a request that needs a user: asks to sign in when there is no session, and once more if the Pi refuses it
+async function api(i, path, body, method) {
+  const p = PIS[i];
+  const go = () => fetch(p.base + path, { method: method || "POST", headers: authH(i, body ? { "Content-Type": "application/json" } : {}),
+                                          body: body ? JSON.stringify(body) : undefined });
+  if (!sessionOf(i) && !await askSignIn(`Sign in to continue on ${p.name}.`)) return null;
+  let r = await go();
+  if (r.status === 401) {
+    dropSession(i); showWho();
+    if (!await askSignIn(`Your session on ${p.name} ended, sign in again.`)) return null;
+    r = await go();
+  }
+  return r;
+}
+async function download(i, path, name) {
+  const r = await api(i, path, null, "GET");
+  if (!r) return;
+  if (!r.ok) { const b = await r.json().catch(() => ({})); alert(b.error || "Refused."); return; }
+  const blob = await r.blob(), a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
 
 const ACTION_CONFIRM = {
   "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
@@ -2999,23 +3750,20 @@ const ACTION_CONFIRM = {
   "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
   "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
   "nebula-sync": (p, o) => `Sync ${p.name} to its replicas with nebula-sync now?\n\nIt restarts the nebula-sync container, which copies the settings, lists and local DNS records from ${p.name} to ${o.name} at once instead of waiting for its schedule. Pi-hole on ${o.name} may pause for a few seconds while the copy is applied. It only starts if ${o.name} is answering DNS.`,
-  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, PIN and history. DNS is not affected. Update the other Pi afterwards too.`,
+  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pi afterwards too.`,
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
 async function runAction(i, act, extra) {
   const p = PIS[i], other = PIS[1 - i];
-  const pin = getPin(`PIN for ${p.name}`);
-  if (!pin) return;
   const labels = extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
   if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await fetch(p.base + "/api/action", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {})) });
+    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {}));
+    if (!r) return;
     const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
-    keepPin(pin);
     if (act === "proxy-servers") proxySel[i] = null;
     st[i].action = { action: act, state: "queued", started: Date.now() / 1000 };
     render();
@@ -3025,13 +3773,10 @@ async function runAction(i, act, extra) {
 async function downloadBackup(i) {
   const p = PIS[i], sel = document.getElementById("bsel" + i);
   if (!sel) return;
-  const pin = getPin(`PIN to download a backup from ${p.name}`);
-  if (!pin) return;
   try {
-    const r = await fetch(p.base + "/api/backup", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify({ name: sel.value }) });
-    if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
+    const r = await api(i, "/api/backup", { name: sel.value });
+    if (!r) return;
     if (!r.ok) { const b = await r.json().catch(() => ({})); alert(b.error || "Download refused."); return; }
-    keepPin(pin);
     const blob = await r.blob(), a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = sel.value;
     document.body.appendChild(a); a.click(); a.remove();
@@ -3063,36 +3808,109 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-document.getElementById("pinopen").onclick = () => { document.getElementById("setpanel").hidden = true; document.getElementById("pinpanel").hidden = false; document.getElementById("pincur").focus(); };
-document.getElementById("pinclose").onclick = () => { document.getElementById("pinpanel").hidden = true; };
-document.getElementById("pinform").addEventListener("submit", async e => {
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel"].forEach(id => $(id).hidden = true);
+$("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); };
+$("pwclose").onclick = () => { $("pwpanel").hidden = true; };
+$("pwform").addEventListener("submit", async e => {
   e.preventDefault();
-  const cur = document.getElementById("pincur").value, nw = document.getElementById("pinnew").value, nw2 = document.getElementById("pinnew2").value;
-  const msg = document.getElementById("pinmsg");
-  if (nw !== nw2) { msg.innerHTML = `<span class="bad">The two new PINs do not match.</span>`; return; }
-  if (nw.length < 6) { msg.innerHTML = `<span class="bad">The new PIN needs at least 6 characters.</span>`; return; }
-  const targets = PIS.map((p, i) => i).filter(i => PIS[i].base && document.getElementById("pin" + i).checked);
-  if (!targets.length) { msg.innerHTML = `<span class="bad">Tick at least one Pi.</span>`; return; }
-  msg.textContent = "Changing…";
-  const results = await Promise.all(targets.map(async i => {
+  const cur = $("pwcur").value, nw = $("pwnew").value;
+  if (nw !== $("pwnew2").value) { $("pwmsg").innerHTML = `<span class="bad">The two new passwords do not match.</span>`; return; }
+  $("pwmsg").textContent = "Changing…";
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !sessionOf(i)) return { i, ok: false, text: "not signed in here" };
     try {
-      const r = await fetch(PIS[i].base + "/api/pin", { method: "POST", headers: { "X-DPW-Pin": cur, "Content-Type": "application/json" }, body: JSON.stringify({ new: nw }) });
+      const r = await fetch(p.base + "/api/password", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ current: cur, new: nw }) });
       const b = await r.json().catch(() => ({}));
       return { i, ok: r.ok, text: r.ok ? "changed" : (b.error || "refused") };
     } catch (err) { return { i, ok: false, text: "unreachable" }; }
   }));
-  msg.innerHTML = results.map(r => `${PIS[r.i].short}: <span class="${r.ok ? "ok" : "bad"}">${r.text}</span>`).join(" · ");
-  if (results.some(r => r.ok)) {
-    try { localStorage.setItem(PINKEY, nw); } catch (err) {}
-    ["pincur", "pinnew", "pinnew2"].forEach(id => document.getElementById(id).value = "");
+  $("pwmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  if (res.some(r => r.ok)) {
+    ["pwcur", "pwnew", "pwnew2"].forEach(id => $(id).value = "");
+    res.filter(r => r.ok).forEach(r => dropSession(r.i));
+    showWho();
+    askSignIn("Your password changed. Sign in with the new one.");
   }
 });
+
+// users: the same list on both Pis, every change is sent to both
+async function adminTargets() { return PIS.map((p, i) => i).filter(i => PIS[i].base && can("admin", i)); }
+async function loadUsers() {
+  const lists = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(p.base + "/api/users?t=" + Date.now(), { headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  const main = lists[0] || lists[1];
+  if (!main) { $("userlist").innerHTML = `<span class="bad">Cannot read the users, sign in as admin.</span>`; return; }
+  const key = l => l && JSON.stringify(l.users.map(u => [u.name, u.role]));
+  const differ = lists[0] && lists[1] && key(lists[0]) !== key(lists[1]);
+  const locked = [...(lists[0] ? lists[0].locked : []), ...(lists[1] ? lists[1].locked : [])];
+  $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Last changed</th><th></th></tr>` +
+    main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
+      `<td><button type="button" class="linkbtn uedit" data-n="${esc(u.name)}" data-r="${esc(u.role)}">Edit</button> <button type="button" class="linkbtn udel" data-n="${esc(u.name)}">Remove</button></td></tr>`).join("") + `</table>` +
+    (differ ? `<div class="warn">The two Pis have different users. Saving a user writes it to both.</div>` : "") +
+    (locked.length ? `<div class="warn">Locked after wrong passwords: ${locked.map(l => esc(l.what.replace(/^(user|ip):/, "")) + " until " + fmtClock(l.until)).join(", ")} <button type="button" class="linkbtn" id="unlockall">Unlock now</button></div>` : "");
+}
+async function userChange(body, done) {
+  const t = await adminTargets();
+  if (!t.length) { $("usermsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
+  const res = await Promise.all(t.map(async i => {
+    try {
+      const r = await fetch(PIS[i].base + "/api/users", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
+      const b = await r.json().catch(() => ({}));
+      return { i, ok: r.ok, text: r.ok ? done : (b.error || "refused") };
+    } catch (e) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("usermsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  loadUsers();
+}
+$("usersopen").onclick = () => { closeAll(); $("userpanel").hidden = false; loadUsers(); };
+$("userclose").onclick = () => { $("userpanel").hidden = true; };
+$("userform").addEventListener("submit", e => {
+  e.preventDefault();
+  const name = $("un").value.trim().toLowerCase(), role = $("ur").value, pw = $("upw").value;
+  userChange(Object.assign({ op: "set", name, role }, pw ? { password: pw } : {}), pw ? "saved with the new password" : "saved");
+  $("upw").value = "";
+});
+$("userlist").addEventListener("click", async e => {
+  const ed = e.target.closest(".uedit"), del = e.target.closest(".udel");
+  if (ed) { $("un").value = ed.dataset.n; $("ur").value = ed.dataset.r; $("upw").focus(); }
+  if (del && confirm(`Remove the user ${del.dataset.n} from both Pis?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");
+  if (e.target.id === "unlockall") {
+    await Promise.all((await adminTargets()).map(i => fetch(PIS[i].base + "/api/unlock", { method: "POST", headers: authH(i) }).catch(() => null)));
+    loadUsers();
+  }
+});
+
+// audit trail: newest first, with the result of the chain check, exported as CSV or JSON lines
+async function loadAudit() {
+  const i = +$("apick").value;
+  $("auditver").textContent = "Reading…";
+  const r = await api(i, "/api/audit", null, "GET");
+  if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { $("auditver").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+  const v = b.verify || {};
+  $("auditver").innerHTML = v.ok ? `<span class="ok">Chain intact</span>, ${v.entries} entries, none changed, removed or put in. Last hash ${esc((v.head || "").slice(0, 16))}…`
+    : `<span class="bad">Chain broken at entry ${v.broken_at}</span>, ${esc(v.why || "")}. Everything from that entry on cannot be trusted.`;
+  $("audittab").innerHTML = `<tr><th>Time</th><th>User</th><th>Event</th><th>What</th><th>Result</th><th>Detail</th><th>From</th></tr>` +
+    (b.entries || []).slice().reverse().map(e => `<tr><td>${fmtTime(e.ts)}</td><td>${esc(e.user || "")}</td><td>${esc(e.event)}</td><td>${esc(e.target || "")}</td>` +
+      `<td class="${e.result === "ok" || e.result === "done" ? "ok" : e.result === "queued" ? "" : "bad"}">${esc(e.result)}</td><td>${esc(e.detail || "")}</td><td class="muted">${esc(e.ip || "")}</td></tr>`).join("");
+}
+$("auditopen").onclick = () => {
+  closeAll(); $("auditpanel").hidden = false;
+  $("apick").innerHTML = PIS.map((p, i) => p.base ? `<option value="${i}">${esc(p.name)}</option>` : "").join("");
+  loadAudit();
+};
+$("apick").onchange = loadAudit;
+$("auditclose").onclick = () => { $("auditpanel").hidden = true; };
+$("auditcsv").onclick = () => { const i = +$("apick").value; download(i, "/api/audit.csv", `dns-pair-watch-audit-${PIS[i].name}.csv`); };
+$("auditjson").onclick = () => { const i = +$("apick").value; download(i, "/api/audit.jsonl", `dns-pair-watch-audit-${PIS[i].name}.jsonl`); };
 // Settings panel: reads the settings of both Pis, saves the same settings to the ticked Pis
-const $ = id => document.getElementById(id);
 function fillSettings(c) {
   c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; $("s_u" + i).value = p.ssh_user || ""; });
   $("s_vip").value = c.shared_ip || ""; $("s_port").value = c.port; $("s_https").checked = !!c.https;
-  $("s_hot").value = c.hot; $("s_alert").value = c.alert;
+  $("s_hot").value = c.hot; $("s_alert").value = c.alert; $("s_view").checked = !!c.login_to_view;
 }
 async function peerConfigs() {
   return Promise.all(PIS.map(async p => {
@@ -3105,33 +3923,37 @@ function certText(cs) {
     const c = cs[i];
     if (!p.base) return `${esc(p.short)}: not set up`;
     if (!c) return `${esc(p.short)}: <span class="bad">cannot reach</span>`;
-    const tls = c.tls ? `${c.tls.self_signed ? "own certificate made by the Pi" : "your certificate"}, valid until ${c.tls.expires ? fmtDay(c.tls.expires) : "unknown"}` : "no certificate yet, one is made when you switch HTTPS on";
-    return `${esc(p.short)}: serving <b>${c.serving === "https" ? "HTTPS" : "HTTP"}</b>, ${tls}`;
+    const t = c.tls || {};
+    const tls = t.expires ? `${t.by_ca ? "certificate from its own CA" : t.self_signed ? "older self made certificate, make a new one to use the CA" : "your own certificate"}, valid until ${fmtDay(t.expires)}` : "no certificate yet, one is made when you switch HTTPS on";
+    const ca = t.ca ? `<br><a href="${esc(p.base)}/api/ca">Download the certificate authority of ${esc(p.name)}</a> <span class="muted">SHA-256 ${esc(t.ca.fingerprint.slice(0, 23))}…</span>` : "";
+    return `${esc(p.short)}: serving <b>${c.serving === "https" ? "HTTPS" : "HTTP"}</b>, ${tls}${ca}`;
   }).join("<br>");
 }
 async function openSettings() {
-  $("setpanel").hidden = false; $("pinpanel").hidden = true;
+  closeAll(); $("setpanel").hidden = false;
   fillSettings(CFG);
   $("setmsg").textContent = "Reading the settings of both Pis…";
   const cs = await peerConfigs();
   $("s_tls").innerHTML = certText(cs);
-  const strip = c => c && JSON.stringify({ pis: c.pis, shared_ip: c.shared_ip, port: c.port, https: c.https, hot: c.hot, alert: c.alert });
+  const strip = c => c && JSON.stringify({ pis: c.pis, shared_ip: c.shared_ip, port: c.port, https: c.https, hot: c.hot, alert: c.alert, login_to_view: !!c.login_to_view });
   $("setmsg").innerHTML = cs[0] && cs[1] && strip(cs[0]) !== strip(cs[1])
     ? `<span class="warn">The two Pis have different settings. These are the settings of the Pi this page came from. Saving to both makes them the same.</span>`
-    : "Saving needs the PIN. Save to both Pis so they show the same dashboard.";
+    : "Saving needs an admin. Save to both Pis so they show the same dashboard.";
 }
 function readSettings() {
   const ip = id => $(id).value.trim();
   return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i), ssh_user: $("s_u" + i).value.trim(),
                                    ...(CFG.pis[i].port ? { port: CFG.pis[i].port } : {}) })),
-           shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value };
+           shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value,
+           login_to_view: $("s_view").checked };
 }
-async function postTo(targets, path, pin, body) {
+async function postTo(targets, path, body) {
   // targets are Pi numbers, or [number, address] for a Pi reached on an address just typed in
   return Promise.all(targets.map(async x => {
     const [i, base] = Array.isArray(x) ? x : [x, PIS[x].base];
     try {
-      const r = await fetch(base + path, { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+      if (!sessionOf(i)) return { i, ok: false, status: 401, b: {}, text: "not signed in here" };
+      const r = await fetch(base + path, { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body || {}) });
       const b = await r.json().catch(() => ({}));
       return { i, ok: r.ok, status: r.status, b, text: r.ok ? "" : (b.error || "refused") };
     } catch (e) { return { i, ok: false, status: 0, b: {}, text: "unreachable" }; }
@@ -3154,10 +3976,10 @@ $("setform").addEventListener("submit", async e => {
   if (bad) { msg.innerHTML = `<span class="bad">${esc(bad)} is not an IPv4 address like 192.168.1.10.</span>`; return; }
   if (!(c.alert > c.hot)) { msg.innerHTML = `<span class="bad">The alarm temperature must be higher than the warning.</span>`; return; }
   const targets = savedTargets(true); if (!targets.length) return;
-  const pin = getPin("PIN to save the settings"); if (!pin) return;
+  if (!can("admin") && !await askSignIn("Sign in as admin to save the settings.")) return;
+  $("setpanel").hidden = false;
   msg.textContent = "Saving…";
-  const res = await postTo(targets, "/api/config", pin, c);
-  if (res.some(r => r.status === 401)) forgetPin(); else if (res.some(r => r.ok)) keepPin(pin);
+  const res = await postTo(targets, "/api/config", c);
   msg.innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "saved" : esc(r.text)}</span>`).join(" · ");
   if (!res.some(r => r.ok)) return;
   try { localStorage.setItem("dpw-config", JSON.stringify(c)); } catch (err) {}
@@ -3177,9 +3999,9 @@ $("setform").addEventListener("submit", async e => {
 $("certnew").onclick = async () => {
   const targets = savedTargets(); if (!targets.length) return;
   if (!confirm("Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.")) return;
-  const pin = getPin("PIN to make new certificates"); if (!pin) return;
-  const res = await postTo(targets, "/api/cert", pin);
-  if (res.some(r => r.status === 401)) forgetPin(); else if (res.some(r => r.ok)) keepPin(pin);
+  if (!can("admin") && !await askSignIn("Sign in as admin to make new certificates.")) return;
+  $("setpanel").hidden = false;
+  const res = await postTo(targets, "/api/cert");
   $("setmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "new certificate made" + (r.b.restart ? ", restarting" : "") : esc(r.text)}</span>`).join(" · ");
   setTimeout(async () => { $("s_tls").innerHTML = certText(await peerConfigs()); }, 8000);
 };
@@ -3200,6 +4022,8 @@ tick();
 setInterval(tick, 1000);
 (async function boot() {
   applyConfig(await loadConfig());
+  showWho();
+  if (CFG.login_to_view && !me()) askSignIn("This dashboard asks everyone to sign in first.").then(ok => { if (ok) load(); });
   checkRelease().then(() => render());
   await load();
   setInterval(load, 60000);
@@ -3265,7 +4089,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <li><a href="#need">What you need</a></li>
   <li><a href="#install">Installing</a></li>
   <li><a href="#settings">Settings</a></li>
-  <li><a href="#pin">The PIN</a></li>
+  <li><a href="#pin">Users, roles and the audit trail</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
   <li><a href="#https">HTTPS</a></li>
@@ -3299,7 +4123,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Sampler</td><td>Runs every 2 minutes and records temperature, a test lookup, throttling, waiting updates, fan, power and whether the Pi holds the shared address.</td></tr>
   <tr><td>Details</td><td>Runs every 5 minutes and records the hardware, versions, DNS servers, blocklist size, today's statistics, storage health and tests of three public DNS services (Quad9, Google and Cloudflare).</td></tr>
   <tr><td>Web server</td><td>Serves the page and the history on port 8099 by default. It runs as the unprivileged user <code>nobody</code>.</td></tr>
-  <tr><td>Task runners</td><td>Small system services that carry out the tasks you start from the page, after the web server has checked the PIN.</td></tr>
+  <tr><td>Task runners</td><td>Small system services that carry out the tasks you start from the page, after the web server has checked that the signed in user may start them.</td></tr>
   <tr><td>Nightly backup</td><td>Exports the Pi-hole configuration with Teleporter at 03:30 and keeps the newest 14.</td></tr>
 </table>
 <p>The web server never runs anything as administrator itself. It leaves a request file in a folder, and a system service started for that one purpose picks it up. This keeps the part that faces the network as small and as powerless as possible.</p>
@@ -3316,15 +4140,17 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 
 <h2 id="install">5. Installing</h2>
 <p>Copy <code>install.sh</code> to each Pi and run it there. It asks for the addresses of both Pis and the shared address, and you should give the same answers on both.</p>
-<pre>sudo DPW_PIN='choose-a-pin' bash install.sh</pre>
+<pre>sudo DPW_PASSWORD='a-strong-password' bash install.sh</pre>
 <p>You can also answer everything up front, which suits a script or a second run:</p>
-<pre>sudo DPW_PIN='choose-a-pin' \
+<pre>sudo DPW_PASSWORD='a-strong-password' \
      DPW_PI1_NAME='pi-hole' DPW_PI1_ROLE='Master' DPW_PI1_IP='192.168.1.10' \
      DPW_PI2_NAME='pi-backup' DPW_PI2_ROLE='Backup' DPW_PI2_IP='192.168.1.11' \
      DPW_SHARED_IP='192.168.1.12' bash install.sh</pre>
 <table>
   <tr><th>Option</th><th>Meaning</th></tr>
-  <tr><td><code>DPW_PIN</code></td><td>The PIN for the buttons and the settings, at least 6 characters. Use the same PIN on both Pis.</td></tr>
+  <tr><td><code>DPW_ADMIN</code></td><td>The user name of the first admin, admin unless you choose another.</td></tr>
+  <tr><td><code>DPW_PASSWORD</code></td><td>The password of that admin, at least 8 characters. Use the same on both Pis. Without it, the first install asks for one.</td></tr>
+  <tr><td><code>DPW_PIN</code></td><td>The shared PIN of versions up to 22. Still accepted as the admin password.</td></tr>
   <tr><td><code>DPW_PI1_*</code>, <code>DPW_PI2_*</code></td><td>Name, role and address of the first and the second Pi.</td></tr>
   <tr><td><code>DPW_SHARED_IP</code></td><td>The failover address, or leave it out if you do not use one.</td></tr>
   <tr><td><code>DPW_PORT</code></td><td>The port, 8099 unless you choose another.</td></tr>
@@ -3333,10 +4159,10 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td><code>DPW_LOG2RAM=1</code></td><td>Keeps the system logs in memory to spare an SD card. Needs a restart afterwards.</td></tr>
   <tr><td><code>DPW_PIHOLE_CONTAINER</code></td><td>The name of the Docker container Pi-hole runs in, when the installer should not look for it by itself.</td></tr>
 </table>
-<p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your PIN and all history.</p>
+<p>When the installer finishes it prints the address of the dashboard, for example <code>http://192.168.1.10:8099</code>. A second run keeps your settings, your users, the audit trail and all history.</p>
 
 <h2 id="settings">6. Settings</h2>
-<p>Open <b>Settings</b> at the top left of the dashboard. Saving needs the PIN. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
+<p>Open <b>Settings</b> at the top left of the dashboard. Saving needs an admin. Tick both Pis under <b>Save to</b> so they keep the same settings, because each Pi keeps its own copy.</p>
 <table>
   <tr><th>Setting</th><th>What it is for</th></tr>
   <tr><td>Name</td><td>How the Pi is called on its card and in the charts, for example its host name.</td></tr>
@@ -3351,9 +4177,23 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 </table>
 <p>Changing the port or HTTPS restarts the dashboard on the Pis you saved to, and the page moves to the new address by itself after about 10 seconds. The other settings take effect at once.</p>
 
-<h2 id="pin">7. The PIN</h2>
-<p>Reading the dashboard needs no PIN. Anything that changes a Pi does: updating gravity, upgrades, system updates, backups and their downloads, settings and certificates. The page asks once and remembers the PIN in this browser until it is rejected.</p>
-<p>Change it with <b>Change PIN</b>. Keep the same PIN on both Pis so one PIN works everywhere. The Pis store only a salted hash of it, and a wrong PIN costs a one second delay to slow down guessing. If you forget it, run the installer again with a new <code>DPW_PIN</code>.</p>
+<h2 id="pin">7. Users, roles and the audit trail</h2>
+<p>Everyone who changes anything signs in with their own name, so the audit trail can show who did what. <b>Sign in</b> at the top left signs you in on both Pis for 12 hours. The session is kept in this browser and sent with each request, never as a cookie, so another website cannot act in your name.</p>
+<table>
+  <tr><th>Role</th><th>May</th></tr>
+  <tr><td>viewer</td><td>See the dashboard. Useful when <b>Everyone must sign in before seeing the dashboard</b> is ticked in Settings.</td></tr>
+  <tr><td>operator</td><td><ul><li>Everything a viewer may</li><li>Update gravity, run the maintenance tasks, restart a Pi, sync, take and download backups</li></ul></td></tr>
+  <tr><td>admin</td><td><ul><li>Everything an operator may</li><li>Change the settings and certificates</li><li>Add, change and remove users</li><li>Read and export the audit trail</li></ul></td></tr>
+</table>
+<p>An admin manages users under <b>Users</b>. Every change is saved on both Pis, so the same names and passwords work everywhere. There is always at least one admin, and nobody can remove themselves. Passwords need at least 8 characters and are stored only as salted PBKDF2 hashes. Five wrong passwords lock that user for 15 minutes, and ten from one address lock that address. An admin can lift a lock under <b>Users</b>.</p>
+<p>After the update from version 22 or earlier, sign in as <b>admin</b> with your old PIN. The page then asks you to choose a proper password.</p>
+<h3>The audit trail</h3>
+<p>Each Pi records every sign in, failed sign in and lock, every task with who asked for it and how it ended, every settings, user and certificate change, every backup download and every update. Each entry carries the hash of the one before it, so changing, removing or inserting an entry breaks the chain from that point. <b>Audit trail</b> shows the newest 300 entries with the result of that check, and exports the whole record as CSV or JSON lines for your own archive. Keep regular exports somewhere else: someone with full administrator rights on the Pi could rewrite the whole chain, but not the copies you already hold.</p>
+<h3>Forgotten password or locked out</h3>
+<p>On the Pi, set a new admin password and lift every lock:</p>
+<pre>sudo DPW_PASSWORD='a-new-password' python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
+<p>Do the same on the other Pi so both keep the same password.</p>
 
 <h2 id="read">8. Reading the dashboard</h2>
 <h3>The top panel</h3>
@@ -3390,45 +4230,43 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <h2 id="buttons">9. Buttons and their safeguards</h2>
 <table>
   <tr><th>Button</th><th>What happens</th><th>Safeguards</th></tr>
-  <tr><td>Refresh</td><td>Takes a fresh reading of that Pi.</td><td><ul><li>No PIN needed</li><li>At most once every 15 seconds</li></ul></td></tr>
-  <tr><td>Update gravity now</td><td>Downloads the blocklists again. DNS keeps working meanwhile.</td><td><ul><li>PIN</li><li>Not within 5 minutes of the last update</li><li>Not while another task runs on either Pi</li></ul></td></tr>
-  <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
-  <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
-  <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
-  <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
-  <tr><td>Sync now</td><td>Shown on the Pi that runs nebula-sync. Restarts the nebula-sync container, which copies the settings, lists and local DNS records to the other Pi at once instead of waiting for its schedule. The card shows when the last sync worked, where it sends to and how often.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Waits for nebula-sync to report the sync completed</li><li>Checks that the other Pi answers DNS afterwards</li></ul></td></tr>
-  <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
-  <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, PIN, history and backups. Enabled when a newer release exists.</td><td><ul><li>PIN</li><li>Checks that the download is a DNS Pair Watch installer before running it</li><li>DNS is not affected</li></ul></td></tr>
-  <tr><td>Proxy servers, Apply</td><td>Changes which of the encrypted servers dnscrypt-proxy may use. Only servers already defined in its configuration can be ticked. dnscrypt-proxy itself sends most questions to the two fastest servers it may use, so a slower one mostly serves as a spare.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Puts the previous list back if DNS does not answer afterwards</li></ul></td></tr>
-  <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
-  <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>PIN</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
+  <tr><td>Refresh</td><td>Takes a fresh reading of that Pi.</td><td><ul><li>No sign in needed</li><li>At most once every 15 seconds</li></ul></td></tr>
+  <tr><td>Update gravity now</td><td>Downloads the blocklists again. DNS keeps working meanwhile.</td><td><ul><li>Operator or admin</li><li>Not within 5 minutes of the last update</li><li>Not while another task runs on either Pi</li></ul></td></tr>
+  <tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li><li>Checks DNS again afterwards</li></ul></td></tr>
+  <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>Operator or admin</li><li>Same checks as above</li></ul></td></tr>
+  <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
+  <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
+  <tr><td>Sync now</td><td>Shown on the Pi that runs nebula-sync. Restarts the nebula-sync container, which copies the settings, lists and local DNS records to the other Pi at once instead of waiting for its schedule. The card shows when the last sync worked, where it sends to and how often.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Waits for nebula-sync to report the sync completed</li><li>Checks that the other Pi answers DNS afterwards</li></ul></td></tr>
+  <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
+  <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, users, the audit trail, history and backups. Enabled when a newer release exists.</td><td><ul><li>Operator or admin</li><li>Installs only a release signed with the DNS Pair Watch release key</li><li>DNS is not affected</li></ul></td></tr>
+  <tr><td>Proxy servers, Apply</td><td>Changes which of the encrypted servers dnscrypt-proxy may use. Only servers already defined in its configuration can be ticked. dnscrypt-proxy itself sends most questions to the two fastest servers it may use, so a slower one mostly serves as a spare.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>Puts the previous list back if DNS does not answer afterwards</li></ul></td></tr>
+  <tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td><ul><li>Operator or admin</li><li>Starts only when the other Pi answers DNS</li><li>One Pi at a time</li></ul></td></tr>
+  <tr><td>Back up now and Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td><ul><li>Operator or admin</li><li>Backups stay on the Pi, readable only by the dashboard</li></ul></td></tr>
 </table>
 <p>A Raspberry Pi does not record the year it was made anywhere its software can read, so the Board row shows the revision and the factory instead. The Model row also names the revision.</p>
 <p>A Raspberry Pi 5 connects an NVMe SSD at PCIe Gen 2 with one lane, about 500 MB/s, even when the drive itself is built for much more. The SSD details row then shows the connection in orange. Raspberry Pi lets you raise this to Gen 3 with the line <code>dtparam=pciex1_gen=3</code> in <code>/boot/firmware/config.txt</code>, but does not certify it, so not every drive runs reliably that way. For a Pi-hole, Gen 2 is far more than it needs.</p>
 <p>DNS Pair Watch does not update SSD firmware. Makers publish it, if at all, through their own programs, usually for Windows.</p>
 <h3>Restart</h3>
-<p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs the PIN, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
+<p>The Restart button restarts that Pi, as <code>sudo reboot</code> would. It needs an operator or admin, only starts when the other Pi answers DNS, and the card shows how long the Pi took to come back. It cannot help a Pi that has frozen completely, because that Pi no longer runs anything. Only cutting its power helps then, by hand or with a smart plug.</p>
 <h3>Terminal</h3>
 <p>The Terminal button in each card's title opens your computer's own terminal and connects to that Pi with <code>ssh</code>, using the SSH user from Settings. On a Mac it opens Terminal, and your browser asks the first time whether it may. On Windows it needs a program that handles ssh links, such as Windows Terminal or PuTTY. On a phone you need an SSH app such as Termius. The dashboard never runs a terminal itself, so nobody can reach a shell on your Pis through the web page.</p>
 <p>Upgrade one Pi, wait until its card says done, and only then upgrade the other. The page blocks a second task while one is running, so you cannot take both down by accident.</p>
 
 <h2 id="https">10. HTTPS</h2>
-<p>Without HTTPS the dashboard and your PIN travel unencrypted across your home network. That is acceptable on a private network you trust, and HTTPS is better as soon as other people or guest devices share it.</p>
+<p>Without HTTPS the dashboard and your password travel unencrypted across your home network. That is acceptable on a private network you trust, and HTTPS is better as soon as other people or guest devices share it.</p>
 <h3>Switching it on</h3>
-<p>Tick <b>Use HTTPS</b> in Settings and save to both Pis. Each Pi makes its own certificate, valid for 825 days and for all its own addresses and the shared address. Make new certificates in Settings before they run out. Because no public authority vouches for such a certificate, your browser warns the first time you open each Pi. Open each Pi's address once, choose to continue (in Safari <b>Show Details</b> and <b>visit this website</b>, in Chrome or Edge <b>Advanced</b> and <b>Proceed</b>), and the dashboard can then reach both. If a card says it cannot reach a Pi over HTTPS, use the link on that card to accept its certificate.</p>
-<p>After you change a Pi's address, use <b>Make new certificates</b> in Settings so the certificates cover the new addresses.</p>
-<h3>Removing the browser warning with your own certificate</h3>
-<p>A certificate your computer trusts removes the warning and the "Not Secure" label for good. The free tool mkcert makes a small certificate authority that only your own devices trust. On a Mac with Homebrew:</p>
-<pre>brew install mkcert
-mkcert -install
-mkcert -cert-file ~/dpw-cert.pem -key-file ~/dpw-key.pem 192.168.1.10 192.168.1.11 192.168.1.12</pre>
-<p>Use the addresses of your two Pis and the shared address. Copy both files to each Pi with <code>scp</code>, then install them there and restart the dashboard:</p>
-<pre>sudo install -o nobody -g nogroup -m 644 ~/dpw-cert.pem /var/lib/dnspairwatch/tls/cert.pem
-sudo install -o nobody -g nogroup -m 600 ~/dpw-key.pem /var/lib/dnspairwatch/tls/key.pem
-sudo systemctl restart dnspairwatch-web
-rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
-<p>Quit the browser completely, or restart the computer if it still remembers an earlier warning, and open the <code>https://</code> address again. Phones and other computers need the mkcert authority too: send them the file <code>rootCA.pem</code> from the folder <code>mkcert -CAROOT</code> shows, and on an iPhone switch on full trust for it under Settings, General, About, Certificate Trust Settings.</p>
-<p>Keep the file <code>rootCA-key.pem</code> on your computer only. Anyone who has it can make certificates your devices trust for any website. Do not press <b>Make new certificates</b> in Settings afterwards, because that replaces your certificate with one the Pi makes itself. The installer options <code>DPW_CERT</code> and <code>DPW_KEY</code> install your files in the same way.</p>
+<p>Tick <b>Use HTTPS</b> in Settings and save to both Pis. Each Pi then creates its own small certificate authority and signs a certificate for its own addresses and the shared address. The authority may only vouch for addresses in your home networks and for that Pi's own names, so even someone who stole it could not fake any other website. The Pi renews its certificate by itself a month before it runs out, and devices that trust the authority accept the new one without a warning.</p>
+<h3>Trusting each Pi once</h3>
+<p>Open each Pi once over HTTPS and accept the warning (in Safari <b>Show Details</b> and <b>visit this website</b>, in Chrome or Edge <b>Advanced</b> and <b>Proceed</b>). Then open Settings, where each Pi has a link <b>Download the certificate authority</b>, and trust that file on every device you use. Check that the SHA-256 fingerprint shown next to the link matches the one your device shows.</p>
+<table>
+  <tr><th>Device</th><th>Steps</th></tr>
+  <tr><td>Mac</td><td><ul><li>Double click the downloaded file, Keychain Access opens and adds it to the login keychain</li><li>Double click the new entry DNS Pair Watch CA, open Trust</li><li>Set When using this certificate to Always Trust, close the window and confirm with your password</li><li>Quit the browser completely and open the dashboard again</li></ul></td></tr>
+  <tr><td>iPhone or iPad</td><td><ul><li>Open the link in Safari and allow the download</li><li>Settings, General, VPN and Device Management, tap the downloaded profile and install it</li><li>Settings, General, About, Certificate Trust Settings, switch on full trust for DNS Pair Watch CA</li></ul></td></tr>
+  <tr><td>Windows</td><td><ul><li>Double click the file, Install Certificate, Current User</li><li>Place it in Trusted Root Certification Authorities</li><li>Restart the browser</li></ul></td></tr>
+</table>
+<p>Do this for both Pis. After you change a Pi's address, press <b>Make new certificates</b> in Settings. A new address on the same home network keeps the same authority, so nothing needs trusting again.</p>
+<h3>Using your own certificate instead</h3>
+<p>If you already run your own certificate authority, for example with mkcert, install your files with the installer options <code>DPW_CERT</code> and <code>DPW_KEY</code>, or copy them to <code>/var/lib/dnspairwatch/tls/cert.pem</code> and <code>key.pem</code> owned by <code>nobody</code> and restart the service. Do not press <b>Make new certificates</b> afterwards, because that replaces them with one from the Pi's own authority.</p>
 <h3>If HTTPS stops working</h3>
 <p>A Pi that cannot load its certificate falls back to plain HTTP, so you can always reach it. To switch HTTPS off by hand, edit <code>/var/lib/dnspairwatch/conf/config.json</code>, set <code>"https": false</code> and restart the service.</p>
 
@@ -3475,9 +4313,14 @@ rm ~/dpw-cert.pem ~/dpw-key.pem</pre>
 <p>Safari keeps icons in its own cache. Quit Safari, delete the folder <code>~/Library/Safari/Favicon Cache</code> and open Safari again.</p>
 
 <h2 id="update">15. Updating and removing</h2>
-<p>To update, press <b>Update dashboard</b> on each card when the Dashboard version row says a new version is out, or run the new <code>install.sh</code> on each Pi, one after the other. Your settings, PIN, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
+<p>To update, press <b>Update dashboard</b> on each card when the Dashboard version row says a new version is out, or run the new <code>install.sh</code> on each Pi, one after the other. Your settings, users, audit trail, history and backups stay. The dashboard version row in the Hardware section shows when a Pi runs an older version than the page.</p>
+<h3>Signed releases</h3>
+<p>Every release carries a signature, <code>install.sh.sig</code>, made with the DNS Pair Watch release key. Each installed Pi keeps the public half of that key, and <b>Update dashboard</b> installs a download only when its signature matches. Someone who took over the download or the repository still could not get their own code onto your Pis this way. To check a downloaded installer by hand before the first install:</p>
+<pre>echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
+<p>It must answer Good "dpw-release" signature. The key fingerprint is <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 <p>To remove it, run <code>sudo bash install.sh --uninstall</code>. It stops and removes the services and the programs. Your history and backups stay in <code>/var/lib/dnspairwatch</code> until you delete that folder yourself.</p>
-<p>Version 15 replaces the earlier dashboard called Pi-hole watch. The installer moves its history, PIN and backups across automatically.</p>
+<p>Version 15 replaces the earlier dashboard called Pi-hole watch. The installer moves its history, PIN and backups across automatically, and version 23 turns that PIN into the password of the user admin.</p>
 
 <h2 id="licence">16. Licence and support</h2>
 <p>DNS Pair Watch is © 2026 John Zeppos and released under the MIT licence. You may use, copy, change and share it, also commercially, as long as the copyright notice and the licence stay with it. It comes without any warranty. It was written with AI assistance under the design and direction of John Zeppos.</p>
@@ -4507,7 +5350,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "22", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "23", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given
@@ -4593,6 +5436,30 @@ if python3 -c 'import json, sys; sys.exit(0 if json.load(open(sys.argv[1]))["htt
     && echo "This Pi made its own HTTPS certificate." || echo "Note: making a certificate failed, the dashboard stays on HTTP until it works"
 fi
 chown -R nobody:nogroup "$D/tls"
+# users: the first admin, the old PIN carried over, or a question on first install
+SEC=/usr/local/lib/dnspairwatch/dpw_sec.py
+if [ -n "$DPW_PASSWORD" ]; then
+  DPW_BASE="$D" DPW_PASSWORD="$DPW_PASSWORD" python3 "$SEC" set-user "$DPW_ADMIN" admin || exit 1
+  echo "Admin user $DPW_ADMIN is set."
+elif [ ! -s "$D/auth/users.json" ] && [ -f "$D/auth/token" ]; then
+  echo "Your PIN from the earlier version becomes the password of the user admin. Choose a proper password after you sign in."
+elif [ ! -s "$D/auth/users.json" ] && ( : </dev/tty ) 2>/dev/null; then
+  while :; do
+    printf 'Choose a password for the dashboard user %s (at least 8 characters): ' "$DPW_ADMIN" > /dev/tty
+    read -rs p1 < /dev/tty; echo > /dev/tty
+    printf 'Type it again: ' > /dev/tty
+    read -rs p2 < /dev/tty; echo > /dev/tty
+    [ "$p1" = "$p2" ] || { echo "The two do not match." > /dev/tty; continue; }
+    DPW_BASE="$D" DPW_PASSWORD="$p1" python3 "$SEC" set-user "$DPW_ADMIN" admin && break
+  done
+  unset p1 p2
+  echo "Use the same user and password on the other Pi."
+elif [ ! -s "$D/auth/users.json" ]; then
+  echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
+fi
+for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
+chown nobody:nogroup "$D/audit/audit.jsonl"
+DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 
 systemctl daemon-reload
 systemctl enable dnspairwatch-web $PATHS >/dev/null 2>&1
@@ -4620,4 +5487,4 @@ echo
 echo "DNS Pair Watch version $VERSION is installed."
 echo "Latest reading: $(tail -1 "$D/www/data.csv" 2>/dev/null)"
 echo "Open the dashboard at $url"
-echo "Run this installer on the other Pi as well, with the same answers and the same PIN."
+echo "Run this installer on the other Pi as well, with the same answers and the same admin password."

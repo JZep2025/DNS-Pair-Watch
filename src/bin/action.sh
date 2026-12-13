@@ -14,6 +14,21 @@ rm -f "$R"
 field() { echo "$req" | python3 -c "import json,sys; print(json.load(sys.stdin).get('$1',''))" 2>/dev/null; }
 action=$(field action)
 peer=$(field peer | tr -dc '0-9.')
+user=$(field user | tr -dc 'a-z0-9._-')
+SEC=/usr/local/lib/dnspairwatch/dpw_sec.py
+# every task ends with its result in the audit trail, whichever way the script leaves
+audit_result() {
+  python3 - "$S" "$SEC" "$user" <<'PY' 2>/dev/null || true
+import json, subprocess, sys
+try:
+    d = json.load(open(sys.argv[1]))
+except (OSError, ValueError):
+    sys.exit(0)
+if d.get("state") in ("done", "failed", "refused", "restarting"):
+    subprocess.run(["python3", sys.argv[2], "audit", "task.result", d["state"], sys.argv[3], d.get("note", ""), d.get("action", "")])
+PY
+}
+trap audit_result EXIT
 servers=$(echo "$req" | python3 -c 'import json, re, sys
 s = json.load(sys.stdin).get("servers") or []
 print(",".join(x for x in s if isinstance(x, str) and re.fullmatch(r"[A-Za-z0-9._-]{1,40}", x)))' 2>/dev/null)
@@ -58,11 +73,21 @@ if [ "$action" = dpw-update ]; then
   if ! head -n 3 "$U" | grep -q "DNS Pair Watch for Pi-hole, installer version" || ! bash -n "$U"; then
     rm -f "$U"; state action=$action state=failed started=$start finished=$(date +%s) "note=the downloaded file is not a DNS Pair Watch installer"; exit 0
   fi
+  # the signature must come from the release key that was installed with this version, not from the download
+  AS=/usr/local/lib/dnspairwatch/allowed_signers
+  if ! curl -fsSL --max-time 60 -o "$U.sig" https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh.sig; then
+    rm -f "$U"; state action=$action state=failed started=$start finished=$(date +%s) "note=the latest release has no signature file, so it was not installed"; exit 0
+  fi
+  if ! ssh-keygen -Y verify -f "$AS" -I dpw-release -n dpw-release -s "$U.sig" < "$U" >> "$LOG" 2>&1; then
+    rm -f "$U" "$U.sig"; state action=$action state=failed started=$start finished=$(date +%s) "note=the signature of the latest release does not match the release key, so it was not installed"; exit 0
+  fi
+  rm -f "$U.sig"
   new=$(head -n 3 "$U" | grep -oE 'installer version [0-9]+' | grep -oE '[0-9]+')
   old=$(python3 -c 'import json; print(json.load(open("/var/lib/dnspairwatch/www/version.json"))["version"])' 2>/dev/null)
   cat > "$D/update-run.sh" <<RUN
 #!/bin/bash
-if bash "$U" > "$LOG" 2>&1 < /dev/null; then st=done; note="updated from version $old to $new"; else st=failed; note="the installer failed, see $LOG"; fi
+if bash "$U" > "$LOG" 2>&1 < /dev/null; then st=done; note="updated from version $old to $new, signature verified"; else st=failed; note="the installer failed, see $LOG"; fi
+python3 /usr/local/lib/dnspairwatch/dpw_sec.py audit task.result "\$st" "$user" "\$note" dpw-update || true
 python3 - "$S" "\$st" "\$note" <<'PY'
 import json, os, sys, time
 json.dump({"action": "dpw-update", "state": sys.argv[2], "started": $start, "finished": int(time.time()), "note": sys.argv[3]}, open(sys.argv[1] + ".tmp", "w"))
@@ -71,6 +96,7 @@ os.replace(sys.argv[1] + ".tmp", sys.argv[1])
 PY
 rm -f "$U" "$D/update-run.sh"
 RUN
+  trap - EXIT
   exec bash "$D/update-run.sh"
 fi
 if [ "$action" = eeprom-update ] && ! command -v rpi-eeprom-update >/dev/null 2>&1; then

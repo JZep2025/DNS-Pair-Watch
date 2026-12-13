@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=22" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=22">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=22">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=22">
-<link rel="manifest" href="manifest.json?v=22">
+<link rel="icon" href="favicon.ico?v=23" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=23">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=23">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=23">
+<link rel="manifest" href="manifest.json?v=23">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -109,6 +109,16 @@
   .pinform label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); padding-bottom: 6px; }
   .pinform input[type=password] { border: 1px solid var(--line); background: var(--card); color: var(--text);
                                   border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
+  .pinform input[type=text], .pinform select { border: 1px solid var(--line); background: var(--card); color: var(--text);
+                                  border-radius: 6px; padding: 5px 8px; font: inherit; width: 150px; }
+  .who { color: var(--text); font-size: 12px; margin-right: 12px; }
+  .who b { font-weight: 600; }
+  .ulist { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 12px; }
+  .ulist td, .ulist th { text-align: left; padding: 5px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  .ulist th { font-size: 12px; color: var(--muted); font-weight: 600; }
+  .auditwrap { max-height: 460px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; margin-top: 10px; }
+  .auditwrap .ulist { margin: 0; font-size: 12px; }
+  .auditwrap .ulist th { position: sticky; top: 0; background: var(--card); }
   .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 24px; }
   @media (max-width: 760px) { .pair { grid-template-columns: minmax(0, 1fr); } }
   .pair .lbl { color: var(--muted); font-size: 12px; }
@@ -137,7 +147,7 @@
       <div class="theme" id="theme" role="group" aria-label="Colour theme">
         <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
       </div>
-      <div class="hlinks"><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="pinopen" type="button">Change PIN</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
+      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -178,7 +188,8 @@
         <label>Port <input type="number" id="s_port" min="1024" max="65535" required></label>
         <label class="chk"><input type="checkbox" id="s_https"> Use HTTPS (encrypted)</label>
         <div class="hint" id="s_tls"></div>
-        <div class="hint">Each Pi makes its own certificate. Your browser will warn the first time you open each Pi over HTTPS, and you accept it once per Pi. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address. The Help page explains how to use your own certificate instead.</div>
+        <div class="hint">Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.</div>
+        <label class="chk"><input type="checkbox" id="s_view"> Everyone must sign in before seeing the dashboard</label>
       </fieldset>
       <div class="wide pinform">
         <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
@@ -189,21 +200,55 @@
         <button type="button" class="gbtn" id="setclose">Close</button>
       </div>
     </form>
-    <div class="note" id="setmsg">Saving needs the PIN. Save to both Pis so they show the same dashboard.</div>
+    <div class="note" id="setmsg">Saving needs an admin. Save to both Pis so they show the same dashboard.</div>
   </section>
 
-  <section class="panel" id="pinpanel" hidden>
-    <h3>Change the PIN</h3>
-    <form id="pinform" class="pinform" autocomplete="off">
-      <label>Current PIN <input type="password" id="pincur" required minlength="1"></label>
-      <label>New PIN <input type="password" id="pinnew" required minlength="6" maxlength="64"></label>
-      <label>New PIN again <input type="password" id="pinnew2" required minlength="6" maxlength="64"></label>
-      <label class="chk"><input type="checkbox" id="pin0" checked> <span id="pinl0">First Pi</span></label>
-      <label class="chk"><input type="checkbox" id="pin1" checked> <span id="pinl1">Second Pi</span></label>
-      <button type="submit" class="gbtn">Change PIN</button>
-      <button type="button" class="gbtn" id="pinclose">Close</button>
+  <section class="panel" id="signpanel" hidden>
+    <h3>Sign in</h3>
+    <form id="signform" class="pinform">
+      <label>User name <input type="text" id="su" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
+      <label>Password <input type="password" id="sp" autocomplete="current-password" required></label>
+      <button type="submit" class="gbtn">Sign in</button>
+      <button type="button" class="gbtn" id="signclose">Close</button>
     </form>
-    <div class="note" id="pinmsg">At least 6 characters. Keep the same PIN on both Pis so one PIN works everywhere.</div>
+    <div class="note" id="signmsg">Signs you in on both Pis for 12 hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.</div>
+  </section>
+
+  <section class="panel" id="pwpanel" hidden>
+    <h3>My password</h3>
+    <form id="pwform" class="pinform" autocomplete="off">
+      <label>Current password <input type="password" id="pwcur" autocomplete="current-password" required></label>
+      <label>New password <input type="password" id="pwnew" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+      <label>New password again <input type="password" id="pwnew2" autocomplete="new-password" required minlength="8" maxlength="128"></label>
+      <button type="submit" class="gbtn">Change password</button>
+      <button type="button" class="gbtn" id="pwclose">Close</button>
+    </form>
+    <div class="note" id="pwmsg">At least 8 characters. It changes on both Pis, then you sign in again.</div>
+  </section>
+
+  <section class="panel" id="userpanel" hidden>
+    <h3>Users</h3>
+    <div id="userlist">Loading…</div>
+    <form id="userform" class="pinform" autocomplete="off">
+      <label>User name <input type="text" id="un" pattern="[a-z][a-z0-9._\-]{1,31}" autocapitalize="off" spellcheck="false" required></label>
+      <label>Role <select id="ur"><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select></label>
+      <label>Password, empty keeps the current one <input type="password" id="upw" autocomplete="new-password" maxlength="128"></label>
+      <button type="submit" class="gbtn">Add or change</button>
+      <button type="button" class="gbtn" id="userclose">Close</button>
+    </form>
+    <div class="note" id="usermsg">Saved on both Pis, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.</div>
+  </section>
+
+  <section class="panel" id="auditpanel" hidden>
+    <h3>Audit trail</h3>
+    <div class="pinform">
+      <label>Pi <select id="apick"></select></label>
+      <button type="button" class="gbtn" id="auditcsv">Export CSV</button>
+      <button type="button" class="gbtn" id="auditjson">Export JSON lines</button>
+      <button type="button" class="gbtn" id="auditclose">Close</button>
+    </div>
+    <div class="note" id="auditver"></div>
+    <div class="auditwrap"><table class="ulist" id="audittab"></table></div>
   </section>
 
   <section class="panel pair" id="pair"></section>
@@ -271,7 +316,8 @@ let st = [emptyState(), emptyState()];
 const qstats = [null, null];        // live query counts for the chosen period, one per Pi
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "22", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const $ = id => document.getElementById(id);
+const APP_VERSION = "23", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -284,7 +330,6 @@ function applyConfig(c) {
                base: p.ip ? `${location.protocol}//${p.ip}:${port}` : null });
   });
   PIS.forEach((p, i) => {
-    document.getElementById("pinl" + i).textContent = p.short;
     document.getElementById("s_tol" + i).textContent = p.short;
     document.getElementById("lt" + i).textContent = `Lookup time for a new name, ${p.short.toLowerCase()} (ms)`;
   });
@@ -299,7 +344,6 @@ async function loadConfig() {
   return { pis: [{ name: "Pi 1", role: "", ip: location.hostname }, { name: "Pi 2", role: "", ip: "" }], shared_ip: "",
            port: +location.port || 8099, https: location.protocol === "https:", hot: 70, alert: 80 };
 }
-const PINKEY = "dpw-pin";
 const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
   "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
@@ -339,14 +383,14 @@ async function loadPi(i) {
   const hourly = to - from > 8 * 86400;
   {
     const get = async (path, json) => {
-      const r = await fetch(p.base + path + (path.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store" });
+      const r = await fetch(p.base + path + (path.includes("?") ? "&" : "?") + "t=" + Date.now(), { cache: "no-store", headers: authH(i) });
       if (!r.ok) throw new Error(r.status);
       return json ? r.json() : r.text();
     };
     try {
       const [latest, info, gravity, action, backups, version, series, events] = await Promise.all([
         get("/api/latest", true),
-        get("/info.json", true).catch(() => null),
+        get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
         get("/action.json", true).catch(() => null),
         get("/api/backups", true).catch(() => []),
@@ -359,7 +403,7 @@ async function loadPi(i) {
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
       st[i] = { latest, info, gravity, action, backups, version, series: rows, hourly, events, err: null };
     } catch (e) {
-      st[i] = { ...st[i], err: "unreachable" };
+      st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
   }
 }
@@ -444,6 +488,7 @@ function cards(now) {
   const ROWS = [
     { cat: "Status" },
     ["DNS", c => c.s.err === "not set" ? `<span class="warn">not set up, add its address in Settings</span>`
+      : c.s.err === "signin" ? `<span class="warn">sign in to see this Pi</span>`
       : c.s.err && location.protocol === "https:" ? `<span class="bad">cannot reach</span><br><a href="${esc(c.p.base)}/" target="_blank" rel="noopener">open it once to accept its certificate</a>`
       : c.s.err ? `<span class="bad">cannot reach</span>` : !c.has ? "no data yet" : c.stale ? `<span class="warn">no recent data</span>` : c.last.ok ? `<span class="ok">answering</span>` : `<span class="bad">NOT answering</span>`],
     ["Last lookup time", c => c.has && c.last.ok && c.last.ms != null ? c.last.ms + " ms" : "–"],
@@ -491,7 +536,8 @@ function cards(now) {
     }],
     ["Maintenance", c => {
       const mine = busyPi(c.i, now), other = busyPi(1 - c.i, now), off = !c.has || !!c.s.err, nopeer = !PIS[1 - c.i].ip;
-      const dis = off || mine || other || nopeer;
+      const viewer = !!sessionOf(c.i) && !can("operator", c.i);
+      const dis = off || mine || other || nopeer || viewer;
       const btn = (act, label, extra) => `<button class="gbtn abtn" data-pi="${c.i}" data-act="${act}" ${dis || extra ? "disabled" : ""}>${label}</button>`;
       const docker = /^Docker/.test(c.inf.pihole_runtime || "");
       const ee = c.inf.eeprom, composed = (c.inf.containers || []).some(x => x.compose);
@@ -500,6 +546,7 @@ function cards(now) {
         (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
         (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
+        (viewer ? `<br><span class="muted">you are a viewer, an operator or admin can run these</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
     }],
     { cat: "Temperatures" },
@@ -670,7 +717,7 @@ async function loadStats(i) {
   if (!p.base) { qstats[i] = null; return; }
   const key = rangeKey(), [from, to] = range().map(Math.floor);
   try {
-    const r = await fetch(`${p.base}/api/stats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store" });
+    const r = await fetch(`${p.base}/api/stats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) });
     if (!r.ok) throw new Error(r.status);
     const d = await r.json();
     if (key === rangeKey()) qstats[i] = { ...d, key };
@@ -1011,31 +1058,103 @@ document.getElementById("custom").addEventListener("submit", e => {
 })();
 async function updateGravity(i) {
   const p = PIS[i];
-  let pin = null;
-  try { pin = localStorage.getItem(PINKEY); } catch (e) {}
-  if (!pin) pin = getPin(`PIN to update gravity on ${p.name}`);
-  if (!pin) return;
   if (!confirm(`Update gravity on ${p.name} now? It takes a few minutes and DNS keeps working meanwhile.`)) return;
   try {
-    const r = await fetch(p.base + "/api/gravity", { method: "POST", headers: { "X-DPW-Pin": pin } });
+    const r = await api(i, "/api/gravity");
+    if (!r) return;
     const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { try { localStorage.removeItem(PINKEY); } catch (e) {} alert("Wrong PIN."); return; }
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
-    try { localStorage.setItem(PINKEY, pin); } catch (e) {}
     st[i].gravity = { state: "queued", started: Date.now() / 1000 };
     render();
     fastPoll();
   } catch (e) { alert(`Cannot reach ${p.name}.`); }
 }
-function getPin(text) {
-  // an older version kept the PIN under another name
-  try { const o = localStorage.getItem("piwatch-pin"); if (o && !localStorage.getItem(PINKEY)) localStorage.setItem(PINKEY, o); localStorage.removeItem("piwatch-pin"); } catch (e) {}
-  let pin = null;
-  try { pin = localStorage.getItem(PINKEY); } catch (e) {}
-  return pin || prompt(text);
+// ---- sign in: one session per Pi, kept in this browser, sent as a header and never as a cookie
+const ROLE_N = { viewer: 1, operator: 2, admin: 3 };
+const tokKey = i => "dpw-session-" + (PIS[i] && PIS[i].ip || i);
+function sessionOf(i) {
+  try { const s = JSON.parse(localStorage.getItem(tokKey(i))); if (s && s.expires > Date.now() / 1000) return s; } catch (e) {}
+  return null;
 }
-function forgetPin() { try { localStorage.removeItem(PINKEY); } catch (e) {} }
-function keepPin(pin) { try { localStorage.setItem(PINKEY, pin); } catch (e) {} }
+function dropSession(i) { try { localStorage.removeItem(tokKey(i)); } catch (e) {} }
+const authH = (i, extra) => { const s = sessionOf(i); return Object.assign(s ? { Authorization: "Bearer " + s.token } : {}, extra || {}); };
+const me = () => sessionOf(0) || sessionOf(1);
+const can = (need, i) => { const s = i == null ? me() : sessionOf(i); return !!s && ROLE_N[s.role] >= ROLE_N[need]; };
+function showWho() {
+  const s = me();
+  $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
+  $("signbtn").textContent = s ? "Sign out" : "Sign in";
+  $("usersopen").hidden = $("auditopen").hidden = !can("admin");
+  $("pwopen").hidden = !s;
+}
+let signWait = null;
+function askSignIn(msg) {
+  ["setpanel", "pwpanel", "userpanel", "auditpanel"].forEach(id => $(id).hidden = true);
+  $("signpanel").hidden = false;
+  $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
+  $("su").focus();
+  if (signWait) signWait(false);
+  return new Promise(res => { signWait = res; });
+}
+function endSignIn(ok) { $("signpanel").hidden = true; if (signWait) { const w = signWait; signWait = null; w(ok); } }
+$("signclose").onclick = () => endSignIn(false);
+$("signform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const user = $("su").value.trim().toLowerCase(), password = $("sp").value;
+  $("signmsg").textContent = "Signing in…";
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return { i, ok: false, text: "not set up" };
+    try {
+      const r = await fetch(p.base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user, password }) });
+      const b = await r.json().catch(() => ({}));
+      if (r.ok) { try { localStorage.setItem(tokKey(i), JSON.stringify(b)); } catch (err) {} }
+      return { i, ok: r.ok, b, text: r.ok ? "signed in" : (r.status === 410 || r.status === 404 ? "runs an older version, update it" : b.error || "refused") };
+    } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("sp").value = "";
+  if (!res.some(r => r.ok)) { $("signmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="bad">${esc(r.text)}</span>`).join(" · "); return; }
+  showWho();
+  endSignIn(true);
+  render();
+  const bad = res.filter(r => !r.ok && PIS[r.i].base);
+  if (bad.length) alert(bad.map(r => `${PIS[r.i].name}: ${r.text}`).join("\n"));
+  if (res.some(r => r.ok && r.b.from_pin)) {
+    $("pwpanel").hidden = false;
+    $("pwmsg").innerHTML = `<span class="warn">You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.</span>`;
+  }
+  load();
+});
+$("signbtn").onclick = async () => {
+  if (!me()) return askSignIn();
+  await Promise.all(PIS.map(async (p, i) => {
+    if (p.base && sessionOf(i)) { try { await fetch(p.base + "/api/logout", { method: "POST", headers: authH(i) }); } catch (e) {} }
+    dropSession(i);
+  }));
+  showWho(); render();
+};
+// a request that needs a user: asks to sign in when there is no session, and once more if the Pi refuses it
+async function api(i, path, body, method) {
+  const p = PIS[i];
+  const go = () => fetch(p.base + path, { method: method || "POST", headers: authH(i, body ? { "Content-Type": "application/json" } : {}),
+                                          body: body ? JSON.stringify(body) : undefined });
+  if (!sessionOf(i) && !await askSignIn(`Sign in to continue on ${p.name}.`)) return null;
+  let r = await go();
+  if (r.status === 401) {
+    dropSession(i); showWho();
+    if (!await askSignIn(`Your session on ${p.name} ended, sign in again.`)) return null;
+    r = await go();
+  }
+  return r;
+}
+async function download(i, path, name) {
+  const r = await api(i, path, null, "GET");
+  if (!r) return;
+  if (!r.ok) { const b = await r.json().catch(() => ({})); alert(b.error || "Refused."); return; }
+  const blob = await r.blob(), a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
 
 const ACTION_CONFIRM = {
   "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
@@ -1044,23 +1163,20 @@ const ACTION_CONFIRM = {
   "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
   "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
   "nebula-sync": (p, o) => `Sync ${p.name} to its replicas with nebula-sync now?\n\nIt restarts the nebula-sync container, which copies the settings, lists and local DNS records from ${p.name} to ${o.name} at once instead of waiting for its schedule. Pi-hole on ${o.name} may pause for a few seconds while the copy is applied. It only starts if ${o.name} is answering DNS.`,
-  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, PIN and history. DNS is not affected. Update the other Pi afterwards too.`,
+  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pi afterwards too.`,
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
 };
 async function runAction(i, act, extra) {
   const p = PIS[i], other = PIS[1 - i];
-  const pin = getPin(`PIN for ${p.name}`);
-  if (!pin) return;
   const labels = extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
   if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await fetch(p.base + "/api/action", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {})) });
+    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {}));
+    if (!r) return;
     const body = await r.json().catch(() => ({}));
-    if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
-    keepPin(pin);
     if (act === "proxy-servers") proxySel[i] = null;
     st[i].action = { action: act, state: "queued", started: Date.now() / 1000 };
     render();
@@ -1070,13 +1186,10 @@ async function runAction(i, act, extra) {
 async function downloadBackup(i) {
   const p = PIS[i], sel = document.getElementById("bsel" + i);
   if (!sel) return;
-  const pin = getPin(`PIN to download a backup from ${p.name}`);
-  if (!pin) return;
   try {
-    const r = await fetch(p.base + "/api/backup", { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify({ name: sel.value }) });
-    if (r.status === 401) { forgetPin(); alert("Wrong PIN."); return; }
+    const r = await api(i, "/api/backup", { name: sel.value });
+    if (!r) return;
     if (!r.ok) { const b = await r.json().catch(() => ({})); alert(b.error || "Download refused."); return; }
-    keepPin(pin);
     const blob = await r.blob(), a = document.createElement("a");
     a.href = URL.createObjectURL(blob); a.download = sel.value;
     document.body.appendChild(a); a.click(); a.remove();
@@ -1108,36 +1221,109 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-document.getElementById("pinopen").onclick = () => { document.getElementById("setpanel").hidden = true; document.getElementById("pinpanel").hidden = false; document.getElementById("pincur").focus(); };
-document.getElementById("pinclose").onclick = () => { document.getElementById("pinpanel").hidden = true; };
-document.getElementById("pinform").addEventListener("submit", async e => {
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel"].forEach(id => $(id).hidden = true);
+$("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); };
+$("pwclose").onclick = () => { $("pwpanel").hidden = true; };
+$("pwform").addEventListener("submit", async e => {
   e.preventDefault();
-  const cur = document.getElementById("pincur").value, nw = document.getElementById("pinnew").value, nw2 = document.getElementById("pinnew2").value;
-  const msg = document.getElementById("pinmsg");
-  if (nw !== nw2) { msg.innerHTML = `<span class="bad">The two new PINs do not match.</span>`; return; }
-  if (nw.length < 6) { msg.innerHTML = `<span class="bad">The new PIN needs at least 6 characters.</span>`; return; }
-  const targets = PIS.map((p, i) => i).filter(i => PIS[i].base && document.getElementById("pin" + i).checked);
-  if (!targets.length) { msg.innerHTML = `<span class="bad">Tick at least one Pi.</span>`; return; }
-  msg.textContent = "Changing…";
-  const results = await Promise.all(targets.map(async i => {
+  const cur = $("pwcur").value, nw = $("pwnew").value;
+  if (nw !== $("pwnew2").value) { $("pwmsg").innerHTML = `<span class="bad">The two new passwords do not match.</span>`; return; }
+  $("pwmsg").textContent = "Changing…";
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !sessionOf(i)) return { i, ok: false, text: "not signed in here" };
     try {
-      const r = await fetch(PIS[i].base + "/api/pin", { method: "POST", headers: { "X-DPW-Pin": cur, "Content-Type": "application/json" }, body: JSON.stringify({ new: nw }) });
+      const r = await fetch(p.base + "/api/password", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ current: cur, new: nw }) });
       const b = await r.json().catch(() => ({}));
       return { i, ok: r.ok, text: r.ok ? "changed" : (b.error || "refused") };
     } catch (err) { return { i, ok: false, text: "unreachable" }; }
   }));
-  msg.innerHTML = results.map(r => `${PIS[r.i].short}: <span class="${r.ok ? "ok" : "bad"}">${r.text}</span>`).join(" · ");
-  if (results.some(r => r.ok)) {
-    try { localStorage.setItem(PINKEY, nw); } catch (err) {}
-    ["pincur", "pinnew", "pinnew2"].forEach(id => document.getElementById(id).value = "");
+  $("pwmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  if (res.some(r => r.ok)) {
+    ["pwcur", "pwnew", "pwnew2"].forEach(id => $(id).value = "");
+    res.filter(r => r.ok).forEach(r => dropSession(r.i));
+    showWho();
+    askSignIn("Your password changed. Sign in with the new one.");
   }
 });
+
+// users: the same list on both Pis, every change is sent to both
+async function adminTargets() { return PIS.map((p, i) => i).filter(i => PIS[i].base && can("admin", i)); }
+async function loadUsers() {
+  const lists = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(p.base + "/api/users?t=" + Date.now(), { headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  const main = lists[0] || lists[1];
+  if (!main) { $("userlist").innerHTML = `<span class="bad">Cannot read the users, sign in as admin.</span>`; return; }
+  const key = l => l && JSON.stringify(l.users.map(u => [u.name, u.role]));
+  const differ = lists[0] && lists[1] && key(lists[0]) !== key(lists[1]);
+  const locked = [...(lists[0] ? lists[0].locked : []), ...(lists[1] ? lists[1].locked : [])];
+  $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Last changed</th><th></th></tr>` +
+    main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
+      `<td><button type="button" class="linkbtn uedit" data-n="${esc(u.name)}" data-r="${esc(u.role)}">Edit</button> <button type="button" class="linkbtn udel" data-n="${esc(u.name)}">Remove</button></td></tr>`).join("") + `</table>` +
+    (differ ? `<div class="warn">The two Pis have different users. Saving a user writes it to both.</div>` : "") +
+    (locked.length ? `<div class="warn">Locked after wrong passwords: ${locked.map(l => esc(l.what.replace(/^(user|ip):/, "")) + " until " + fmtClock(l.until)).join(", ")} <button type="button" class="linkbtn" id="unlockall">Unlock now</button></div>` : "");
+}
+async function userChange(body, done) {
+  const t = await adminTargets();
+  if (!t.length) { $("usermsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
+  const res = await Promise.all(t.map(async i => {
+    try {
+      const r = await fetch(PIS[i].base + "/api/users", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
+      const b = await r.json().catch(() => ({}));
+      return { i, ok: r.ok, text: r.ok ? done : (b.error || "refused") };
+    } catch (e) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("usermsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  loadUsers();
+}
+$("usersopen").onclick = () => { closeAll(); $("userpanel").hidden = false; loadUsers(); };
+$("userclose").onclick = () => { $("userpanel").hidden = true; };
+$("userform").addEventListener("submit", e => {
+  e.preventDefault();
+  const name = $("un").value.trim().toLowerCase(), role = $("ur").value, pw = $("upw").value;
+  userChange(Object.assign({ op: "set", name, role }, pw ? { password: pw } : {}), pw ? "saved with the new password" : "saved");
+  $("upw").value = "";
+});
+$("userlist").addEventListener("click", async e => {
+  const ed = e.target.closest(".uedit"), del = e.target.closest(".udel");
+  if (ed) { $("un").value = ed.dataset.n; $("ur").value = ed.dataset.r; $("upw").focus(); }
+  if (del && confirm(`Remove the user ${del.dataset.n} from both Pis?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");
+  if (e.target.id === "unlockall") {
+    await Promise.all((await adminTargets()).map(i => fetch(PIS[i].base + "/api/unlock", { method: "POST", headers: authH(i) }).catch(() => null)));
+    loadUsers();
+  }
+});
+
+// audit trail: newest first, with the result of the chain check, exported as CSV or JSON lines
+async function loadAudit() {
+  const i = +$("apick").value;
+  $("auditver").textContent = "Reading…";
+  const r = await api(i, "/api/audit", null, "GET");
+  if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { $("auditver").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+  const v = b.verify || {};
+  $("auditver").innerHTML = v.ok ? `<span class="ok">Chain intact</span>, ${v.entries} entries, none changed, removed or put in. Last hash ${esc((v.head || "").slice(0, 16))}…`
+    : `<span class="bad">Chain broken at entry ${v.broken_at}</span>, ${esc(v.why || "")}. Everything from that entry on cannot be trusted.`;
+  $("audittab").innerHTML = `<tr><th>Time</th><th>User</th><th>Event</th><th>What</th><th>Result</th><th>Detail</th><th>From</th></tr>` +
+    (b.entries || []).slice().reverse().map(e => `<tr><td>${fmtTime(e.ts)}</td><td>${esc(e.user || "")}</td><td>${esc(e.event)}</td><td>${esc(e.target || "")}</td>` +
+      `<td class="${e.result === "ok" || e.result === "done" ? "ok" : e.result === "queued" ? "" : "bad"}">${esc(e.result)}</td><td>${esc(e.detail || "")}</td><td class="muted">${esc(e.ip || "")}</td></tr>`).join("");
+}
+$("auditopen").onclick = () => {
+  closeAll(); $("auditpanel").hidden = false;
+  $("apick").innerHTML = PIS.map((p, i) => p.base ? `<option value="${i}">${esc(p.name)}</option>` : "").join("");
+  loadAudit();
+};
+$("apick").onchange = loadAudit;
+$("auditclose").onclick = () => { $("auditpanel").hidden = true; };
+$("auditcsv").onclick = () => { const i = +$("apick").value; download(i, "/api/audit.csv", `dns-pair-watch-audit-${PIS[i].name}.csv`); };
+$("auditjson").onclick = () => { const i = +$("apick").value; download(i, "/api/audit.jsonl", `dns-pair-watch-audit-${PIS[i].name}.jsonl`); };
 // Settings panel: reads the settings of both Pis, saves the same settings to the ticked Pis
-const $ = id => document.getElementById(id);
 function fillSettings(c) {
   c.pis.forEach((p, i) => { $("s_n" + i).value = p.name; $("s_r" + i).value = p.role; $("s_i" + i).value = p.ip; $("s_u" + i).value = p.ssh_user || ""; });
   $("s_vip").value = c.shared_ip || ""; $("s_port").value = c.port; $("s_https").checked = !!c.https;
-  $("s_hot").value = c.hot; $("s_alert").value = c.alert;
+  $("s_hot").value = c.hot; $("s_alert").value = c.alert; $("s_view").checked = !!c.login_to_view;
 }
 async function peerConfigs() {
   return Promise.all(PIS.map(async p => {
@@ -1150,33 +1336,37 @@ function certText(cs) {
     const c = cs[i];
     if (!p.base) return `${esc(p.short)}: not set up`;
     if (!c) return `${esc(p.short)}: <span class="bad">cannot reach</span>`;
-    const tls = c.tls ? `${c.tls.self_signed ? "own certificate made by the Pi" : "your certificate"}, valid until ${c.tls.expires ? fmtDay(c.tls.expires) : "unknown"}` : "no certificate yet, one is made when you switch HTTPS on";
-    return `${esc(p.short)}: serving <b>${c.serving === "https" ? "HTTPS" : "HTTP"}</b>, ${tls}`;
+    const t = c.tls || {};
+    const tls = t.expires ? `${t.by_ca ? "certificate from its own CA" : t.self_signed ? "older self made certificate, make a new one to use the CA" : "your own certificate"}, valid until ${fmtDay(t.expires)}` : "no certificate yet, one is made when you switch HTTPS on";
+    const ca = t.ca ? `<br><a href="${esc(p.base)}/api/ca">Download the certificate authority of ${esc(p.name)}</a> <span class="muted">SHA-256 ${esc(t.ca.fingerprint.slice(0, 23))}…</span>` : "";
+    return `${esc(p.short)}: serving <b>${c.serving === "https" ? "HTTPS" : "HTTP"}</b>, ${tls}${ca}`;
   }).join("<br>");
 }
 async function openSettings() {
-  $("setpanel").hidden = false; $("pinpanel").hidden = true;
+  closeAll(); $("setpanel").hidden = false;
   fillSettings(CFG);
   $("setmsg").textContent = "Reading the settings of both Pis…";
   const cs = await peerConfigs();
   $("s_tls").innerHTML = certText(cs);
-  const strip = c => c && JSON.stringify({ pis: c.pis, shared_ip: c.shared_ip, port: c.port, https: c.https, hot: c.hot, alert: c.alert });
+  const strip = c => c && JSON.stringify({ pis: c.pis, shared_ip: c.shared_ip, port: c.port, https: c.https, hot: c.hot, alert: c.alert, login_to_view: !!c.login_to_view });
   $("setmsg").innerHTML = cs[0] && cs[1] && strip(cs[0]) !== strip(cs[1])
     ? `<span class="warn">The two Pis have different settings. These are the settings of the Pi this page came from. Saving to both makes them the same.</span>`
-    : "Saving needs the PIN. Save to both Pis so they show the same dashboard.";
+    : "Saving needs an admin. Save to both Pis so they show the same dashboard.";
 }
 function readSettings() {
   const ip = id => $(id).value.trim();
   return { pis: [0, 1].map(i => ({ name: $("s_n" + i).value.trim(), role: $("s_r" + i).value.trim(), ip: ip("s_i" + i), ssh_user: $("s_u" + i).value.trim(),
                                    ...(CFG.pis[i].port ? { port: CFG.pis[i].port } : {}) })),
-           shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value };
+           shared_ip: ip("s_vip"), port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value,
+           login_to_view: $("s_view").checked };
 }
-async function postTo(targets, path, pin, body) {
+async function postTo(targets, path, body) {
   // targets are Pi numbers, or [number, address] for a Pi reached on an address just typed in
   return Promise.all(targets.map(async x => {
     const [i, base] = Array.isArray(x) ? x : [x, PIS[x].base];
     try {
-      const r = await fetch(base + path, { method: "POST", headers: { "X-DPW-Pin": pin, "Content-Type": "application/json" }, body: JSON.stringify(body || {}) });
+      if (!sessionOf(i)) return { i, ok: false, status: 401, b: {}, text: "not signed in here" };
+      const r = await fetch(base + path, { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body || {}) });
       const b = await r.json().catch(() => ({}));
       return { i, ok: r.ok, status: r.status, b, text: r.ok ? "" : (b.error || "refused") };
     } catch (e) { return { i, ok: false, status: 0, b: {}, text: "unreachable" }; }
@@ -1199,10 +1389,10 @@ $("setform").addEventListener("submit", async e => {
   if (bad) { msg.innerHTML = `<span class="bad">${esc(bad)} is not an IPv4 address like 192.168.1.10.</span>`; return; }
   if (!(c.alert > c.hot)) { msg.innerHTML = `<span class="bad">The alarm temperature must be higher than the warning.</span>`; return; }
   const targets = savedTargets(true); if (!targets.length) return;
-  const pin = getPin("PIN to save the settings"); if (!pin) return;
+  if (!can("admin") && !await askSignIn("Sign in as admin to save the settings.")) return;
+  $("setpanel").hidden = false;
   msg.textContent = "Saving…";
-  const res = await postTo(targets, "/api/config", pin, c);
-  if (res.some(r => r.status === 401)) forgetPin(); else if (res.some(r => r.ok)) keepPin(pin);
+  const res = await postTo(targets, "/api/config", c);
   msg.innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "saved" : esc(r.text)}</span>`).join(" · ");
   if (!res.some(r => r.ok)) return;
   try { localStorage.setItem("dpw-config", JSON.stringify(c)); } catch (err) {}
@@ -1222,9 +1412,9 @@ $("setform").addEventListener("submit", async e => {
 $("certnew").onclick = async () => {
   const targets = savedTargets(); if (!targets.length) return;
   if (!confirm("Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.")) return;
-  const pin = getPin("PIN to make new certificates"); if (!pin) return;
-  const res = await postTo(targets, "/api/cert", pin);
-  if (res.some(r => r.status === 401)) forgetPin(); else if (res.some(r => r.ok)) keepPin(pin);
+  if (!can("admin") && !await askSignIn("Sign in as admin to make new certificates.")) return;
+  $("setpanel").hidden = false;
+  const res = await postTo(targets, "/api/cert");
   $("setmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "new certificate made" + (r.b.restart ? ", restarting" : "") : esc(r.text)}</span>`).join(" · ");
   setTimeout(async () => { $("s_tls").innerHTML = certText(await peerConfigs()); }, 8000);
 };
@@ -1245,6 +1435,8 @@ tick();
 setInterval(tick, 1000);
 (async function boot() {
   applyConfig(await loadConfig());
+  showWho();
+  if (CFG.login_to_view && !me()) askSignIn("This dashboard asks everyone to sign in first.").then(ok => { if (ok) load(); });
   checkRelease().then(() => render());
   await load();
   setInterval(load, 60000);

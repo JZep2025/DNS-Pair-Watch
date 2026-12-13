@@ -1,0 +1,26 @@
+# DNS Pair Watch for Pi-hole. Runs every check on every push and pull request,
+# so a broken change never reaches a release or the Update dashboard button.
+name: Tests
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: Tools
+        run: sudo apt-get install -y shellcheck openssl openssh-client
+      - name: Shell scripts, errors only
+        run: shellcheck --severity=error src/bin/*.sh install.sh
+      - name: Build, syntax and style
+        run: python -m unittest tests/test_build.py -v
+      - name: Security module
+        run: python -m unittest tests/test_sec.py -v
+      - name: Web service end to end
+        run: python -m unittest tests/test_server.py -v

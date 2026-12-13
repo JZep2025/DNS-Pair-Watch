@@ -3,9 +3,11 @@
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 #
 # Serves the dashboard and this Pi's history, over HTTP or HTTPS, on the port set in conf/config.json (8099 by default).
-# Read endpoints: /api/config, /api/stats, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
-# Actions (PIN protected): /api/config (save), /api/cert, /api/gravity, /api/action, /api/pin, /api/backup (download).
-# /api/refresh needs no PIN.
+# Read endpoints: /api/config, /api/ca, /api/me, /api/users, /api/audit, /api/stats, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
+# Sign in: /api/login, /api/logout, /api/password. Operators: /api/gravity, /api/action, /api/backup (download).
+# Admins: /api/config (save), /api/cert, /api/users, /api/unlock. /api/refresh needs no sign in.
+# Every change and every sign in is written to the hash chained audit trail.
+import base64
 import bisect
 import functools
 import hashlib
@@ -19,9 +21,14 @@ import socket
 import sqlite3
 import ssl
 import subprocess
+import sys
 import threading
 import time
 import urllib.parse
+
+LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
+sys.path.insert(0, LIB)
+import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the private CA
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -30,7 +37,6 @@ TLS = os.path.join(BASE, "tls")                        # cert.pem and key.pem fo
 RAW = os.path.join(WWW, "data.csv")
 UPS = os.path.join(BASE, "upstreams.csv")
 GAP = 300  # seconds without a sample that count as the Pi being off
-TOKEN = os.path.join(BASE, "auth", "token")            # "salt:sha256(salt+pin)"
 SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by the root services
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
@@ -42,7 +48,7 @@ _last_refresh = [0.0]
 
 DEFAULTS = {
     "pis": [{"name": "Pi 1", "role": "Primary", "ip": "", "ssh_user": ""}, {"name": "Pi 2", "role": "Secondary", "ip": "", "ssh_user": ""}],
-    "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80,
+    "shared_ip": "", "port": 8099, "https": False, "hot": 70, "alert": 80, "login_to_view": False,
 }
 
 
@@ -107,7 +113,10 @@ def clean_config(c):
     hot, alert = _int(c.get("hot", 70), "the warning temperature"), _int(c.get("alert", 80), "the alarm temperature")
     if not 40 <= hot <= 95 or not hot < alert <= 100:
         raise ValueError("the warning temperature must be 40 to 95 and the alarm higher, at most 100")
-    return {"pis": out_pis, "shared_ip": shared, "port": port, "https": https, "hot": hot, "alert": alert}
+    view = c.get("login_to_view", False)
+    if not isinstance(view, bool):
+        raise ValueError("sign in to view must be on or off")
+    return {"pis": out_pis, "shared_ip": shared, "port": port, "https": https, "hot": hot, "alert": alert, "login_to_view": view}
 
 
 def load_config():
@@ -132,7 +141,7 @@ def cert_paths():
 def cert_info():
     cert, key = cert_paths()
     if not (os.path.isfile(cert) and os.path.isfile(key)):
-        return None
+        return {"ca": sec.ca_info()} if sec.ca_info() else None
     out = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-enddate", "-subject", "-ext", "subjectAltName"],
                          capture_output=True, text=True, timeout=10).stdout
     end = re.search(r"notAfter=(.+)", out)
@@ -144,41 +153,42 @@ def cert_info():
         expires = int(ssl.cert_time_to_seconds(end.group(1).strip())) if end else None
     except ValueError:
         expires = None
-    return {"expires": expires, "names": names, "self_signed": self_signed}
+    issuer = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-issuer"], capture_output=True, text=True, timeout=10).stdout
+    ca = sec.ca_info()
+    return {"expires": expires, "names": names, "self_signed": self_signed,
+            "by_ca": bool(ca and ca["name"] and ca["name"] in issuer), "ca": ca}
 
 
-def make_cert(c):
-    """Makes a self-signed certificate for this Pi for all its own addresses and the shared one.
-    825 days is the longest validity Apple devices accept for a certificate the user trusts by hand."""
-    os.makedirs(TLS, mode=0o700, exist_ok=True)
+def pair_addresses(c):
     names = set()
     try:
         names.update(subprocess.run(["hostname", "-I"], capture_output=True, text=True, timeout=5).stdout.split())
     except (OSError, subprocess.SubprocessError):
         pass
     names.update(x for x in [c["shared_ip"], c["pis"][0]["ip"], c["pis"][1]["ip"], "127.0.0.1"] if x)
-    host = socket.gethostname()
-    san = []
-    for n in sorted(names):
+    return sorted(n for n in names if ":" not in n)
+
+
+def make_cert(c):
+    """A certificate for this Pi's own addresses and the shared one, signed by this Pi's private CA.
+    Trust the CA once on each device and every renewal after that is trusted without a warning."""
+    addrs = pair_addresses(c)
+    sec.ensure_ca(addrs)
+    sec.issue_cert(addrs, *cert_paths())
+
+
+def renew_loop():
+    """Once a day: a certificate from this Pi's CA that ends within 30 days is renewed and the server restarts."""
+    while True:
+        time.sleep(86400)
         try:
-            ipaddress.ip_address(n)
-            san.append("IP:" + n)
-        except ValueError:
-            pass
-    if re.fullmatch(r"[A-Za-z0-9-]{1,63}", host):
-        san += ["DNS:" + host, "DNS:" + host + ".local", "DNS:" + host + ".lan"]
-    cert, key = cert_paths()
-    r = subprocess.run(["openssl", "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-sha256", "-days", "825",
-                        "-keyout", key + ".tmp", "-out", cert + ".tmp", "-subj", f"/CN={host} DNS Pair Watch",
-                        "-addext", "subjectAltName=" + ",".join(san),
-                        "-addext", "basicConstraints=critical,CA:FALSE",
-                        "-addext", "extendedKeyUsage=serverAuth"],
-                       capture_output=True, text=True, timeout=60)
-    if r.returncode != 0:
-        raise RuntimeError((r.stderr.strip().splitlines() or ["openssl failed"])[-1])
-    os.chmod(key + ".tmp", 0o600)
-    os.replace(key + ".tmp", key)
-    os.replace(cert + ".tmp", cert)
+            i = cert_info() or {}
+            if SERVING_HTTPS and i.get("by_ca") and i.get("expires") and i["expires"] - time.time() < 30 * 86400:
+                make_cert(load_config())
+                sec.audit("cert.renew", "ok", "system", "", "certificate renewed by this Pi's CA")
+                restart_soon()
+        except Exception as e:
+            sec.audit("cert.renew", "failed", "system", "", str(e)[:200])
 
 
 def restart_soon():
@@ -453,11 +463,75 @@ def busy(now):
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
 
+PUBLIC_FILES = {"/", "/index.html", "/help.html", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
+                "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"}
+_csp = [None]
+
+
+def csp():
+    """Only this page's own script may run, it may only talk to the two Pis and GitHub, and it may not be framed."""
+    if _csp[0] is None:
+        hashes = set()
+        for name in ("index.html", "help.html"):
+            try:
+                html = open(os.path.join(WWW, name), encoding="utf-8").read()
+            except OSError:
+                continue
+            for js in re.findall(r"<script>(.*?)</script>", html, re.S):
+                hashes.add("'sha256-" + base64.b64encode(hashlib.sha256(js.encode()).digest()).decode() + "'")
+        c = load_config()
+        hosts = []
+        for i, p in enumerate(c["pis"]):
+            if p["ip"]:
+                port = p.get("port") or c["port"]
+                hosts += [f"http://{p['ip']}:{port}", f"https://{p['ip']}:{port}"]
+        if c["shared_ip"]:
+            hosts += [f"http://{c['shared_ip']}:{c['port']}", f"https://{c['shared_ip']}:{c['port']}"]
+        _csp[0] = ("default-src 'self'; script-src 'self' " + " ".join(sorted(hashes)) + "; style-src 'self' 'unsafe-inline'; "
+                   "img-src 'self' data: blob:; connect-src 'self' https://api.github.com " + " ".join(hosts) + "; "
+                   "frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")
+    return _csp[0]
+
+
 class Handler(http.server.SimpleHTTPRequestHandler):
+    server_version = "DNSPairWatch"
+    sys_version = ""
+
     def end_headers(self):
+        # the dashboards of the two Pis read each other, so any page may ask, but no cookie is ever used:
+        # a request only counts as signed in with the Authorization header the page adds itself
         self.send_header("Access-Control-Allow-Origin", "*")
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.send_header("X-Frame-Options", "DENY")
+        self.send_header("Referrer-Policy", "no-referrer")
+        self.send_header("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+        self.send_header("Cross-Origin-Opener-Policy", "same-origin")
+        self.send_header("Content-Security-Policy", csp())
+        if SERVING_HTTPS:
+            self.send_header("Strict-Transport-Security", "max-age=31536000")
         super().end_headers()
+
+    def _ip(self):
+        return self.client_address[0]
+
+    def _token(self):
+        h = self.headers.get("Authorization", "")
+        return h[7:].strip() if h.startswith("Bearer ") else ""
+
+    def _auth(self, need):
+        """The signed in user if their role is at least `need`, otherwise answers 401 or 403 and returns None."""
+        s = sec.session(self._token())
+        if not s:
+            self._json(401, {"error": "Sign in first", "signin": True})
+            return None
+        if sec.ROLES.get(s["role"], 0) < sec.ROLES[need]:
+            self._json(403, {"error": f"This needs the {need} role, you are {s['role']}"})
+            return None
+        return s
+
+    def _viewer_ok(self):
+        return not load_config()["login_to_view"] or self._auth("viewer") is not None
 
     def _send(self, body, ctype, code=200):
         data = body.encode() if isinstance(body, str) else body
@@ -480,7 +554,21 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path == "/api/ca":
+            ca, _ = sec.ca_paths()
+            try:
+                data = open(ca, "rb").read()
+            except OSError:
+                return self._json(404, {"error": "This Pi has no certificate authority yet, turn on HTTPS first"})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/x-x509-ca-cert")
+            self.send_header("Content-Disposition", f'attachment; filename="DNS-Pair-Watch-CA-{socket.gethostname()}.crt"')
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            return self.wfile.write(data)
         if not u.path.startswith("/api/"):
+            if u.path not in PUBLIC_FILES and not self._viewer_ok():
+                return
             return super().do_GET()
         q = urllib.parse.parse_qs(u.query)
         now = int(time.time())
@@ -495,6 +583,34 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 c["tls"] = cert_info()
                 c["serving"] = "https" if SERVING_HTTPS else "http"
                 return self._json(200, c)
+            if u.path == "/api/me":
+                s = sec.session(self._token())
+                users = sec.load_users()
+                return self._json(200, {"user": s["user"], "role": s["role"], "expires": s["expires"],
+                                        "from_pin": bool(users.get(s["user"], {}).get("from_pin"))} if s else
+                                  {"user": None, "have_users": bool(users)})
+            if u.path == "/api/users":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path in ("/api/audit", "/api/audit.csv", "/api/audit.jsonl"):
+                s = self._auth("admin")
+                if not s:
+                    return
+                if u.path == "/api/audit":
+                    return self._json(200, {"entries": sec.audit_read(frm, to, 300), "verify": sec.audit_verify()})
+                rows = sec.audit_read(frm, to)
+                sec.audit("audit.export", "ok", s["user"], self._ip(), f"{len(rows)} entries as {u.path[-4:].strip('.')}")
+                body = sec.audit_csv(rows) if u.path.endswith(".csv") else "".join(json.dumps(e, sort_keys=True) + "\n" for e in rows)
+                self.send_response(200)
+                self.send_header("Content-Type", "text/csv" if u.path.endswith(".csv") else "application/x-ndjson")
+                self.send_header("Content-Disposition", f'attachment; filename="dns-pair-watch-audit-{socket.gethostname()}{u.path[10:]}"')
+                data = body.encode()
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                return self.wfile.write(data)
+            if not self._viewer_ok():
+                return
             if u.path == "/api/raw":
                 return self._send(raw_csv(frm, to), "text/csv")
             if u.path == "/api/hourly":
@@ -525,35 +641,47 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_OPTIONS(self):
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "X-DPW-Pin, X-Piwatch-Pin, Content-Type")
+        self.send_header("Access-Control-Allow-Headers", "Authorization, Content-Type")
         self.send_header("Access-Control-Expose-Headers", "Content-Disposition")
         self.send_header("Access-Control-Max-Age", "600")
         self.end_headers()
 
-    def _pin_ok(self):
-        try:
-            salt, digest = open(TOKEN).read().strip().split(":", 1)
-        except (OSError, ValueError):
-            self._json(403, {"error": "No PIN set on this Pi. Rerun the installer with a PIN."})
-            return False
-        pin = self.headers.get("X-DPW-Pin") or self.headers.get("X-Piwatch-Pin") or ""
-        if not hmac.compare_digest(hashlib.sha256((salt + pin).encode()).hexdigest(), digest):
-            time.sleep(1)  # slows down guessing
-            self._json(401, {"error": "Wrong PIN"})
-            return False
-        return True
+    def _login(self, body):
+        name, pw = body.get("user", ""), body.get("password", "")
+        token, role, why = sec.login(name, pw, self._ip())
+        if not token:
+            sec.audit("login", "locked" if why == "locked" else "failed", str(name)[:40], self._ip())
+            return self._json(429 if why == "locked" else 401,
+                              {"error": "Too many wrong attempts, try again in 15 minutes" if why == "locked" else "Wrong user name or password"})
+        sec.audit("login", "ok", name, self._ip(), f"role {role}")
+        u = sec.load_users().get(name, {})
+        return self._json(200, {"token": token, "user": name, "role": role, "expires": int(time.time()) + sec.SESSION_HOURS * 3600,
+                                "from_pin": bool(u.get("from_pin"))})
 
-    def _set_pin(self, body):
-        new = body.get("new", "")
-        if not isinstance(new, str) or len(new) < 6 or len(new) > 64:
-            return self._json(400, {"error": "The new PIN must have 6 to 64 characters"})
-        salt = os.urandom(16).hex()
-        tmp = TOKEN + ".tmp"
-        with open(tmp, "w") as f:
-            f.write(salt + ":" + hashlib.sha256((salt + new).encode()).hexdigest() + "\n")
-        os.chmod(tmp, 0o600)
-        os.replace(tmp, TOKEN)
-        return self._json(200, {"changed": True})
+    def _password(self, s, body):
+        cur, new = body.get("current", ""), body.get("new", "")
+        token, _, why = sec.login(s["user"], cur, self._ip())
+        if not token:
+            sec.audit("password.change", "failed", s["user"], self._ip(), "current password wrong")
+            return self._json(401, {"error": "The current password is wrong" if why != "locked" else "Too many wrong attempts, try again in 15 minutes"})
+        sec.logout(token)
+        err = sec.set_user(s["user"], password=new)
+        sec.audit("password.change", "failed" if err else "ok", s["user"], self._ip(), err or "")
+        return self._json(400, {"error": err}) if err else self._json(200, {"changed": True, "signin": True})
+
+    def _users(self, s, body):
+        op, name = body.get("op"), body.get("name", "")
+        if op == "set":
+            role, pw = body.get("role"), body.get("password") or None
+            err = sec.set_user(name, role, pw)
+            sec.audit("user.set", "failed" if err else "ok", s["user"], self._ip(),
+                      err or f"role {role}" + (", password set" if pw else ""), name)
+        elif op == "delete":
+            err = "you cannot remove yourself" if name == s["user"] else sec.delete_user(name)
+            sec.audit("user.delete", "failed" if err else "ok", s["user"], self._ip(), err or "", name)
+        else:
+            err = "unknown operation"
+        return self._json(400, {"error": err}) if err else self._json(200, {"users": sec.list_users()})
 
     def _save_config(self, body):
         try:
@@ -565,8 +693,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             try:
                 make_cert(new)
             except Exception as e:
+                sec.audit("config.save", "failed", self._user, self._ip(), f"certificate: {e}")
                 return self._json(500, {"error": f"Not saved, HTTPS needs a certificate and making one failed: {e}"})
         save_config(new)
+        _csp[0] = None
+        changed = sorted(k for k in new if new[k] != old.get(k))
+        sec.audit("config.save", "ok", self._user, self._ip(), "changed " + (", ".join(changed) or "nothing"))
         restart = new["port"] != old["port"] or new["https"] != SERVING_HTTPS
         if restart:
             restart_soon()
@@ -579,7 +711,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         parts = peer.split(".") if isinstance(peer, str) else []
         if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
-        req = {"action": action, "peer": peer}
+        req = {"action": action, "peer": peer, "user": self._user}
         if action == "proxy-servers":
             servers = body.get("servers")
             if (not isinstance(servers, list) or not 1 <= len(servers) <= 8
@@ -587,9 +719,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._json(400, {"error": "Tick between one and eight encrypted servers"})
             req["servers"] = servers
         if busy(now):
+            sec.audit("task.request", "refused", self._user, self._ip(), "busy with another task", action)
             return self._json(409, {"error": "This Pi is busy with another task right now"})
         with open(os.path.join(SPOOLDIR, "action.request"), "w") as f:
             json.dump(req, f)
+        sec.audit("task.request", "queued", self._user, self._ip(), ",".join(req.get("servers", [])), action)
         return self._json(202, {"queued": int(now)})
 
     def _download(self, body):
@@ -601,6 +735,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             data = open(path, "rb").read()
         except OSError:
             return self._json(404, {"error": "No such backup"})
+        sec.audit("backup.download", "ok", self._user, self._ip(), "", name)
         self.send_response(200)
         self.send_header("Content-Type", "application/zip")
         self.send_header("Content-Disposition", f'attachment; filename="{name}"')
@@ -619,23 +754,47 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with open(os.path.join(SPOOLDIR, "refresh.request"), "w") as f:
                 f.write(str(int(now)))
             return self._json(202, {"queued": int(now)})
-        if path not in ("/api/gravity", "/api/pin", "/api/action", "/api/backup", "/api/config", "/api/cert"):
-            return self.send_error(404)
-        if not self._pin_ok():
-            return
         body = self._body()
+        if path == "/api/login":
+            with LOGIN_LOCK:
+                return self._login(body)
+        if path == "/api/pin":
+            return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
+        need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/gravity": "operator", "/api/action": "operator",
+                "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
+                "/api/unlock": "admin"}.get(path)
+        if not need:
+            return self.send_error(404)
+        s = self._auth(need)
+        if not s:
+            return
+        self._user = s["user"]
+        if path == "/api/logout":
+            sec.logout(self._token())
+            sec.audit("logout", "ok", s["user"], self._ip())
+            return self._json(200, {"signed_out": True})
+        if path == "/api/password":
+            with LOGIN_LOCK:
+                return self._password(s, body)
+        if path == "/api/users":
+            with LOGIN_LOCK:
+                return self._users(s, body)
+        if path == "/api/unlock":
+            sec.unlock_all()
+            sec.audit("lockout.clear", "ok", s["user"], self._ip())
+            return self._json(200, {"unlocked": True})
         if path == "/api/config":
             return self._save_config(body)
         if path == "/api/cert":
             try:
                 make_cert(load_config())
             except Exception as e:
+                sec.audit("cert.make", "failed", s["user"], self._ip(), str(e)[:200])
                 return self._json(500, {"error": f"Could not make a certificate: {e}"})
+            sec.audit("cert.make", "ok", s["user"], self._ip(), "new certificate from this Pi's CA")
             if SERVING_HTTPS:
                 restart_soon()
             return self._json(200, {"made": True, "tls": cert_info(), "restart": SERVING_HTTPS})
-        if path == "/api/pin":
-            return self._set_pin(body)
         if path == "/api/action":
             return self._action(body, now)
         if path == "/api/backup":
@@ -647,6 +806,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(429, {"error": "Gravity was updated less than 5 minutes ago"})
         with open(os.path.join(SPOOLDIR, "gravity.request"), "w") as f:
             f.write(str(int(now)))
+        sec.audit("task.request", "queued", s["user"], self._ip(), "", "gravity")
         return self._json(202, {"queued": int(now)})
 
     def log_message(self, *a):
@@ -654,6 +814,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 
 SERVING_HTTPS = False
+LOGIN_LOCK = threading.Lock()
 
 
 class Server(http.server.ThreadingHTTPServer):
@@ -690,6 +851,8 @@ def main():
             srv.tls, SERVING_HTTPS = ctx, True
         except (OSError, ssl.SSLError):
             pass                       # no usable certificate: serve plain HTTP so the page stays reachable
+    threading.Thread(target=renew_loop, daemon=True).start()
+    sec.audit("service.start", "ok", "system", "", "serving " + ("https" if SERVING_HTTPS else "http") + f" on port {port}")
     srv.serve_forever()
 
 
