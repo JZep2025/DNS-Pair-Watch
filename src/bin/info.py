@@ -639,6 +639,44 @@ if shutil.which("docker"):
             cont.append({"name": f_[0], "image": f_[1], "status": f_[2], "compose": f_[3]})
 info["containers"] = cont
 
+# ---- nebula-sync: where it sends to, how often, and how its last sync went. Passwords are never read out.
+neb = None
+for c in cont:
+    if "nebula-sync" in c["image"].lower():
+        neb = {"name": c["name"], "status": c["status"]}
+        break
+if neb is None and shutil.which("docker"):
+    for line in sh("docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}'", timeout=20).splitlines():
+        f_ = line.split("|")
+        if len(f_) == 3 and "nebula-sync" in f_[1].lower():
+            neb = {"name": f_[0], "status": f_[2]}
+            break
+if neb:
+    env = {}
+    try:
+        for kv in json.loads(sh(f"docker inspect -f '{{{{json .Config.Env}}}}' {shlex.quote(neb['name'])}") or "[]"):
+            k, _, v = kv.partition("=")
+            env[k] = v
+    except ValueError:
+        pass
+    hosts = lambda v: [x.split("|")[0].strip() for x in v.split(",") if x.strip()]
+    neb["running"] = neb["status"].startswith("Up")
+    neb["cron"] = env.get("CRON", "")
+    neb["full"] = env.get("FULL_SYNC", "").lower() == "true"
+    neb["primary"] = (hosts(env.get("PRIMARY", "")) or [""])[0]
+    neb["replicas"] = hosts(env.get("REPLICAS", ""))
+    stamp = lambda l: int(datetime.datetime.fromisoformat(l.split()[0][:19] + "+00:00").timestamp())
+    for line in sh(f"docker logs -t --tail 500 {shlex.quote(neb['name'])} 2>&1", timeout=20).splitlines():
+        try:
+            if "Sync completed" in line:
+                neb["last_ok"] = stamp(line)
+            elif "Sync failed" in line or re.search(r' (ERR|FTL) |"level":"(error|fatal)"', line):
+                neb["last_fail"] = stamp(line)
+                neb["last_error"] = re.sub(r'\|[^ ,"]+', "|***", line.split(" ", 1)[-1])[:160]
+        except ValueError:
+            pass
+info["nebula"] = neb
+
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:
     json.dump(info, f)

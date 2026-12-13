@@ -1,5 +1,10 @@
 # Changes
 
+## Version 22, 13 December 2026
+
+* A Sync now button on the Pi that runs nebula-sync copies its settings, lists and local DNS records to the other Pi at once, waits for nebula-sync to confirm the sync and checks that the other Pi still answers DNS.
+* A Pi-hole sync row on both cards: when the last sync worked or failed, which Pi sends to which, and the schedule in words. Passwords from the nebula-sync settings are never read out.
+
 ## Version 21, 13 December 2026
 
 * The query counts follow the period you pick at the top. Queries, blocked queries, the top blocked domains and the busiest devices are counted live from Pi-hole's own query database on each Pi, refresh every 15 seconds, and roll over to the new number with a short highlight when they change.

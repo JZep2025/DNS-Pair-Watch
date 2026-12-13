@@ -2,7 +2,7 @@
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a maintenance task the dashboard asked for (started by dnspairwatch-action.path as root):
-# pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, reboot or backup.
+# pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, nebula-sync, reboot or backup.
 # Every task that can interrupt DNS only starts when the other Pi answers DNS, so the network is never left without one.
 . /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
@@ -31,7 +31,7 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|reboot|backup) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup) ;; *) exit 0 ;; esac
 start=$(date +%s)
 if [ "$action" != backup ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
@@ -134,6 +134,36 @@ case "$action" in
       sleep 15
       probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
       [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
+    ;;
+  nebula-sync)
+    # nebula-sync syncs once every time it starts, before its schedule begins, so a restart is a sync now.
+    # "Sync completed" in its log means it worked. A failed first sync stops the program with an error.
+    : > "$LOG"
+    NC=$(docker ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | awk 'tolower($2) ~ /nebula-sync/ { print $1; exit }')
+    if [ -z "$NC" ]; then
+      st=failed; note="there is no nebula-sync container on this machine"
+    else
+      since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      docker restart "$NC" >> "$LOG" 2>&1
+      st=failed; note="nebula-sync did not report a finished sync within 3 minutes, see $LOG"
+      for k in $(seq 1 90); do
+        sleep 2
+        out=$(docker logs --since "$since" "$NC" 2>&1)
+        if grep -q "Sync completed" <<< "$out"; then st=done; note="sync from this Pi to its replicas completed"; break; fi
+        err=$(grep -E ' (ERR|FTL) |"level":"(error|fatal)"|Sync failed' <<< "$out" | tail -n 1 | sed -E 's/\|[^ ,"]+/|***/g' | cut -c 1-160)
+        if [ -n "$err" ]; then note="nebula-sync failed: $err"; break; fi
+        if [ "$(grep -c 'Starting nebula-sync' <<< "$out")" -gt 1 ] || [ "$(docker inspect -f '{{.State.Status}}' "$NC" 2>/dev/null)" = exited ]; then
+          note="nebula-sync stopped before finishing the sync, see $LOG"; break
+        fi
+      done
+      docker logs --since "$since" "$NC" 2>&1 | sed -E 's/\|[^ ,"]+/|***/g' >> "$LOG"
+      if [ "$st" = done ] && [ -n "$peer" ]; then
+        # a full sync restarts Pi-hole on the replica, so wait until it answers again
+        ok=
+        for k in $(seq 1 15); do probe "$peer" && { ok=1; break; }; sleep 2; done
+        [ -n "$ok" ] || { st=failed; note="the sync completed, but the other Pi ($peer) is not answering DNS 30 seconds later"; }
+      fi
     fi
     ;;
   proxy-servers)

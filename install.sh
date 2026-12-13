@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 21 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 22 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -19,7 +19,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=21
+VERSION=22
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -251,7 +251,7 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "reboot", "backup"}
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup"}
 NO_PEER = {"backup", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
@@ -1554,6 +1554,44 @@ if shutil.which("docker"):
             cont.append({"name": f_[0], "image": f_[1], "status": f_[2], "compose": f_[3]})
 info["containers"] = cont
 
+# ---- nebula-sync: where it sends to, how often, and how its last sync went. Passwords are never read out.
+neb = None
+for c in cont:
+    if "nebula-sync" in c["image"].lower():
+        neb = {"name": c["name"], "status": c["status"]}
+        break
+if neb is None and shutil.which("docker"):
+    for line in sh("docker ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}'", timeout=20).splitlines():
+        f_ = line.split("|")
+        if len(f_) == 3 and "nebula-sync" in f_[1].lower():
+            neb = {"name": f_[0], "status": f_[2]}
+            break
+if neb:
+    env = {}
+    try:
+        for kv in json.loads(sh(f"docker inspect -f '{{{{json .Config.Env}}}}' {shlex.quote(neb['name'])}") or "[]"):
+            k, _, v = kv.partition("=")
+            env[k] = v
+    except ValueError:
+        pass
+    hosts = lambda v: [x.split("|")[0].strip() for x in v.split(",") if x.strip()]
+    neb["running"] = neb["status"].startswith("Up")
+    neb["cron"] = env.get("CRON", "")
+    neb["full"] = env.get("FULL_SYNC", "").lower() == "true"
+    neb["primary"] = (hosts(env.get("PRIMARY", "")) or [""])[0]
+    neb["replicas"] = hosts(env.get("REPLICAS", ""))
+    stamp = lambda l: int(datetime.datetime.fromisoformat(l.split()[0][:19] + "+00:00").timestamp())
+    for line in sh(f"docker logs -t --tail 500 {shlex.quote(neb['name'])} 2>&1", timeout=20).splitlines():
+        try:
+            if "Sync completed" in line:
+                neb["last_ok"] = stamp(line)
+            elif "Sync failed" in line or re.search(r' (ERR|FTL) |"level":"(error|fatal)"', line):
+                neb["last_fail"] = stamp(line)
+                neb["last_error"] = re.sub(r'\|[^ ,"]+', "|***", line.split(" ", 1)[-1])[:160]
+        except ValueError:
+            pass
+info["nebula"] = neb
+
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:
     json.dump(info, f)
@@ -1590,7 +1628,7 @@ cat > /usr/local/bin/dnspairwatch-action <<'DPW_ACTION'
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 # Runs a maintenance task the dashboard asked for (started by dnspairwatch-action.path as root):
-# pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, reboot or backup.
+# pihole-up, apt-update, apt-upgrade, eeprom-update, docker-update, dpw-update, nebula-sync, reboot or backup.
 # Every task that can interrupt DNS only starts when the other Pi answers DNS, so the network is never left without one.
 . /usr/local/lib/dnspairwatch/common.sh
 D=/var/lib/dnspairwatch
@@ -1619,7 +1657,7 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|reboot|backup) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup) ;; *) exit 0 ;; esac
 start=$(date +%s)
 if [ "$action" != backup ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
@@ -1722,6 +1760,36 @@ case "$action" in
       sleep 15
       probe 127.0.0.1 || { st=failed; note="DNS is not answering after the container update, see $LOG"; }
       [ "$st" = done ] && note="$n Docker Compose project(s) updated"
+    fi
+    ;;
+  nebula-sync)
+    # nebula-sync syncs once every time it starts, before its schedule begins, so a restart is a sync now.
+    # "Sync completed" in its log means it worked. A failed first sync stops the program with an error.
+    : > "$LOG"
+    NC=$(docker ps -a --format '{{.Names}} {{.Image}}' 2>/dev/null | awk 'tolower($2) ~ /nebula-sync/ { print $1; exit }')
+    if [ -z "$NC" ]; then
+      st=failed; note="there is no nebula-sync container on this machine"
+    else
+      since=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+      docker restart "$NC" >> "$LOG" 2>&1
+      st=failed; note="nebula-sync did not report a finished sync within 3 minutes, see $LOG"
+      for k in $(seq 1 90); do
+        sleep 2
+        out=$(docker logs --since "$since" "$NC" 2>&1)
+        if grep -q "Sync completed" <<< "$out"; then st=done; note="sync from this Pi to its replicas completed"; break; fi
+        err=$(grep -E ' (ERR|FTL) |"level":"(error|fatal)"|Sync failed' <<< "$out" | tail -n 1 | sed -E 's/\|[^ ,"]+/|***/g' | cut -c 1-160)
+        if [ -n "$err" ]; then note="nebula-sync failed: $err"; break; fi
+        if [ "$(grep -c 'Starting nebula-sync' <<< "$out")" -gt 1 ] || [ "$(docker inspect -f '{{.State.Status}}' "$NC" 2>/dev/null)" = exited ]; then
+          note="nebula-sync stopped before finishing the sync, see $LOG"; break
+        fi
+      done
+      docker logs --since "$since" "$NC" 2>&1 | sed -E 's/\|[^ ,"]+/|***/g' >> "$LOG"
+      if [ "$st" = done ] && [ -n "$peer" ]; then
+        # a full sync restarts Pi-hole on the replica, so wait until it answers again
+        ok=
+        for k in $(seq 1 15); do probe "$peer" && { ok=1; break; }; sleep 2; done
+        [ -n "$ok" ] || { st=failed; note="the sync completed, but the other Pi ($peer) is not answering DNS 30 seconds later"; }
+      fi
     fi
     ;;
   proxy-servers)
@@ -1893,11 +1961,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=21" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=21">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=21">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=21">
-<link rel="manifest" href="manifest.json?v=21">
+<link rel="icon" href="favicon.ico?v=22" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=22">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=22">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=22">
+<link rel="manifest" href="manifest.json?v=22">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -2158,7 +2226,7 @@ let st = [emptyState(), emptyState()];
 const qstats = [null, null];        // live query counts for the chosen period, one per Pi
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
-const APP_VERSION = "21", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "22", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -2189,7 +2257,7 @@ async function loadConfig() {
 const PINKEY = "dpw-pin";
 const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -2343,6 +2411,20 @@ function cards(now) {
       if (!v.length) return "–";
       return v.map(x => x.latest && x.latest !== x.cur ? `${esc(x.name)} ${esc(x.cur)} <span class="hot">→ ${esc(x.latest)}</span>` : `${esc(x.name)} ${esc(x.cur)}`).join("<br>");
     }],
+    ["Pi-hole sync", c => {
+      const n = c.inf.nebula, o = (st[1 - c.i].info || {}).nebula, me = c.inf.ip || c.p.ip;
+      const when = ts => `${fmtTime(ts)} (${fmtDur(now - ts)} ago)`;
+      const last = x => x.last_ok && (!x.last_fail || x.last_ok >= x.last_fail) ? `<span class="ok">last sync ${when(x.last_ok)}</span>`
+        : x.last_fail ? `<span class="bad">last sync failed ${when(x.last_fail)}</span>${x.last_error ? `<br><span class="muted">${esc(x.last_error)}</span>` : ""}`
+        : `<span class="muted">no sync in its recent log</span>`;
+      if (n) {
+        const to = (n.replicas || []).map(u => u.replace(/^https?:\/\//, "").replace(/\/.*$/, "")).join(", ");
+        return (n.running ? "" : `<span class="bad">nebula-sync is not running</span><br>`) + last(n) +
+          `<br><span class="muted">sends ${n.full ? "everything" : "the chosen parts"} to ${esc(to || "no replica")}, ${esc(cronText(n.cron))}</span>`;
+      }
+      if (o && me && (o.replicas || []).some(u => u.includes(me))) return last(o) + `<br><span class="muted">receives from ${esc(PIS[1 - c.i].name)} through nebula-sync</span>`;
+      return `<span class="muted">no nebula-sync seen</span>`;
+    }],
     ["System packages", c => {
       if (!c.has) return "–";
       const n = c.last.os > 0 ? `<span class="warn">${c.last.os} waiting</span>` : `<span class="ok">up to date</span>`;
@@ -2371,7 +2453,7 @@ function cards(now) {
       const dpw = `<button class="gbtn abtn" data-pi="${c.i}" data-act="dpw-update" ${off || mine || !newerRelease(c) ? "disabled" : ""}>Update dashboard</button>`;
       return `<span class="btnrow">${btn("pihole-up", "Upgrade Pi-hole", docker || !(c.last.ph > 0))}${btn("apt-update", "Check for updates")}${btn("apt-upgrade", "Install system updates", !(c.last.os > 0))}` +
         (ee ? btn("eeprom-update", "Update boot firmware", ee.state !== "update available") : "") +
-        (composed ? btn("docker-update", "Update containers") : "") + dpw + `${btn("reboot", "Restart")}</span>` +
+        (composed ? btn("docker-update", "Update containers") : "") + (c.inf.nebula ? btn("nebula-sync", "Sync now", !c.inf.nebula.running && !/^Exited/.test(c.inf.nebula.status || "")) : "") + dpw + `${btn("reboot", "Restart")}</span>` +
         (docker && c.last.ph > 0 ? `<br><span class="muted">Pi-hole runs in Docker, update it by pulling a new image</span>` : "") +
         (nopeer ? `<br><span class="muted">set up the other Pi first, these tasks need it to answer DNS meanwhile</span>` : other && !mine ? `<br><span class="muted">waiting for the other Pi to finish</span>` : "");
     }],
@@ -2552,6 +2634,18 @@ async function loadStats(i) {
   }
 }
 const nf = n => Math.round(n).toLocaleString("en-GB");
+// a nebula-sync CRON schedule in words, for the common shapes
+function cronText(c) {
+  if (!c) return "no schedule, syncs only when started";
+  const f = c.trim().split(/\s+/);
+  if (f.length !== 5) return `schedule ${c}`;
+  const [mi, h, dom, mon, dow] = f, rest = dom === "*" && mon === "*" && dow === "*";
+  if (rest && /^\d+$/.test(mi) && h === "*") return `every hour at minute ${mi}`;
+  if (rest && /^\*\/\d+$/.test(mi) && h === "*") return `every ${mi.slice(2)} minutes`;
+  if (rest && /^\d+$/.test(mi) && /^\*\/\d+$/.test(h)) return `every ${h.slice(2)} hours`;
+  if (rest && /^\d+$/.test(mi) && /^\d+$/.test(h)) return `every day at ${h.padStart(2, "0")}:${mi.padStart(2, "0")}`;
+  return `schedule ${c}`;
+}
 const liveNum = (k, v, cls) => `<b class="live${cls ? " " + cls : ""}" data-k="${esc(k)}" data-v="${v}">${nf(shown[k] != null ? shown[k] : v)}</b>`;
 function paintStats(i) {
   const box = id => document.getElementById(`sq-${i}-${id}`);
@@ -2904,6 +2998,7 @@ const ACTION_CONFIRM = {
   "apt-upgrade": (p, o) => `Install all system updates on ${p.name} now?\n\nThis runs apt full-upgrade and can take several minutes. It only starts if ${o.name} is answering DNS. Some updates need a restart afterwards, the card will say so.`,
   "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
   "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
+  "nebula-sync": (p, o) => `Sync ${p.name} to its replicas with nebula-sync now?\n\nIt restarts the nebula-sync container, which copies the settings, lists and local DNS records from ${p.name} to ${o.name} at once instead of waiting for its schedule. Pi-hole on ${o.name} may pause for a few seconds while the copy is applied. It only starts if ${o.name} is answering DNS.`,
   "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, PIN and history. DNS is not affected. Update the other Pi afterwards too.`,
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
@@ -3301,6 +3396,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td><ul><li>PIN</li><li>Same checks as above</li></ul></td></tr>
   <tr><td>Install system updates</td><td>Runs a full system upgrade and keeps your configuration files.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Says when a restart is needed</li></ul></td></tr>
   <tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, installs newer boot firmware on the chip on the board, which happens during a restart. Shown only when an update is available.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr>
+  <tr><td>Sync now</td><td>Shown on the Pi that runs nebula-sync. Restarts the nebula-sync container, which copies the settings, lists and local DNS records to the other Pi at once instead of waiting for its schedule. The card shows when the last sync worked, where it sends to and how often.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Waits for nebula-sync to report the sync completed</li><li>Checks that the other Pi answers DNS afterwards</li></ul></td></tr>
   <tr><td>Update containers</td><td>Pulls newer images for every Docker container managed by Docker Compose on that machine, for example nebula-sync or Pi-hole itself, and restarts the ones that changed.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr>
   <tr><td>Update dashboard</td><td>Downloads the latest DNS Pair Watch release from GitHub and installs it on that Pi, keeping settings, PIN, history and backups. Enabled when a newer release exists.</td><td><ul><li>PIN</li><li>Checks that the download is a DNS Pair Watch installer before running it</li><li>DNS is not affected</li></ul></td></tr>
   <tr><td>Proxy servers, Apply</td><td>Changes which of the encrypted servers dnscrypt-proxy may use. Only servers already defined in its configuration can be ticked. dnscrypt-proxy itself sends most questions to the two fastest servers it may use, so a slower one mostly serves as a spare.</td><td><ul><li>PIN</li><li>Starts only when the other Pi answers DNS</li><li>Puts the previous list back if DNS does not answer afterwards</li></ul></td></tr>
@@ -4411,7 +4507,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "21", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "22", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given
