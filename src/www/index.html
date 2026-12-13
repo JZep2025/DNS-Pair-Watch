@@ -235,7 +235,7 @@
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
     <a href="help.html" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
-  <label class="langpick notr"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option></select></label>
+  <label class="langpick"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option></select></label>
   <div class="theme" id="theme" role="group" aria-label="Colour theme">
     <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
   </div>
@@ -287,7 +287,7 @@
         <button type="button" class="gbtn" id="setclose">Close</button>
       </div>
     </form>
-    <div class="note" id="setmsg">Saving needs an admin. Save to both Pis so they show the same dashboard.</div>
+    <div class="note" id="setmsg">Saving needs an admin. Save to every Pi so they all show the same dashboard.</div>
   </section>
 
   <section class="panel" id="signpanel" hidden>
@@ -299,7 +299,7 @@
       <button type="submit" class="gbtn">Sign in</button>
       <button type="button" class="gbtn" id="signclose">Close</button>
     </form>
-    <div class="note" id="signmsg">Signs you in on both Pis for 12 hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.</div>
+    <div class="note" id="signmsg">Signs you in on every Pi for 12 hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.</div>
   </section>
 
   <section class="panel" id="pwpanel" hidden>
@@ -311,7 +311,7 @@
       <button type="submit" class="gbtn">Change password</button>
       <button type="button" class="gbtn" id="pwclose">Close</button>
     </form>
-    <div class="note" id="pwmsg">At least 8 characters. It changes on both Pis, then you sign in again.</div>
+    <div class="note" id="pwmsg">At least 8 characters. It changes on every Pi, then you sign in again.</div>
     <h3 style="margin-top:18px">Two factor sign in</h3>
     <div id="mfastate" class="note"></div>
     <div id="mfasetup" hidden>
@@ -342,7 +342,7 @@
       <button type="submit" class="gbtn">Add or change</button>
       <button type="button" class="gbtn" id="userclose">Close</button>
     </form>
-    <div class="note" id="usermsg">Saved on both Pis, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.</div>
+    <div class="note" id="usermsg">Saved on every Pi, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.</div>
   </section>
 
   <section class="panel" id="auditpanel" hidden>
@@ -363,7 +363,7 @@
       <fieldset class="wide"><legend>When to send</legend>
         <label class="chk"><input type="checkbox" id="a_on"> Send alerts</label>
         <label class="chk"><input type="checkbox" id="a_e_dns"> DNS stops answering on a Pi</label>
-        <label class="chk"><input type="checkbox" id="a_e_peer"> The other Pi stops answering DNS</label>
+        <label class="chk"><input type="checkbox" id="a_e_peer"> Another Pi stops answering DNS</label>
         <label class="chk"><input type="checkbox" id="a_e_vip"> The shared address moves to another Pi</label>
         <label class="chk"><input type="checkbox" id="a_e_hot"> A Pi runs hotter than the alarm line</label>
         <label class="chk"><input type="checkbox" id="a_e_sync"> nebula-sync fails</label>
@@ -402,12 +402,12 @@
         <div class="note">Free for personal use. Send "I allow callmebot to send me messages" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.</div>
       </fieldset>
       <div class="wide pinform">
-        <button type="submit" class="gbtn">Save to both Pis</button>
+        <button type="submit" class="gbtn">Save to every Pi</button>
         <button type="button" class="gbtn" id="alerttest">Send a test</button>
         <button type="button" class="gbtn" id="alertclose">Close</button>
       </div>
     </form>
-    <div class="note" id="alertmsg">Each Pi watches itself and the other one, so an alert still comes when one Pi is down. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.</div>
+    <div class="note" id="alertmsg">Each Pi watches itself and the others, so an alert still comes when one Pi is down, and only one Pi sends it. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.</div>
   </section>
 
   <section class="panel" id="bkpanel" hidden>
@@ -434,7 +434,7 @@
       <button type="button" class="gbtn" id="reppdf">Download PDF</button>
       <button type="button" class="gbtn" id="repclose">Close</button>
     </div>
-    <div id="repbox" class="note">DNS availability of the pair, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Both Pis must be reachable for a complete report.</div>
+    <div id="repbox" class="note">DNS availability of your Pis, per site when there are several, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Every Pi must be reachable for a complete report.</div>
   </section>
 
   <section class="panel" id="mtpanel" hidden>
@@ -444,7 +444,7 @@
         <label class="chk"><input type="checkbox" id="m_on"> Update automatically in this window</label>
         <label>Day <select id="m_day"><option value="daily">every day</option><option value="mon">Monday</option><option value="tue">Tuesday</option><option value="wed">Wednesday</option><option value="thu">Thursday</option><option value="fri">Friday</option><option value="sat">Saturday</option><option value="sun">Sunday</option></select></label>
         <label>Start, local time of the Pis <input type="text" id="m_time" placeholder="03:00" pattern="[0-2][0-9]:[0-5][0-9]"></label>
-        <label>The Pi that serves the network starts this many minutes later <input type="number" id="m_off" min="20" max="240"></label>
+        <label>Each next Pi of a site starts this many minutes later <input type="number" id="m_off" min="20" max="240"></label>
       </fieldset>
       <fieldset><legend>What, after a configuration backup</legend>
         <label class="chk"><input type="checkbox" data-t="apt-upgrade"> System updates</label>
@@ -454,9 +454,9 @@
         <label class="chk"><input type="checkbox" data-t="dpw-update"> DNS Pair Watch itself, signed releases only</label>
         <label class="chk"><input type="checkbox" id="m_restart"> Restart when the updates need it</label>
       </fieldset>
-      <div class="wide pinform"><button type="submit" class="gbtn">Save to both Pis</button><button type="button" class="gbtn" id="mtclose">Close</button></div>
+      <div class="wide pinform"><button type="submit" class="gbtn">Save to every Pi</button><button type="button" class="gbtn" id="mtclose">Close</button></div>
     </form>
-    <div class="note">The Pi that does not serve the network goes first. The other starts later and only if the first finished in good health and answers DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.</div>
+    <div class="note">At each site the Pis go one after the other, the one serving the network last. Each starts only when the Pis before it finished in good health and answer DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.</div>
     <div class="note" id="mtmsg"></div>
   </section>
 
@@ -488,13 +488,13 @@
         <div class="note" id="i_tok"></div>
         <div class="pinform"><button type="button" class="gbtn" id="i_newtok">Make a new metrics token</button></div>
       </fieldset>
-      <div class="wide pinform"><button type="submit" class="gbtn">Save to both Pis</button><button type="button" class="gbtn" id="intclose">Close</button></div>
+      <div class="wide pinform"><button type="submit" class="gbtn">Save to every Pi</button><button type="button" class="gbtn" id="intclose">Close</button></div>
     </form>
     <div class="note" id="intmsg"></div>
   </section>
 
   <section class="panel" id="driftpanel" hidden>
-    <h3>What differs between the two Pis</h3>
+    <h3>What differs between the Pis</h3>
     <div id="driftbox"></div>
     <div class="note">nebula-sync copies the master to the backup. If something stays different after a sync, it is usually set on the backup by hand, or nebula-sync does not copy that part.</div>
     <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="driftclose">Close</button></div>
@@ -1365,7 +1365,7 @@ $("intform").addEventListener("submit", async e => {
   $("intmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
 });
 $("i_newtok").onclick = async () => {
-  if (!confirm("Make a new metrics token on both Pis? A token made earlier stops working.")) return;
+  if (!confirm("Make a new metrics token on every Pi? A token made earlier stops working.")) return;
   const out = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base || !can("admin", i)) return "";
     try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "metrics-token" }) });
@@ -1438,7 +1438,7 @@ $("hilist").addEventListener("click", async e => {
   if (rest && confirm(`Restore the settings saved then on ${PIS[i].name}? The current settings are kept as a version first, so you can go back.`)) {
     const r = await api(i, "/api/settings/rollback", { id: rest.dataset.id }); if (!r) return;
     const b = await r.json().catch(() => ({}));
-    $("himsg").innerHTML = r.ok ? `<span class="ok">Restored ${esc(b.applied.join(", "))} on ${esc(PIS[i].name)}.</span> Restore the same on the other Pi, or import an exported file there, so both stay alike.` + (b.restart ? " The dashboard restarts with the restored connection settings." : "")
+    $("himsg").innerHTML = r.ok ? `<span class="ok">Restored ${esc(b.applied.join(", "))} on ${esc(PIS[i].name)}.</span> Restore the same on the other Pis, or import an exported file there, so they all stay alike.` + (b.restart ? " The dashboard restarts with the restored connection settings." : "")
       : `<span class="bad">${esc(b.error || "refused")}</span>`;
     hiLoad(); load();
   }
@@ -1448,7 +1448,7 @@ $("hiimport").onchange = async e => {
   const f = e.target.files[0]; if (!f) return;
   let bundle;
   try { bundle = JSON.parse(await f.text()); } catch (err) { $("himsg").innerHTML = `<span class="bad">That file is not a settings file.</span>`; return; }
-  if (!confirm(`Apply the settings from ${f.name} to both Pis? Each Pi keeps its current settings as a version first.`)) return;
+  if (!confirm(`Apply the settings from ${f.name} to every Pi? Each Pi keeps its current settings as a version first.`)) return;
   const res = await postBoth("/api/settings/import", { bundle });
   $("himsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "applied " + esc(r.b.applied.join(", ")) : esc(r.text)}</span>`).join(" · ");
   e.target.value = ""; hiLoad(); load();
@@ -1486,7 +1486,7 @@ function qChart() {
   el.innerHTML = s;
   const tot = rows.reduce((a, r) => a + r[1][0], 0), blk = rows.reduce((a, r) => a + r[1][1], 0);
   lg.innerHTML = `<span><i style="background:var(--s0)"></i>allowed</span><span><i style="background:var(--bad)"></i>blocked</span>` +
-    `<span>${nf(tot)} queries, ${nf(blk)} blocked (${tot ? (100 * blk / tot).toFixed(1) : 0}%), per ${step === 3600 ? "hour" : "day"}, both Pis together</span>`;
+    `<span>${nf(tot)} queries, ${nf(blk)} blocked (${tot ? (100 * blk / tot).toFixed(1) : 0}%), per ${step === 3600 ? "hour" : "day"}, all Pis together</span>`;
   const svg = el.querySelector("svg");
   svg.addEventListener("mousemove", ev => {
     const b = svg.getBoundingClientRect(), ts = from + ((ev.clientX - b.left) / b.width * W - L) / (W - L - R) * (to - from);
@@ -1671,7 +1671,7 @@ function driftDetail() {
     }).join("");
     return parts ? `<h4>${DRIFT_NAMES[k]}</h4><ul>${parts}</ul>` : "";
   }).join("");
-  return out || `<span class="muted">The details are not available yet. They arrive with the next reading of both Pis, at most 5 minutes after the update.</span>`;
+  return out || `<span class="muted">The details are not available yet. They arrive with the next reading of every Pi, at most 5 minutes after the update.</span>`;
 }
 // the kinds of settings that differ between the Pis that reported them, or null while fewer than two did
 function driftKinds() {
@@ -1849,7 +1849,7 @@ let signWait = null;
 function askSignIn(msg) {
   ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
-  $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
+  $("signmsg").textContent = msg || "Signs you in on every Pi for 12 hours.";
   $("su").focus();
   if (signWait) signWait(false);
   return new Promise(res => { signWait = res; });
@@ -1924,15 +1924,15 @@ async function download(i, path, name) {
 }
 
 const ACTION_CONFIRM = {
-  "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the other Pi only after this one shows done.`,
+  "pihole-up": (p, o) => `Upgrade Pi-hole on ${p.name} now?\n\nIts DNS stops for a minute or two while ${o.name} answers. It only starts if ${o.name} is answering DNS. Upgrade the next Pi only after this one shows done.`,
   "apt-update": (p, o) => `Check for system updates on ${p.name}?\n\nThis only refreshes the package lists, nothing is installed.`,
   "apt-upgrade": (p, o) => `Install all system updates on ${p.name} now?\n\nThis runs apt full-upgrade and can take several minutes. It only starts if ${o.name} is answering DNS. Some updates need a restart afterwards, the card will say so.`,
   "eeprom-update": (p, o) => `Update the boot firmware of ${p.name} now?\n\nIt writes the new firmware during a restart, so ${p.name} is off the network for about a minute while ${o.name} answers DNS. Do not cut its power during that restart. It only starts if ${o.name} is answering DNS.`,
   "docker-update": (p, o) => `Update the Docker containers on ${p.name} now?\n\nIt pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while ${o.name} answers. It only starts if ${o.name} is answering DNS.`,
   "nebula-sync": (p, o) => `Sync ${p.name} to its replicas with nebula-sync now?\n\nIt restarts the nebula-sync container, which copies the settings, lists and local DNS records from ${p.name} to ${o.name} at once instead of waiting for its schedule. Pi-hole on ${o.name} may pause for a few seconds while the copy is applied. It only starts if ${o.name} is answering DNS.`,
-  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pi afterwards too.`,
+  "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pis afterwards too.`,
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
-  "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
+  "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the next Pi only after this one is back.`,
   "backup": (p, o) => `Make a configuration backup of ${p.name} now?\n\nIt is also copied to every backup destination that is on.`,
   "failover-drill": (p, o) => `Run a failover drill on ${p.name} now?\n\nkeepalived pauses here, so ${o.name} should take over ${sharedOf(PIS.indexOf(p))} within seconds. The drill times how long until DNS answers there, then resumes keepalived here. DNS keeps answering throughout, except for those seconds. It only starts if ${o.name} is answering DNS.`,
   "backup-test": (p, o, d) => `Test the backup destination ${d} from ${p.name}?\n\nA small test file is copied there, checked and removed again.`
@@ -2090,7 +2090,7 @@ async function loadUsers() {
     main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td>` +
       `<td>${u.mfa ? `<span class="ok">on</span> <button type="button" class="linkbtn umfa" data-n="${esc(u.name)}">Reset</button>` : `<span class="muted">off</span>`}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
       `<td><button type="button" class="linkbtn uedit" data-n="${esc(u.name)}" data-r="${esc(u.role)}">Edit</button> <button type="button" class="linkbtn udel" data-n="${esc(u.name)}">Remove</button></td></tr>`).join("") + `</table>` +
-    (differ ? `<div class="warn">The two Pis have different users. Saving a user writes it to both.</div>` : "") +
+    (differ ? `<div class="warn">The Pis have different users. Saving a user writes it to all of them.</div>` : "") +
     (locked.length ? `<div class="warn">Locked after wrong passwords: ${locked.map(l => esc(l.what.replace(/^(user|ip):/, "")) + " until " + fmtClock(l.until)).join(", ")} <button type="button" class="linkbtn" id="unlockall">Unlock now</button></div>` : "");
 }
 async function userChange(body, done) {
@@ -2117,9 +2117,9 @@ $("userform").addEventListener("submit", e => {
 $("userlist").addEventListener("click", async e => {
   const ed = e.target.closest(".uedit"), del = e.target.closest(".udel");
   if (ed) { $("un").value = ed.dataset.n; $("ur").value = ed.dataset.r; $("upw").focus(); }
-  if (del && confirm(`Remove the user ${del.dataset.n} from both Pis?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");
+  if (del && confirm(`Remove the user ${del.dataset.n} from every Pi?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");
   const mr = e.target.closest(".umfa");
-  if (mr && confirm(`Switch off two factor sign in for ${mr.dataset.n} on both Pis? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.`)) userChange({ op: "mfa-reset", name: mr.dataset.n }, "two factor switched off");
+  if (mr && confirm(`Switch off two factor sign in for ${mr.dataset.n} on every Pi? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.`)) userChange({ op: "mfa-reset", name: mr.dataset.n }, "two factor switched off");
   if (e.target.id === "unlockall") {
     await Promise.all((await adminTargets()).map(i => fetch(PIS[i].base + "/api/unlock", { method: "POST", headers: authH(i) }).catch(() => null)));
     loadUsers();

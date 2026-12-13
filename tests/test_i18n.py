@@ -72,7 +72,7 @@ const out = {};
 for (const l of ["de", "fr", "it", "es", "en"]) {
   window.DPW_I18N.set(l);
   out[l] = ["Sign in", "Restart pi-hole now?", "blocklists, groups match", "Queries, last 24 hours",
-            "Upgrade Pi-hole on pi-hole now?\\n\\nIts DNS stops for a minute or two while pi-backup answers. It only starts if pi-backup is answering DNS. Upgrade the other Pi only after this one shows done.",
+            "Upgrade Pi-hole on pi-hole now?\\n\\nIts DNS stops for a minute or two while pi-backup answers. It only starts if pi-backup is answering DNS. Upgrade the next Pi only after this one shows done.",
             "a sentence nobody wrote down"].map(t => window.confirm(t));
   out[l + "_loc"] = window.DPW_LOC();
 }
