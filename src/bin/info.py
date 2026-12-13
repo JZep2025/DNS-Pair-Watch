@@ -698,6 +698,19 @@ if neb:
             pass
 info["nebula"] = neb
 
+# ---- backup destinations: the public half of the key rsync uses, and the cloud remotes rclone knows
+try:
+    targets = json.load(open(os.path.join(BASE, "conf", "backup_targets.json"))).get("targets", [])
+except (OSError, ValueError):
+    targets = []
+key = os.path.join(BASE, "ssh", "id_ed25519")
+if any(t.get("type") == "rsync" for t in targets) and not os.path.exists(key):
+    os.makedirs(os.path.dirname(key), mode=0o700, exist_ok=True)
+    sh(f"ssh-keygen -q -t ed25519 -N '' -C 'dns-pair-watch backup {socket.gethostname()}' -f {key}")
+info["backup_ssh_pub"] = rd(key + ".pub") if os.path.exists(key + ".pub") else ""
+info["rclone_remotes"] = [r.rstrip(":") for r in sh("rclone listremotes 2>/dev/null").split()] if shutil.which("rclone") else None
+info["smbclient"] = bool(shutil.which("smbclient"))
+
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:
     json.dump(info, f)

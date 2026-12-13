@@ -14,9 +14,11 @@ import os
 import re
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 
 BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
 AUTH = os.path.join(BASE, "auth")
@@ -127,7 +129,8 @@ def delete_user(name):
 
 def list_users():
     return [{"name": n, "role": u.get("role"), "created": u.get("created"), "changed": u.get("changed"),
-             "from_pin": bool(u.get("from_pin"))} for n, u in sorted(load_users().items())]
+             "from_pin": bool(u.get("from_pin")), "mfa": bool(u.get("totp")), "recovery_left": len(u.get("recovery", []))}
+            for n, u in sorted(load_users().items())]
 
 
 def _verify(u, password):
@@ -138,6 +141,73 @@ def _verify(u, password):
     return False
 
 
+# ---- two factor sign in: time based codes (RFC 6238) as Microsoft Authenticator, Google Authenticator
+# and most password managers make them, with one time recovery codes for a lost phone
+
+def _b32(secret):
+    return base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+
+
+def totp(secret, counter):
+    h = hmac.new(_b32(secret), struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return "%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def valid_secret(secret):
+    return isinstance(secret, str) and re.fullmatch(r"[A-Z2-7]{32}", secret or "") is not None
+
+
+def _code_ok(u, code, now):
+    """A code from the app, accepted 30 seconds either side and never twice, or a recovery code used once."""
+    code = re.sub(r"\s", "", str(code or ""))
+    if re.fullmatch(r"\d{6}", code):
+        now_c = int(now // 30)
+        for c in (now_c - 1, now_c, now_c + 1):
+            if c > u.get("totp_last", -1) and hmac.compare_digest(totp(u["totp"], c), code):
+                u["totp_last"] = c
+                return True
+        return False
+    h = hashlib.sha256(code.lower().encode()).hexdigest()
+    if h in u.get("recovery", []):
+        u["recovery"].remove(h)
+        return True
+    return False
+
+
+def set_mfa(name, secret, code, recovery):
+    users = load_users()
+    u = users.get(name)
+    if not u:
+        return "no such user"
+    if not valid_secret(secret):
+        return "the secret is not valid"
+    if not isinstance(recovery, list) or len(recovery) != 8 or not all(isinstance(r, str) and re.fullmatch(r"[0-9a-f]{4}-[0-9a-f]{4}", r) for r in recovery):
+        return "eight recovery codes are needed"
+    trial = {"totp": secret}
+    if not _code_ok(trial, code, time.time()):
+        return "the code does not match, check the time on your phone and try the next code"
+    u.update(totp=secret, totp_last=trial["totp_last"], recovery=[hashlib.sha256(r.encode()).hexdigest() for r in recovery])
+    users[name] = u
+    _save(USERS, users)
+    return None
+
+
+def mfa_off(name):
+    users = load_users()
+    if name not in users:
+        return "no such user"
+    for k in ("totp", "totp_last", "recovery"):
+        users[name].pop(k, None)
+    _save(USERS, users)
+    return None
+
+
+def otpauth(name, secret):
+    q = urllib.parse.quote
+    return f"otpauth://totp/{q('DNS Pair Watch')}:{q(name)}?secret={secret}&issuer={q('DNS Pair Watch')}&algorithm=SHA1&digits=6&period=30"
+
+
 # ---- lockout: five wrong passwords lock the user, ten lock the address, each for fifteen minutes
 
 def _locked(locks, key, now):
@@ -145,8 +215,9 @@ def _locked(locks, key, now):
     return bool(e and e.get("until", 0) > now)
 
 
-def login(name, password, ip):
-    """Returns (token, role, None) or (None, None, reason). reason is 'locked' or 'wrong'."""
+def login(name, password, ip, code=None, mfa=True):
+    """Returns (token, role, None) or (None, None, reason): 'locked', 'wrong', 'mfa' when the user has two factor
+    sign in and gave no code yet, or 'mfa_wrong'. With mfa=False only the password is checked, to confirm a change."""
     now = time.time()
     locks = _load(LOCKS, {})
     ku, ki = "user:" + str(name)[:40], "ip:" + ip
@@ -155,6 +226,15 @@ def login(name, password, ip):
     users = load_users()
     u = users.get(name) if isinstance(name, str) else None
     ok = bool(u) and isinstance(password, str) and _verify(u, password)
+    if ok and mfa and u.get("totp") and not code:
+        return None, None, "mfa"
+    if ok and mfa and u.get("totp"):
+        ok = _code_ok(u, code, now)
+        if ok:
+            users[name] = u
+            _save(USERS, users)
+        else:
+            u = None
     if not ok:
         for k, most in ((ku, MAX_FAILS_USER), (ki, MAX_FAILS_IP)):
             e = locks.get(k, {"n": 0})
@@ -164,7 +244,7 @@ def login(name, password, ip):
             locks[k] = e
         _save(LOCKS, locks)
         time.sleep(1)
-        return None, None, "locked" if _locked(locks, ku, now) or _locked(locks, ki, now) else "wrong"
+        return None, None, "locked" if _locked(locks, ku, now) or _locked(locks, ki, now) else ("mfa_wrong" if code and bool(users.get(name, {}).get("totp")) else "wrong")
     locks.pop(ku, None)
     locks.pop(ki, None)
     _save(LOCKS, locks)
@@ -419,6 +499,13 @@ def main(argv):
     if len(argv) == 2 and argv[1] == "verify":
         print(json.dumps(audit_verify()))
         return 0
+    if len(argv) == 3 and argv[1] == "mfa-off":
+        err = mfa_off(argv[2])
+        if err:
+            print(err)
+            return 1
+        audit("mfa.off", "ok", "installer", "", "two factor sign in switched off on the Pi", argv[2])
+        return 0
     if len(argv) == 2 and argv[1] == "unlock":
         unlock_all()
         audit("lockout.clear", "ok", "installer")
@@ -427,7 +514,7 @@ def main(argv):
         for u in list_users():
             print(f"{u['name']:20} {u['role']}")
         return 0
-    print("usage: dpw_sec.py audit EVENT RESULT USER DETAIL TARGET | set-user NAME ROLE | verify | unlock | users")
+    print("usage: dpw_sec.py audit EVENT RESULT USER DETAIL TARGET | set-user NAME ROLE | mfa-off NAME | verify | unlock | users")
     return 2
 
 

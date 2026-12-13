@@ -53,6 +53,7 @@
   <li><a href="#install">Installing</a></li>
   <li><a href="#settings">Settings</a></li>
   <li><a href="#pin">Users, roles and the audit trail</a></li>
+  <li><a href="#backups">Backups in more than one place</a></li>
   <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
@@ -151,6 +152,9 @@
 </table>
 <p>An admin manages users under <b>Users</b>. Every change is saved on both Pis, so the same names and passwords work everywhere. There is always at least one admin, and nobody can remove themselves. Passwords need at least 8 characters and are stored only as salted PBKDF2 hashes. Five wrong passwords lock that user for 15 minutes, and ten from one address lock that address. An admin can lift a lock under <b>Users</b>.</p>
 <p>After the update from version 22 or earlier, sign in as <b>admin</b> with your old PIN. The page then asks you to choose a proper password.</p>
+<h3>Two factor sign in</h3>
+<p>Under <b>My account</b> anyone can add a code from an authenticator app to their password. Microsoft Authenticator works, as do Google Authenticator, 1Password and other apps that show six digit codes. Press <b>Set up two factor sign in</b>, then in Microsoft Authenticator choose <b>Add account</b>, <b>Other account</b> and scan the code on the screen, or choose <b>Enter code manually</b> and type the key shown under it. Type the code the app shows to switch it on. It is stored on both Pis.</p>
+<p>The page then shows eight recovery codes, once. Keep them somewhere safe: each one signs you in once in place of a code if you lose your phone. A code from the app is accepted only once and only for about a minute, and wrong codes count towards the lockout like wrong passwords. An admin can switch two factor sign in off for someone under <b>Users</b>, and on the Pi itself <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off NAME</code> does the same.</p>
 <h3>The audit trail</h3>
 <p>Each Pi records every sign in, failed sign in and lock, every task with who asked for it and how it ended, every settings, user and certificate change, every backup download and every update. Each entry carries the hash of the one before it, so changing, removing or inserting an entry breaks the chain from that point. <b>Audit trail</b> shows the newest 300 entries with the result of that check, and exports the whole record as CSV or JSON lines for your own archive. Keep regular exports somewhere else: someone with full administrator rights on the Pi could rewrite the whole chain, but not the copies you already hold.</p>
 <h3>Forgotten password or locked out</h3>
@@ -195,6 +199,19 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <p>Below the cards, <b>Noisy devices in this period</b> lists any device that asks for the same blocked name hundreds of times a day, and any device that looks up every address on your network by name, which is what a network scanner does. Each line says what usually causes it and what to do. Click a device, here or under Busiest devices, to see the names it asked for most and how many were blocked.</p>
 <h3>Lists on both Pis</h3>
 <p>The top panel compares the blocklists, allow and deny rules, groups, local DNS records and DNS servers of the two Pis. When they differ, <b>show what</b> lists every entry that only one Pi has.</p>
+
+<h2 id="backups">Backups in more than one place</h2>
+<p>Each Pi keeps its last 14 configuration backups on its own disk. That copy dies with the disk, so an admin can add up to six more destinations under <b>Backups</b>. Every backup, the nightly one at 03:30 and <b>Back up now</b>, is copied to each destination that is on, and every copy is checked after it arrives. The card shows where the last copy went and when. <b>Test</b> sends a small file, checks it and removes it again. Each destination keeps the newest copies of each Pi, 30 unless you choose otherwise, so both Pis can share one folder.</p>
+<table>
+  <tr><th>Destination</th><th>How to set it up</th></tr>
+  <tr><td>NAS share (SMB)</td><td><ul><li>Make a shared folder on the NAS, for example backup, and a NAS user that may write to it</li><li>Enter the NAS address, the share, a folder inside it, the user and the password</li></ul></td></tr>
+  <tr><td>Another machine (rsync over ssh)</td><td><ul><li>Save the destination once, then open Backups again: it shows each Pi's own key</li><li>Add that line to <code>~/.ssh/authorized_keys</code> of the user on that machine, then press Test</li></ul></td></tr>
+  <tr><td>Cloud (rclone)</td><td><ul><li>On the Pi: <code>sudo apt install rclone</code>, then <code>sudo rclone config</code> and create a remote</li><li>For SharePoint or OneDrive choose onedrive. The Pi has no browser, so answer No to auto config and run <code>rclone authorize "onedrive"</code> on your Mac, sign in, and paste the result back</li><li>For SharePoint choose the site and its document library when rclone asks</li><li>Enter the remote's name and a folder here. Google Drive, Dropbox, S3, Backblaze and many more work the same way</li></ul></td></tr>
+  <tr><td>A folder on this Pi</td><td><ul><li>A USB stick or second disk mounted under /mnt or /media</li><li>Protects against a corrupted file, not against losing the Pi</li></ul></td></tr>
+</table>
+<p>Tick <b>Encrypt before it leaves the Pi</b> for any destination you do not fully control, such as a cloud service. The copy is then encrypted with AES 256 and your passphrase, and can be opened only with that passphrase:</p>
+<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<p>Keep the passphrase somewhere other than the Pis. Passwords and passphrases stay on the Pis and show as stars on the page. Every copy, test and failure is written to the audit trail.</p>
 
 <h2 id="alerts">Alerts</h2>
 <p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>

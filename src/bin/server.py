@@ -30,6 +30,8 @@ LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
 sys.path.insert(0, LIB)
 import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the private CA
 import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill down
+import dpw_backup as bkp  # noqa: E402  backup destinations
+import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -42,8 +44,8 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup"}
-NO_PEER = {"backup", "dpw-update"}      # tasks that cannot interrupt DNS
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup", "backup-test"}
+NO_PEER = {"backup", "backup-test", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
 
@@ -648,12 +650,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 s = sec.session(self._token())
                 users = sec.load_users()
                 return self._json(200, {"user": s["user"], "role": s["role"], "expires": s["expires"],
-                                        "from_pin": bool(users.get(s["user"], {}).get("from_pin"))} if s else
+                                        "from_pin": bool(users.get(s["user"], {}).get("from_pin")),
+                                        "mfa": bool(users.get(s["user"], {}).get("totp")),
+                                        "recovery_left": len(users.get(s["user"], {}).get("recovery", []))} if s else
                                   {"user": None, "have_users": bool(users)})
             if u.path == "/api/users":
                 if not self._auth("admin"):
                     return
                 return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path == "/api/backup-targets":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, bkp.masked(bkp.load_targets()))
             if u.path == "/api/alerts":
                 if not self._auth("admin"):
                     return
@@ -721,12 +729,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def _login(self, body):
-        name, pw = body.get("user", ""), body.get("password", "")
-        token, role, why = sec.login(name, pw, self._ip())
+        name, pw, code = body.get("user", ""), body.get("password", ""), body.get("code")
+        token, role, why = sec.login(name, pw, self._ip(), code)
         if not token:
-            sec.audit("login", "locked" if why == "locked" else "failed", str(name)[:40], self._ip())
+            if why == "mfa":
+                return self._json(401, {"mfa": True, "error": "Enter the code from your authenticator app"})
+            sec.audit("login", "locked" if why == "locked" else "failed", str(name)[:40], self._ip(),
+                      "wrong two factor code" if why == "mfa_wrong" else "")
             return self._json(429 if why == "locked" else 401,
-                              {"error": "Too many wrong attempts, try again in 15 minutes" if why == "locked" else "Wrong user name or password"})
+                              {"error": "Too many wrong attempts, try again in 15 minutes" if why == "locked"
+                               else "That code is not right, wait for the next one" if why == "mfa_wrong" else "Wrong user name or password",
+                               "mfa": why == "mfa_wrong"})
         sec.audit("login", "ok", name, self._ip(), f"role {role}")
         u = sec.load_users().get(name, {})
         return self._json(200, {"token": token, "user": name, "role": role, "expires": int(time.time()) + sec.SESSION_HOURS * 3600,
@@ -734,7 +747,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def _password(self, s, body):
         cur, new = body.get("current", ""), body.get("new", "")
-        token, _, why = sec.login(s["user"], cur, self._ip())
+        token, _, why = sec.login(s["user"], cur, self._ip(), mfa=False)
         if not token:
             sec.audit("password.change", "failed", s["user"], self._ip(), "current password wrong")
             return self._json(401, {"error": "The current password is wrong" if why != "locked" else "Too many wrong attempts, try again in 15 minutes"})
@@ -743,6 +756,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         sec.audit("password.change", "failed" if err else "ok", s["user"], self._ip(), err or "")
         return self._json(400, {"error": err}) if err else self._json(200, {"changed": True, "signin": True})
 
+    def _mfa(self, s, body):
+        op, secret = body.get("op"), body.get("secret", "")
+        if op == "qr":
+            if not sec.valid_secret(secret):
+                return self._json(400, {"error": "Bad secret"})
+            uri = sec.otpauth(s["user"], secret)
+            return self._json(200, {"uri": uri, "svg": dpw_qr.qr_svg(uri, 5)})
+        if op == "enable":
+            err = sec.set_mfa(s["user"], secret, body.get("code", ""), body.get("recovery"))
+            sec.audit("mfa.on", "failed" if err else "ok", s["user"], self._ip(), err or "two factor sign in switched on")
+            return self._json(400, {"error": err}) if err else self._json(200, {"on": True})
+        if op == "disable":
+            token, _, why = sec.login(s["user"], body.get("password", ""), self._ip(), mfa=False)
+            if not token:
+                sec.audit("mfa.off", "failed", s["user"], self._ip(), "password wrong")
+                return self._json(401, {"error": "The password is wrong"})
+            sec.logout(token)
+            sec.mfa_off(s["user"])
+            sec.audit("mfa.off", "ok", s["user"], self._ip(), "two factor sign in switched off by the user")
+            return self._json(200, {"on": False})
+        return self._json(400, {"error": "Unknown operation"})
+
     def _users(self, s, body):
         op, name = body.get("op"), body.get("name", "")
         if op == "set":
@@ -750,6 +785,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             err = sec.set_user(name, role, pw)
             sec.audit("user.set", "failed" if err else "ok", s["user"], self._ip(),
                       err or f"role {role}" + (", password set" if pw else ""), name)
+        elif op == "mfa-reset":
+            err = sec.mfa_off(name)
+            sec.audit("mfa.reset", "failed" if err else "ok", s["user"], self._ip(), err or "two factor sign in switched off by an admin", name)
         elif op == "delete":
             err = "you cannot remove yourself" if name == s["user"] else sec.delete_user(name)
             sec.audit("user.delete", "failed" if err else "ok", s["user"], self._ip(), err or "", name)
@@ -786,6 +824,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
         req = {"action": action, "peer": peer, "user": self._user}
+        if action == "backup-test":
+            dest = body.get("dest", "")
+            if not isinstance(dest, str) or not re.fullmatch(r"[a-z0-9]{8}", dest):
+                return self._json(400, {"error": "Unknown destination"})
+            req["dest"] = dest
         if action == "proxy-servers":
             servers = body.get("servers")
             if (not isinstance(servers, list) or not 1 <= len(servers) <= 8
@@ -834,9 +877,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._login(body)
         if path == "/api/pin":
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
-        need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/gravity": "operator", "/api/action": "operator",
+        need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -853,6 +896,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/users":
             with LOGIN_LOCK:
                 return self._users(s, body)
+        if path == "/api/mfa":
+            with LOGIN_LOCK:
+                return self._mfa(s, body)
+        if path == "/api/backup-targets":
+            try:
+                t = bkp.clean_targets(body)
+            except (ValueError, TypeError) as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            bkp.save_targets(t)
+            sec.audit("backup.targets", "ok", s["user"], self._ip(), ", ".join(f"{d['name']} ({d['type']}{', on' if d['on'] else ', off'})" for d in t["targets"]) or "none")
+            return self._json(200, {"saved": True, "targets": bkp.masked(t)["targets"]})
         if path == "/api/alerts":
             try:
                 a = watch.clean_alerts(body)

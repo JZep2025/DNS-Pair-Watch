@@ -31,6 +31,7 @@ The full user guide is built in: open **Help** at the top of the dashboard, or r
 
 * **Alerts** to ntfy, Telegram, email or WhatsApp when DNS stops answering on either Pi, the shared address moves, nebula-sync fails, a Pi runs hot or storage shows wear. Each Pi also watches the other, every problem gets a back to normal message, and a quiet period stops floods.
 * **Noisy device finder.** Spots a device asking for the same blocked name hundreds of times a day, or scanning every address, names the likely cause in plain words and says what to do. Click any device to see what it asks for.
+* **Backups in more than one place.** Each nightly backup also goes to a NAS share, another machine over rsync, cloud storage through rclone (SharePoint, OneDrive, Google Drive, S3 and more) or a USB disk, up to six at once, each copy checked after it arrives and optionally encrypted.
 * **Drift check.** Compares blocklists, allow and deny rules, groups, local DNS records and DNS servers on both Pis, and lists exactly what only one of them has.
 
 ## What you need
@@ -93,6 +94,7 @@ DNS Pair Watch is built for a private home network.
 
 * **Never forward its port on your router.** To see it away from home, use a private network link such as Tailscale with a subnet route, or a WireGuard VPN.
 * **Named users with roles.** Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Passwords are stored as salted PBKDF2 hashes, five wrong attempts lock a user for 15 minutes, and sessions travel as a header, never as a cookie. Settings can require sign in before anyone sees the dashboard.
+* **Optional two factor sign in** with Microsoft Authenticator or any app that shows six digit codes, with one time recovery codes.
 * **Tamper evident audit trail.** Every sign in, task, change and download is recorded with who, when, from where and the result. Each entry carries the hash of the one before, so an edited, removed or inserted entry is detected. Export it as CSV or JSON lines.
 * **Signed releases.** The Update dashboard button installs only a release signed with the release key the Pi already holds.
 * **Web hardening.** A strict Content Security Policy lets only the page's own script run and only talk to the two Pis and GitHub. The page cannot be framed, and no referrer leaves it.

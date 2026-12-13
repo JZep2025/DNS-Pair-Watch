@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "24", "2026-12-13"
+VERSION, DATE = "25", "2026-12-13"
 HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(HERE, "src")
 
@@ -101,6 +101,8 @@ command -v apt-get >/dev/null 2>&1 || {{ echo "DNS Pair Watch needs a Debian bas
 command -v python3 >/dev/null 2>&1 || {{ echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }}
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
 command -v setfacl >/dev/null 2>&1 || apt-get install -y acl >/dev/null 2>&1 || echo "Note: could not install acl, the live query counts may stay empty"
+# backups to a NAS or another machine
+for t in smbclient rsync; do command -v $t >/dev/null 2>&1 || apt-get install -y $t >/dev/null 2>&1 || echo "Note: could not install $t"; done
 # where Pi-hole runs: installed directly, or in a Docker container
 PHC=${{DPW_PIHOLE_CONTAINER:-}}
 if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
@@ -157,10 +159,12 @@ mkdir -p /usr/local/lib/dnspairwatch
 files = block("/usr/local/lib/dnspairwatch/common.sh", src("bin/common.sh"), "DPW_COMMON")
 files += block("/usr/local/lib/dnspairwatch/dpw_sec.py", src("bin/dpw_sec.py"), "DPW_SEC")
 files += block("/usr/local/lib/dnspairwatch/dpw_watch.py", src("bin/dpw_watch.py"), "DPW_WATCH")
+files += block("/usr/local/lib/dnspairwatch/dpw_backup.py", src("bin/dpw_backup.py"), "DPW_BACKUP")
+files += block("/usr/local/lib/dnspairwatch/dpw_qr.py", src("bin/dpw_qr.py"), "DPW_QR")
 # the release key: the Update dashboard button installs only what this key signed
 pub = open(os.path.join(HERE, "keys", "release-signing.pub")).read().split()
 files += f"echo 'dpw-release namespaces=\"dpw-release\" {pub[0]} {pub[1]}' > /usr/local/lib/dnspairwatch/allowed_signers\n"
-files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/allowed_signers\n"
+files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/allowed_signers\n"
 for name, f in BINS.items():
     files += block(f"/usr/local/bin/dnspairwatch-{name}", src("bin/" + f), "DPW_" + name.upper())
 files += "chmod 755 " + " ".join(f"/usr/local/bin/dnspairwatch-{b}" for b in BINS) + "\n\n"
@@ -280,7 +284,7 @@ elif [ ! -s "$D/auth/users.json" ]; then
   echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
 fi
 for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
-for f in alerts.json alert_state.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
+for f in alerts.json alert_state.json backup_targets.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
 chown nobody:nogroup "$D/audit/audit.jsonl"
 DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 '''

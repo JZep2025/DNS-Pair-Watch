@@ -67,6 +67,67 @@ class Sec(unittest.TestCase):
         open(f"{d}/g", "w").write("payload plus more\n")
         self.assertFalse(ok(f"{d}/g"))
 
+    def test_mfa(self):
+        import time as _t
+        os.environ["DPW_PASSWORD"] = "First-Admin-1"
+        self.s.main(["x", "set-user", "boss", "admin"])
+        secret = "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP"
+        rec = [f"{i:04x}-abcd" for i in range(8)]
+        self.assertIsNotNone(self.s.set_mfa("boss", secret, "000000", rec))
+        now = _t.time()
+        self.assertIsNone(self.s.set_mfa("boss", secret, self.s.totp(secret, int(now // 30)), rec))
+        self.assertEqual(self.s.login("boss", "First-Admin-1", "1.1.1.1")[2], "mfa")
+        self.assertEqual(self.s.login("boss", "First-Admin-1", "1.1.1.1", "123456")[2], "mfa_wrong")
+        used = self.s.totp(secret, int(now // 30))
+        self.assertEqual(self.s.login("boss", "First-Admin-1", "1.1.1.1", used)[2], "mfa_wrong", "a code is never accepted twice")
+        nxt = self.s.totp(secret, int(now // 30) + 1)
+        self.assertIsNotNone(self.s.login("boss", "First-Admin-1", "1.1.1.2", nxt)[0])
+        self.assertIsNotNone(self.s.login("boss", "First-Admin-1", "1.1.1.3", rec[3])[0])
+        self.assertEqual(self.s.login("boss", "First-Admin-1", "1.1.1.4", rec[3])[2], "mfa_wrong", "a recovery code works once")
+        self.assertIsNotNone(self.s.login("boss", "First-Admin-1", "1.1.1.5", mfa=False)[0])
+        self.s.mfa_off("boss")
+        self.assertIsNotNone(self.s.login("boss", "First-Admin-1", "1.1.1.6")[0])
+
+    def test_totp_rfc6238(self):
+        self.assertEqual(self.s.totp("GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ", 1111111109 // 30), "081804")
+
+    def test_qr_scans(self):
+        try:
+            import cv2
+            import numpy as np
+        except ImportError:
+            self.skipTest("needs opencv")
+        spec = importlib.util.spec_from_file_location("dpw_qr", os.path.join(SRC, "bin", "dpw_qr.py"))
+        q = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(q)
+        uri = self.s.otpauth("john", "JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP")
+        m = np.array(q.qr_matrix(uri), dtype=np.uint8)
+        img = np.pad((1 - m) * 255, 4, constant_values=255).repeat(8, 0).repeat(8, 1).astype(np.uint8)
+        self.assertEqual(cv2.QRCodeDetector().detectAndDecode(img)[0], uri)
+
+    def test_backup_targets(self):
+        spec = importlib.util.spec_from_file_location("dpw_backup", os.path.join(SRC, "bin", "dpw_backup.py"))
+        b = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(b)
+        os.makedirs(os.path.join(self.dir, "conf"), exist_ok=True)
+        os.makedirs(os.path.join(self.dir, "www"), exist_ok=True)
+        for bad in [{"type": "local", "path": "/etc/cron.d"}, {"type": "rsync", "user": "x", "host": "h;id", "path": "/a"},
+                    {"type": "smb", "host": "n", "share": "s", "user": "u", "path": 'a"; !id'}, {"type": "rclone", "remote": "x y"}]:
+            with self.assertRaises(ValueError):
+                b.clean_targets({"targets": [bad]})
+        dest = os.path.join(self.dir, "home", "usb")
+        b.LOCAL_ROOTS = (self.dir + "/",)
+        t = b.clean_targets({"targets": [{"id": "abcd1234", "type": "local", "name": "usb", "path": dest, "keep": 2,
+                                          "encrypt": True, "passphrase": "a-long-passphrase"}]})
+        b.save_targets(t)
+        self.assertEqual(b.masked(t)["targets"][0]["passphrase"], b.SECRET)
+        for d in range(1, 5):
+            f = os.path.join(self.dir, f"pi-hole_pi_teleporter_2026-12-0{d}_03-00-00.zip")
+            open(f, "wb").write(os.urandom(999))
+            r = b.push(f)
+        self.assertTrue(r["abcd1234"]["ok"], r)
+        self.assertEqual(sorted(os.listdir(dest)), ["pi-hole_pi_teleporter_2026-12-03_03-00-00.zip.enc", "pi-hole_pi_teleporter_2026-12-04_03-00-00.zip.enc"])
+
 
 if __name__ == "__main__":
     unittest.main()

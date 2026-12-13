@@ -22,4 +22,10 @@ ls -t pi-hole_*_teleporter_*.zip | tail -n +15 | xargs -r rm -f
 while [ "$(ls pi-hole_*_teleporter_*.zip | wc -l)" -gt 1 ] && [ "$(du -cb pi-hole_*_teleporter_*.zip | tail -1 | cut -f1)" -gt 2000000000 ]; do
   ls -t pi-hole_*_teleporter_*.zip | tail -n 1 | xargs -r rm -f
 done
-ls -t pi-hole_*_teleporter_*.zip | head -n 1
+newest=$(ls -t pi-hole_*_teleporter_*.zip | head -n 1)
+echo "$newest"
+# then a copy to every destination set under Backups, each checked after it arrives
+T=/var/lib/dnspairwatch/conf/backup_targets.json
+if [ -s "$T" ] && grep -q '"id"' "$T"; then
+  python3 /usr/local/lib/dnspairwatch/dpw_backup.py push "$B/$newest" || true
+fi

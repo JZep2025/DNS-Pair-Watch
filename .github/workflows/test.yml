@@ -15,7 +15,7 @@ jobs:
         with:
           python-version: "3.11"
       - name: Tools
-        run: sudo apt-get install -y shellcheck openssl openssh-client
+        run: sudo apt-get install -y shellcheck openssl openssh-client && pip install opencv-python-headless numpy
       - name: Shell scripts, errors only
         run: shellcheck --severity=error src/bin/*.sh install.sh
       - name: Build, syntax and style

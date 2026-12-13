@@ -6,11 +6,11 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=24" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=24">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=24">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=24">
-<link rel="manifest" href="manifest.json?v=24">
+<link rel="icon" href="favicon.ico?v=25" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=25">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=25">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=25">
+<link rel="manifest" href="manifest.json?v=25">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -159,7 +159,7 @@
       <div class="theme" id="theme" role="group" aria-label="Colour theme">
         <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
       </div>
-      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
+      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="bkopen" type="button" hidden>Backups</button><button class="linkbtn" id="pwopen" type="button" hidden>My account</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -220,6 +220,7 @@
     <form id="signform" class="pinform">
       <label>User name <input type="text" id="su" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
       <label>Password <input type="password" id="sp" autocomplete="current-password" required></label>
+      <label id="scodel" hidden>Code from your authenticator app <input type="text" id="scode" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="123456"></label>
       <button type="submit" class="gbtn">Sign in</button>
       <button type="button" class="gbtn" id="signclose">Close</button>
     </form>
@@ -227,7 +228,7 @@
   </section>
 
   <section class="panel" id="pwpanel" hidden>
-    <h3>My password</h3>
+    <h3>My account</h3>
     <form id="pwform" class="pinform" autocomplete="off">
       <label>Current password <input type="password" id="pwcur" autocomplete="current-password" required></label>
       <label>New password <input type="password" id="pwnew" autocomplete="new-password" required minlength="8" maxlength="128"></label>
@@ -236,6 +237,24 @@
       <button type="button" class="gbtn" id="pwclose">Close</button>
     </form>
     <div class="note" id="pwmsg">At least 8 characters. It changes on both Pis, then you sign in again.</div>
+    <h3 style="margin-top:18px">Two factor sign in</h3>
+    <div id="mfastate" class="note"></div>
+    <div id="mfasetup" hidden>
+      <div class="note">Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.</div>
+      <div id="mfaqr" style="margin:8px 0"></div>
+      <div class="note">Key <code id="mfakey"></code></div>
+      <form id="mfaform" class="pinform" autocomplete="off" style="margin-top:8px">
+        <label>The 6 digit code the app now shows <input type="text" id="mfacode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label>
+        <button type="submit" class="gbtn">Switch on</button>
+        <button type="button" class="gbtn" id="mfacancel">Cancel</button>
+      </form>
+    </div>
+    <div id="mfarec" class="note" hidden></div>
+    <form id="mfaoff" class="pinform" autocomplete="off" hidden>
+      <label>Password, to switch it off <input type="password" id="mfapw" autocomplete="current-password" required></label>
+      <button type="submit" class="gbtn">Switch off</button>
+    </form>
+    <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="mfastart" hidden>Set up two factor sign in</button></div>
   </section>
 
   <section class="panel" id="userpanel" hidden>
@@ -312,6 +331,23 @@
       </div>
     </form>
     <div class="note" id="alertmsg">Each Pi watches itself and the other one, so an alert still comes when one Pi is down. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.</div>
+  </section>
+
+  <section class="panel" id="bkpanel" hidden>
+    <h3>Backup destinations</h3>
+    <div class="note">Every configuration backup, the nightly one at 03:30 and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.</div>
+    <form id="bkform" class="afs" autocomplete="off"><div id="bklist" class="wide afs"></div>
+      <div class="wide pinform">
+        <label>Add <select id="bkadd"><option value="">a destination…</option><option value="smb">NAS share (SMB)</option><option value="rsync">another machine (rsync over ssh)</option><option value="rclone">cloud (rclone: SharePoint, OneDrive, Google Drive, S3…)</option><option value="local">a folder on this Pi (USB stick, second disk)</option></select></label>
+        <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
+        <label class="chk"><input type="checkbox" id="bk_to0" checked> <span id="bk_tol0">First Pi</span></label>
+        <label class="chk"><input type="checkbox" id="bk_to1" checked> <span id="bk_tol1">Second Pi</span></label>
+        <button type="submit" class="gbtn">Save</button>
+        <button type="button" class="gbtn" id="bkclose">Close</button>
+      </div>
+    </form>
+    <div class="note" id="bkmsg"></div>
+    <div class="note" id="bkkeys"></div>
   </section>
 
   <section class="panel" id="driftpanel" hidden>
@@ -398,7 +434,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "24", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "25", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -412,6 +448,7 @@ function applyConfig(c) {
   });
   PIS.forEach((p, i) => {
     document.getElementById("s_tol" + i).textContent = p.short;
+    document.getElementById("bk_tol" + i).textContent = p.short;
     document.getElementById("lt" + i).textContent = `Lookup time for a new name, ${p.short.toLowerCase()} (ms)`;
   });
 }
@@ -427,7 +464,7 @@ async function loadConfig() {
 }
 const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -469,20 +506,21 @@ async function loadPi(i) {
       return json ? r.json() : r.text();
     };
     try {
-      const [latest, info, gravity, action, backups, version, series, events] = await Promise.all([
+      const [latest, info, gravity, action, backups, version, bdest, series, events] = await Promise.all([
         get("/api/latest", true),
         get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
         get("/action.json", true).catch(() => null),
         get("/api/backups", true).catch(() => []),
         get("/version.json", true).catch(() => null),
+        get("/backup_dest.json", true).catch(() => ({})),
         get(`/api/${hourly ? "hourly" : "raw"}?from=${from}&to=${to}`, false),
         get(`/api/events?from=${from}&to=${to}`, true)
       ]);
       const rows = csvRows(series).map(r => hourly
         ? { ts: +r.ts, temp: num(r.temp_avg), tmax: num(r.temp_max), pct: +r.dns_ok_pct, ok: +r.dns_ok_pct === 100, ms: num(r.ms_avg), msmax: num(r.ms_max) }
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
-      st[i] = { latest, info, gravity, action, backups, version, series: rows, hourly, events, err: null };
+      st[i] = { latest, info, gravity, action, backups, version, bdest, series: rows, hourly, events, err: null };
     } catch (e) {
       st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
@@ -716,6 +754,12 @@ function cards(now) {
       if (!b.length) return `<span class="warn">none yet</span>`;
       const age = now - b[0].time;
       return `<span class="${age > 30 * 3600 ? "warn" : "ok"}">${fmtTime(b[0].time)}</span><br><span class="muted">${b[0].size >= 1e6 ? (b[0].size / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b[0].size / 1e3)) + " KB"}, ${b.length} kept</span>`;
+    }],
+    ["Copies elsewhere", c => {
+      const d = Object.values(c.s.bdest || {});
+      if (!d.length) return `<span class="muted">none set, see Backups</span>`;
+      return d.map(x => `${esc(x.name)} ` + (x.ok ? `<span class="${now - x.when > 30 * 3600 ? "warn" : "ok"}">${x.test ? "test passed" : "copied"} ${fmtTime(x.when)}</span>`
+        : `<span class="bad">failed ${fmtTime(x.when)}</span><br><span class="muted">${esc(x.error || "")}${x.last_ok ? ", last good copy " + fmtTime(x.last_ok) : ""}</span>`)).join("<br>");
     }],
     ["Download", c => {
       const b = c.s.backups || [];
@@ -958,6 +1002,67 @@ $("alerttest").onclick = async () => {
   $("alertmsg").innerHTML = res.length ? res.map(([k, v]) => `${esc(k)}: <span class="${v === "sent" ? "ok" : "bad"}">${esc(v)}</span>`).join(" · ") + `<br><span class="muted">The test uses the settings saved on ${esc(PIS[i].name)}, so save first.</span>`
     : `<span class="warn">No channel is switched on and saved yet.</span>`;
 };
+
+// ---- backup destinations: edited here, saved to the ticked Pis, copied to by each Pi as root
+let BK = [];
+const BKF = {
+  local: [["path", "Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups", "/mnt/usb/dpw-backups"]],
+  smb: [["host", "NAS address", "192.168.2.148"], ["share", "Share", "backup"], ["path", "Folder in the share", "dns-pair-watch"], ["user", "NAS user", "dpw"], ["password", "NAS password", "", "password"]],
+  rsync: [["user", "ssh user on that machine", "dpw"], ["host", "Machine", "192.168.2.148"], ["port", "ssh port", "22", "number"], ["path", "Folder on that machine", "/volume1/backup/dns-pair-watch"]],
+  rclone: [["remote", "rclone remote, as set up with rclone config", "sharepoint"], ["path", "Folder in the cloud", "DNS Pair Watch"]]
+};
+const BKT = { local: "Folder on this Pi", smb: "NAS share", rsync: "Another machine", rclone: "Cloud" };
+function bkRender() {
+  const remotes = [...new Set([0, 1].flatMap(i => ((st[i].info || {}).rclone_remotes || [])))];
+  $("bklist").innerHTML = BK.length ? BK.map((d, n) => `<fieldset data-n="${n}"><legend>${esc(BKT[d.type])}</legend>
+    <label class="chk"><input type="checkbox" data-k="on" ${d.on ? "checked" : ""}> On</label>
+    <label>Name <input type="text" data-k="name" value="${esc(d.name || "")}" maxlength="40"></label>` +
+    BKF[d.type].map(([k, l, ph, t]) => `<label>${l} <input type="${t || "text"}" data-k="${k}" value="${esc(String(d[k] ?? ""))}" placeholder="${esc(ph)}" ${k === "remote" ? 'list="bkremotes"' : ""}></label>`).join("") +
+    `<label>Keep the newest, per Pi <input type="number" data-k="keep" min="1" max="365" value="${d.keep || 30}"></label>
+    <label class="chk"><input type="checkbox" data-k="encrypt" ${d.encrypt ? "checked" : ""}> Encrypt before it leaves the Pi</label>
+    <label>Passphrase, at least 12 characters, keep it somewhere safe <input type="password" data-k="passphrase" value="${esc(d.passphrase || "")}"></label>
+    <div class="pinform">${d.id ? PIS.map((p, i) => p.base ? `<button type="button" class="gbtn bktest" data-pi="${i}" data-n="${n}">Test from ${esc(p.short)}</button>` : "").join("") : `<span class="muted">save first, then test</span>`}
+    <button type="button" class="gbtn bkdel" data-n="${n}">Remove</button></div></fieldset>`).join("") + `<datalist id="bkremotes">${remotes.map(r => `<option value="${esc(r)}">`).join("")}</datalist>`
+    : `<span class="muted">No destinations yet. Add one below.</span>`;
+  const keys = [0, 1].map(i => (st[i].info || {}).backup_ssh_pub ? `<b>${esc(PIS[i].name)}</b> <code>${esc(st[i].info.backup_ssh_pub)}</code>` : "").filter(Boolean);
+  const rc = [0, 1].map(i => { const r = (st[i].info || {}).rclone_remotes; return r === null ? `${esc(PIS[i].name)}: rclone is not installed` : r ? `${esc(PIS[i].name)}: rclone remotes ${r.length ? r.map(esc).join(", ") : "none yet"}` : ""; }).filter(Boolean);
+  $("bkkeys").innerHTML = (keys.length ? `For rsync, add this line to <code>~/.ssh/authorized_keys</code> of the ssh user on that machine:<br>${keys.join("<br>")}<br>` : "") + rc.join("<br>") +
+    `<br>The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.`;
+}
+function bkRead() {
+  document.querySelectorAll("#bklist fieldset").forEach(f => {
+    const d = BK[+f.dataset.n];
+    f.querySelectorAll("[data-k]").forEach(el => { d[el.dataset.k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value; });
+  });
+}
+$("bkopen").onclick = async () => {
+  closeAll(); $("bkpanel").hidden = false; $("bkmsg").textContent = "";
+  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  if (i == null) { $("bkmsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
+  const r = await api(i, "/api/backup-targets", null, "GET"); if (!r) return;
+  BK = r.ok ? (await r.json()).targets : [];
+  bkRender();
+};
+$("bkclose").onclick = () => { $("bkpanel").hidden = true; };
+$("bkadd").onchange = () => { const t = $("bkadd").value; if (!t) return; bkRead(); BK.push({ type: t, on: true, name: BKT[t], keep: 30 }); $("bkadd").value = ""; bkRender(); };
+$("bklist").addEventListener("click", e => {
+  const del = e.target.closest(".bkdel"), test = e.target.closest(".bktest");
+  if (del) { bkRead(); BK.splice(+del.dataset.n, 1); bkRender(); }
+  if (test) { const d = BK[+test.dataset.n]; runAction(+test.dataset.pi, "backup-test", { id: d.id, name: d.name }); }
+});
+$("bkform").addEventListener("submit", async e => {
+  e.preventDefault(); bkRead();
+  // the same id on both Pis, so a test from either Pi finds the destination
+  BK.forEach(d => { if (!/^[a-z0-9]{8}$/.test(d.id || "")) d.id = [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, "0")).join(""); });
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !$("bk_to" + i).checked) return null;
+    if (!can("admin", i)) return { i, ok: false, text: "not signed in as admin here" };
+    try { const r = await fetch(p.base + "/api/backup-targets", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ targets: BK }) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "saved" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("bkmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  bkRender();
+});
 
 let statsBusy = false;
 async function statsTick() {
@@ -1271,12 +1376,12 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signbtn").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -1287,18 +1392,24 @@ function endSignIn(ok) { $("signpanel").hidden = true; if (signWait) { const w =
 $("signclose").onclick = () => endSignIn(false);
 $("signform").addEventListener("submit", async e => {
   e.preventDefault();
-  const user = $("su").value.trim().toLowerCase(), password = $("sp").value;
+  const user = $("su").value.trim().toLowerCase(), password = $("sp").value, code = $("scode").value.trim();
   $("signmsg").textContent = "Signing in…";
   const res = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base) return { i, ok: false, text: "not set up" };
     try {
-      const r = await fetch(p.base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user, password }) });
+      const r = await fetch(p.base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ user, password }, code ? { code } : {})) });
       const b = await r.json().catch(() => ({}));
       if (r.ok) { try { localStorage.setItem(tokKey(i), JSON.stringify(b)); } catch (err) {} }
-      return { i, ok: r.ok, b, text: r.ok ? "signed in" : (r.status === 410 || r.status === 404 ? "runs an older version, update it" : b.error || "refused") };
+      return { i, ok: r.ok, b, mfa: !!b.mfa, text: r.ok ? "signed in" : (r.status === 410 || r.status === 404 ? "runs an older version, update it" : b.error || "refused") };
     } catch (err) { return { i, ok: false, text: "unreachable" }; }
   }));
-  $("sp").value = "";
+  if (!res.some(r => r.ok) && res.some(r => r.mfa)) {
+    // the password was right and this user has two factor sign in: ask for the code, keep the password for the second try
+    $("scodel").hidden = false; $("scode").value = ""; $("scode").focus();
+    $("signmsg").innerHTML = esc(res.find(r => r.mfa).text);
+    return;
+  }
+  $("sp").value = ""; $("scode").value = ""; $("scodel").hidden = true;
   if (!res.some(r => r.ok)) { $("signmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="bad">${esc(r.text)}</span>`).join(" · "); return; }
   showWho();
   endSignIn(true);
@@ -1353,14 +1464,15 @@ const ACTION_CONFIRM = {
   "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pi afterwards too.`,
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
-  "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
+  "backup": (p, o) => `Make a configuration backup of ${p.name} now?\n\nIt is also copied to every backup destination that is on.`,
+  "backup-test": (p, o, d) => `Test the backup destination ${d} from ${p.name}?\n\nA small test file is copied there, checked and removed again.`
 };
 async function runAction(i, act, extra) {
   const p = PIS[i], other = PIS[1 - i];
-  const labels = extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
+  const labels = act === "backup-test" ? extra.name : extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
   if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {}));
+    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, act === "backup-test" ? { dest: extra.id } : extra ? { servers: extra } : {}));
     if (!r) return;
     const body = await r.json().catch(() => ({}));
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
@@ -1408,8 +1520,63 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
-$("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); };
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
+$("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
+// two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const b32 = bytes => { let bits = 0, val = 0, out = ""; for (const b of bytes) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } } return out; };
+const hex = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, "0")).join("");
+let MFA = null;
+async function mfaShow() {
+  const i = [0, 1].find(i => PIS[i].base && sessionOf(i));
+  if (i == null) return;
+  let me_ = {};
+  try { const r = await fetch(PIS[i].base + "/api/me", { headers: authH(i) }); me_ = await r.json(); } catch (e) {}
+  $("mfasetup").hidden = true; $("mfarec").hidden = true;
+  $("mfastate").innerHTML = me_.mfa ? `<span class="ok">On.</span> Signing in asks for the code from your authenticator app. ${me_.recovery_left} recovery codes left.` : "Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.";
+  $("mfastart").hidden = !!me_.mfa; $("mfaoff").hidden = !me_.mfa;
+}
+$("mfastart").onclick = async () => {
+  const i = [0, 1].find(i => PIS[i].base && sessionOf(i));
+  MFA = { secret: b32(crypto.getRandomValues(new Uint8Array(20))), recovery: Array.from({ length: 8 }, () => hex(2) + "-" + hex(2)) };
+  const r = await api(i, "/api/mfa", { op: "qr", secret: MFA.secret }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { $("mfastate").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+  const img = new Image(); img.alt = "QR code for your authenticator app"; img.src = "data:image/svg+xml;base64," + btoa(b.svg);
+  $("mfaqr").replaceChildren(img);
+  $("mfakey").textContent = MFA.secret.match(/.{4}/g).join(" ");
+  $("mfasetup").hidden = false; $("mfastart").hidden = true; $("mfacode").focus();
+};
+$("mfacancel").onclick = () => { MFA = null; mfaShow(); };
+$("mfaform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const code = $("mfacode").value.trim();
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !sessionOf(i)) return null;
+    try { const r = await fetch(p.base + "/api/mfa", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "enable", secret: MFA.secret, code, recovery: MFA.recovery }) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "on" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  const ok = res.filter(Boolean);
+  $("mfastate").innerHTML = ok.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  if (ok.some(r => r.ok)) {
+    $("mfasetup").hidden = true; $("mfacode").value = "";
+    $("mfarec").hidden = false;
+    $("mfarec").innerHTML = `<b>Keep these recovery codes somewhere safe.</b> Each one signs you in once in place of a code, if you lose your phone. They are shown only now.<br><code>${MFA.recovery.join("&nbsp;&nbsp; ")}</code>`;
+    MFA = null;
+  }
+});
+$("mfaoff").addEventListener("submit", async e => {
+  e.preventDefault();
+  const password = $("mfapw").value;
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !sessionOf(i)) return null;
+    try { const r = await fetch(p.base + "/api/mfa", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "disable", password }) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "off" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("mfapw").value = "";
+  await mfaShow();
+  $("mfastate").innerHTML += "<br>" + res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+});
 $("pwclose").onclick = () => { $("pwpanel").hidden = true; };
 $("pwform").addEventListener("submit", async e => {
   e.preventDefault();
@@ -1445,8 +1612,9 @@ async function loadUsers() {
   const key = l => l && JSON.stringify(l.users.map(u => [u.name, u.role]));
   const differ = lists[0] && lists[1] && key(lists[0]) !== key(lists[1]);
   const locked = [...(lists[0] ? lists[0].locked : []), ...(lists[1] ? lists[1].locked : [])];
-  $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Last changed</th><th></th></tr>` +
-    main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
+  $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Two factor</th><th>Last changed</th><th></th></tr>` +
+    main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td>` +
+      `<td>${u.mfa ? `<span class="ok">on</span> <button type="button" class="linkbtn umfa" data-n="${esc(u.name)}">Reset</button>` : `<span class="muted">off</span>`}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
       `<td><button type="button" class="linkbtn uedit" data-n="${esc(u.name)}" data-r="${esc(u.role)}">Edit</button> <button type="button" class="linkbtn udel" data-n="${esc(u.name)}">Remove</button></td></tr>`).join("") + `</table>` +
     (differ ? `<div class="warn">The two Pis have different users. Saving a user writes it to both.</div>` : "") +
     (locked.length ? `<div class="warn">Locked after wrong passwords: ${locked.map(l => esc(l.what.replace(/^(user|ip):/, "")) + " until " + fmtClock(l.until)).join(", ")} <button type="button" class="linkbtn" id="unlockall">Unlock now</button></div>` : "");
@@ -1476,6 +1644,8 @@ $("userlist").addEventListener("click", async e => {
   const ed = e.target.closest(".uedit"), del = e.target.closest(".udel");
   if (ed) { $("un").value = ed.dataset.n; $("ur").value = ed.dataset.r; $("upw").focus(); }
   if (del && confirm(`Remove the user ${del.dataset.n} from both Pis?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");
+  const mr = e.target.closest(".umfa");
+  if (mr && confirm(`Switch off two factor sign in for ${mr.dataset.n} on both Pis? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.`)) userChange({ op: "mfa-reset", name: mr.dataset.n }, "two factor switched off");
   if (e.target.id === "unlockall") {
     await Promise.all((await adminTargets()).map(i => fetch(PIS[i].base + "/api/unlock", { method: "POST", headers: authH(i) }).catch(() => null)));
     loadUsers();

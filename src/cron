@@ -4,4 +4,4 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */2 * * * * root /usr/local/bin/dnspairwatch-collect
 */5 * * * * root /usr/bin/python3 /usr/local/bin/dnspairwatch-info
 @reboot root sleep 60 && /usr/bin/python3 /usr/local/bin/dnspairwatch-info
-30 3 * * * root /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1
+30 3 * * * root DPW_NIGHTLY=1 /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1

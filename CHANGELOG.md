@@ -1,5 +1,10 @@
 # Changes
 
+## Version 25, 13 December 2026
+
+* Optional two factor sign in with Microsoft Authenticator or any app that shows six digit codes. The page shows a QR code drawn on the Pi itself, eight one time recovery codes, and admins can reset it for someone who lost their phone.
+* Backups in more than one place: up to six destinations, a NAS share over SMB, another machine over rsync and ssh, cloud storage through rclone including SharePoint and OneDrive, or a folder on a USB disk. Every copy is checked after it arrives, can be encrypted before it leaves the Pi, and the newest copies of each Pi are kept. A Test button per destination, and a row on each card showing where the last copy went.
+
 ## Version 24, 13 December 2026
 
 * Alerts to ntfy, Telegram, email and WhatsApp (through CallMeBot) when DNS stops answering on either Pi, the shared address moves, nebula-sync fails, a Pi runs hot or the SSD or SD card shows wear. Each Pi watches itself and the other, sends a back to normal message, reminds while a problem lasts, and keeps a quiet period and an hourly cap. Secrets stay on the Pis.

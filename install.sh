@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 24 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 25 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -22,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=24
+VERSION=25
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -68,6 +68,8 @@ command -v apt-get >/dev/null 2>&1 || { echo "DNS Pair Watch needs a Debian base
 command -v python3 >/dev/null 2>&1 || { echo "python3 is needed, install it with: sudo apt install python3"; exit 1; }
 command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 || echo "Note: could not install dig (dnsutils), DNS tests will fail"
 command -v setfacl >/dev/null 2>&1 || apt-get install -y acl >/dev/null 2>&1 || echo "Note: could not install acl, the live query counts may stay empty"
+# backups to a NAS or another machine
+for t in smbclient rsync; do command -v $t >/dev/null 2>&1 || apt-get install -y $t >/dev/null 2>&1 || echo "Note: could not install $t"; done
 # where Pi-hole runs: installed directly, or in a Docker container
 PHC=${DPW_PIHOLE_CONTAINER:-}
 if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
@@ -152,9 +154,11 @@ import os
 import re
 import secrets
 import socket
+import struct
 import subprocess
 import sys
 import time
+import urllib.parse
 
 BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
 AUTH = os.path.join(BASE, "auth")
@@ -265,7 +269,8 @@ def delete_user(name):
 
 def list_users():
     return [{"name": n, "role": u.get("role"), "created": u.get("created"), "changed": u.get("changed"),
-             "from_pin": bool(u.get("from_pin"))} for n, u in sorted(load_users().items())]
+             "from_pin": bool(u.get("from_pin")), "mfa": bool(u.get("totp")), "recovery_left": len(u.get("recovery", []))}
+            for n, u in sorted(load_users().items())]
 
 
 def _verify(u, password):
@@ -276,6 +281,73 @@ def _verify(u, password):
     return False
 
 
+# ---- two factor sign in: time based codes (RFC 6238) as Microsoft Authenticator, Google Authenticator
+# and most password managers make them, with one time recovery codes for a lost phone
+
+def _b32(secret):
+    return base64.b32decode(secret.upper() + "=" * (-len(secret) % 8))
+
+
+def totp(secret, counter):
+    h = hmac.new(_b32(secret), struct.pack(">Q", counter), hashlib.sha1).digest()
+    o = h[-1] & 15
+    return "%06d" % ((struct.unpack(">I", h[o:o + 4])[0] & 0x7FFFFFFF) % 1000000)
+
+
+def valid_secret(secret):
+    return isinstance(secret, str) and re.fullmatch(r"[A-Z2-7]{32}", secret or "") is not None
+
+
+def _code_ok(u, code, now):
+    """A code from the app, accepted 30 seconds either side and never twice, or a recovery code used once."""
+    code = re.sub(r"\s", "", str(code or ""))
+    if re.fullmatch(r"\d{6}", code):
+        now_c = int(now // 30)
+        for c in (now_c - 1, now_c, now_c + 1):
+            if c > u.get("totp_last", -1) and hmac.compare_digest(totp(u["totp"], c), code):
+                u["totp_last"] = c
+                return True
+        return False
+    h = hashlib.sha256(code.lower().encode()).hexdigest()
+    if h in u.get("recovery", []):
+        u["recovery"].remove(h)
+        return True
+    return False
+
+
+def set_mfa(name, secret, code, recovery):
+    users = load_users()
+    u = users.get(name)
+    if not u:
+        return "no such user"
+    if not valid_secret(secret):
+        return "the secret is not valid"
+    if not isinstance(recovery, list) or len(recovery) != 8 or not all(isinstance(r, str) and re.fullmatch(r"[0-9a-f]{4}-[0-9a-f]{4}", r) for r in recovery):
+        return "eight recovery codes are needed"
+    trial = {"totp": secret}
+    if not _code_ok(trial, code, time.time()):
+        return "the code does not match, check the time on your phone and try the next code"
+    u.update(totp=secret, totp_last=trial["totp_last"], recovery=[hashlib.sha256(r.encode()).hexdigest() for r in recovery])
+    users[name] = u
+    _save(USERS, users)
+    return None
+
+
+def mfa_off(name):
+    users = load_users()
+    if name not in users:
+        return "no such user"
+    for k in ("totp", "totp_last", "recovery"):
+        users[name].pop(k, None)
+    _save(USERS, users)
+    return None
+
+
+def otpauth(name, secret):
+    q = urllib.parse.quote
+    return f"otpauth://totp/{q('DNS Pair Watch')}:{q(name)}?secret={secret}&issuer={q('DNS Pair Watch')}&algorithm=SHA1&digits=6&period=30"
+
+
 # ---- lockout: five wrong passwords lock the user, ten lock the address, each for fifteen minutes
 
 def _locked(locks, key, now):
@@ -283,8 +355,9 @@ def _locked(locks, key, now):
     return bool(e and e.get("until", 0) > now)
 
 
-def login(name, password, ip):
-    """Returns (token, role, None) or (None, None, reason). reason is 'locked' or 'wrong'."""
+def login(name, password, ip, code=None, mfa=True):
+    """Returns (token, role, None) or (None, None, reason): 'locked', 'wrong', 'mfa' when the user has two factor
+    sign in and gave no code yet, or 'mfa_wrong'. With mfa=False only the password is checked, to confirm a change."""
     now = time.time()
     locks = _load(LOCKS, {})
     ku, ki = "user:" + str(name)[:40], "ip:" + ip
@@ -293,6 +366,15 @@ def login(name, password, ip):
     users = load_users()
     u = users.get(name) if isinstance(name, str) else None
     ok = bool(u) and isinstance(password, str) and _verify(u, password)
+    if ok and mfa and u.get("totp") and not code:
+        return None, None, "mfa"
+    if ok and mfa and u.get("totp"):
+        ok = _code_ok(u, code, now)
+        if ok:
+            users[name] = u
+            _save(USERS, users)
+        else:
+            u = None
     if not ok:
         for k, most in ((ku, MAX_FAILS_USER), (ki, MAX_FAILS_IP)):
             e = locks.get(k, {"n": 0})
@@ -302,7 +384,7 @@ def login(name, password, ip):
             locks[k] = e
         _save(LOCKS, locks)
         time.sleep(1)
-        return None, None, "locked" if _locked(locks, ku, now) or _locked(locks, ki, now) else "wrong"
+        return None, None, "locked" if _locked(locks, ku, now) or _locked(locks, ki, now) else ("mfa_wrong" if code and bool(users.get(name, {}).get("totp")) else "wrong")
     locks.pop(ku, None)
     locks.pop(ki, None)
     _save(LOCKS, locks)
@@ -557,6 +639,13 @@ def main(argv):
     if len(argv) == 2 and argv[1] == "verify":
         print(json.dumps(audit_verify()))
         return 0
+    if len(argv) == 3 and argv[1] == "mfa-off":
+        err = mfa_off(argv[2])
+        if err:
+            print(err)
+            return 1
+        audit("mfa.off", "ok", "installer", "", "two factor sign in switched off on the Pi", argv[2])
+        return 0
     if len(argv) == 2 and argv[1] == "unlock":
         unlock_all()
         audit("lockout.clear", "ok", "installer")
@@ -565,7 +654,7 @@ def main(argv):
         for u in list_users():
             print(f"{u['name']:20} {u['role']}")
         return 0
-    print("usage: dpw_sec.py audit EVENT RESULT USER DETAIL TARGET | set-user NAME ROLE | verify | unlock | users")
+    print("usage: dpw_sec.py audit EVENT RESULT USER DETAIL TARGET | set-user NAME ROLE | mfa-off NAME | verify | unlock | users")
     return 2
 
 
@@ -976,8 +1065,523 @@ def device(path, ip, frm, to):
     finally:
         con.close()
 DPW_WATCH
+cat > /usr/local/lib/dnspairwatch/dpw_backup.py <<'DPW_BACKUP'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# Copies each configuration backup to several places at once and checks that every copy arrived intact:
+# a folder on this Pi (a second disk or a USB stick), a NAS share over SMB, any machine over rsync and ssh,
+# and cloud storage through rclone (SharePoint, OneDrive, Google Drive, Dropbox, S3 and many more).
+# The web service only edits the list of destinations. This file runs as root, from the nightly backup
+# and from the dashboard's Back up now and Test buttons, and never passes a value through a shell.
+import hashlib
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+TARGETS = os.path.join(BASE, "conf", "backup_targets.json")
+STATUS = os.path.join(BASE, "www", "backup_dest.json")
+SSHKEY = os.path.join(BASE, "ssh", "id_ed25519")
+SECRET = "********"
+TYPES = ("local", "smb", "rsync", "rclone")
+LOCAL_ROOTS = ("/mnt/", "/media/", "/srv/", "/home/", "/var/backups/")
+PATTERN = re.compile(r"pi-hole_[\w.-]+_teleporter_[\w.-]+\.zip(\.enc)?$")
+SAFE_PATH = r"[A-Za-z0-9._ /-]{1,200}"
+
+
+def _load(path, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return json.loads(json.dumps(default))
+
+
+def _save(path, obj, mode=0o600):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f, indent=1)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+# ---- the list of destinations, checked strictly because root acts on it later
+
+def load_targets():
+    return _load(TARGETS, {"targets": []})
+
+
+def masked(t):
+    t = json.loads(json.dumps(t))
+    for d in t["targets"]:
+        for k in ("password", "passphrase"):
+            if d.get(k):
+                d[k] = SECRET
+    return t
+
+
+def _f(v, pat, what, most=200, empty=False):
+    if not isinstance(v, str) or len(v) > most:
+        raise ValueError(f"{what} is too long")
+    v = v.strip()
+    if not v and empty:
+        return ""
+    if not re.fullmatch(pat, v):
+        raise ValueError(f"{what} has characters that are not allowed")
+    return v
+
+
+def clean_targets(new):
+    if not isinstance(new, dict) or not isinstance(new.get("targets"), list) or len(new["targets"]) > 6:
+        raise ValueError("there can be at most six destinations")
+    old = {d.get("id"): d for d in load_targets()["targets"]}
+    out = []
+    for n, d in enumerate(new["targets"], 1):
+        if not isinstance(d, dict) or d.get("type") not in TYPES:
+            raise ValueError(f"destination {n} needs a type: local, smb, rsync or rclone")
+        did = d.get("id") if isinstance(d.get("id"), str) and re.fullmatch(r"[a-z0-9]{8}", d.get("id", "")) else os.urandom(4).hex()
+        o = {"id": did, "type": d["type"], "on": bool(d.get("on", True)),
+             "name": _f(d.get("name", "") or d["type"], r"[^<>\"'`\x00-\x1f]{1,40}", f"the name of destination {n}", 40),
+             "keep": max(1, min(365, int(d.get("keep", 30) or 30))), "encrypt": bool(d.get("encrypt"))}
+        if d["type"] == "local":
+            p = _f(d.get("path", ""), SAFE_PATH, "the folder")
+            if not p.startswith(LOCAL_ROOTS) or ".." in p.split("/"):
+                raise ValueError("a folder on this Pi must be under /mnt, /media, /srv, /home or /var/backups")
+            o["path"] = p.rstrip("/")
+        elif d["type"] == "smb":
+            o["host"] = _f(d.get("host", ""), r"[A-Za-z0-9.-]{1,100}", "the NAS address")
+            o["share"] = _f(d.get("share", ""), r"[A-Za-z0-9._ $-]{1,80}", "the share")
+            o["path"] = _f(d.get("path", ""), r"[A-Za-z0-9._ /-]{0,200}", "the folder in the share", empty=True).strip("/")
+            o["user"] = _f(d.get("user", ""), r"[A-Za-z0-9._@\\-]{1,80}", "the NAS user")
+            o["password"] = d.get("password", "")
+        elif d["type"] == "rsync":
+            o["user"] = _f(d.get("user", ""), r"[a-z_][a-z0-9_.-]{0,31}", "the ssh user")
+            o["host"] = _f(d.get("host", ""), r"[A-Za-z0-9.-]{1,100}", "the machine")
+            o["path"] = _f(d.get("path", ""), r"/" + SAFE_PATH[1:], "the folder on that machine")
+            o["port"] = max(1, min(65535, int(d.get("port", 22) or 22)))
+        else:
+            o["remote"] = _f(d.get("remote", ""), r"[A-Za-z0-9_-]{1,60}", "the rclone remote")
+            o["path"] = _f(d.get("path", ""), r"[A-Za-z0-9._ /-]{0,200}", "the folder in the cloud", empty=True).strip("/")
+        for k in ("password", "passphrase"):
+            if k == "password" and d["type"] != "smb":
+                continue
+            v = d.get(k, "")
+            if v == SECRET:
+                v = old.get(did, {}).get(k, "")
+            if not isinstance(v, str) or len(v) > 200:
+                raise ValueError(f"the {k} of destination {n} is too long")
+            o[k] = v
+        if o["encrypt"] and len(o.get("passphrase", "")) < 12:
+            raise ValueError(f"destination {n} encrypts, so it needs a passphrase of at least 12 characters")
+        out.append(o)
+    return {"targets": out}
+
+
+def save_targets(t):
+    _save(TARGETS, t)
+
+
+# ---- the copy and its check, one function per kind of destination
+
+def sha256(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for b in iter(lambda: f.read(1 << 20), b""):
+            h.update(b)
+    return h.hexdigest()
+
+
+def run(cmd, **kw):
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=kw.pop("timeout", 600), **kw)
+    if r.returncode != 0:
+        raise RuntimeError(((r.stderr or r.stdout).strip().splitlines() or [f"{cmd[0]} failed"])[-1][:200])
+    return r.stdout
+
+
+def _prune(names, keep):
+    """The newest `keep` backups of each Pi stay, so two Pis can share one folder. Test files always go."""
+    groups = {}
+    for n in names:
+        if PATTERN.search(n):
+            groups.setdefault(n.split("_teleporter_")[0], []).append(n)
+    old = []
+    for host, files in groups.items():
+        files.sort(reverse=True)
+        old += files if host.endswith("_dpwtest") else files[keep:]
+    return old
+
+
+def to_local(d, src, name):
+    os.makedirs(d["path"], exist_ok=True)
+    dst = os.path.join(d["path"], name)
+    shutil.copyfile(src, dst + ".part")
+    os.replace(dst + ".part", dst)
+    if sha256(dst) != sha256(src):
+        raise RuntimeError("the copy differs from the original")
+    for old in _prune(os.listdir(d["path"]), d["keep"]):
+        os.remove(os.path.join(d["path"], old))
+    return "checksum matches"
+
+
+def _smb(d, cmds):
+    if not shutil.which("smbclient"):
+        raise RuntimeError("smbclient is missing, install it with: sudo apt install smbclient")
+    with tempfile.NamedTemporaryFile("w", delete=False) as a:
+        a.write(f"username = {d['user']}\npassword = {d['password']}\n")
+    os.chmod(a.name, 0o600)
+    try:
+        return run(["smbclient", f"//{d['host']}/{d['share']}", "-A", a.name, "-m", "SMB3", "-c", cmds], timeout=300)
+    finally:
+        os.remove(a.name)
+
+
+def to_smb(d, src, name):
+    folder = d["path"]
+    mk = ""
+    acc = ""
+    for part in [p for p in folder.split("/") if p]:
+        acc = f"{acc}/{part}" if acc else part
+        mk += f'mkdir "{acc}"; '
+    cd = f'cd "{folder}"; ' if folder else ""
+    # smbclient keeps going after a mkdir that already exists, so the folders are made each time
+    _smb(d, f'{mk}{cd}lcd "{os.path.dirname(src)}"; put "{os.path.basename(src)}" "{name}"')
+    back = tempfile.mkdtemp()
+    try:
+        _smb(d, f'{cd}lcd "{back}"; get "{name}"')
+        if sha256(os.path.join(back, name)) != sha256(src):
+            raise RuntimeError("the copy on the NAS differs from the original")
+    finally:
+        shutil.rmtree(back, ignore_errors=True)
+    listing = _smb(d, f"{cd}ls")
+    names = re.findall(r"^\s+(\S+\.zip(?:\.enc)?)\s", listing, re.M)
+    for old in _prune(names, d["keep"]):
+        _smb(d, f'{cd}del "{old}"')
+    return "checksum matches"
+
+
+def _ssh(d):
+    return ["ssh", "-i", SSHKEY, "-p", str(d["port"]), "-o", "BatchMode=yes", "-o", "StrictHostKeyChecking=accept-new",
+            "-o", f"UserKnownHostsFile={os.path.join(BASE, 'ssh', 'known_hosts')}", "-o", "ConnectTimeout=15"]
+
+
+def to_rsync(d, src, name):
+    if not shutil.which("rsync"):
+        raise RuntimeError("rsync is missing, install it with: sudo apt install rsync")
+    ensure_key()
+    target = f"{d['user']}@{d['host']}"
+    run(_ssh(d) + [target, "mkdir", "-p", "--", d["path"]], timeout=60)
+    run(["rsync", "-t", "--checksum", "-e", " ".join(_ssh(d)), src, f"{target}:{d['path']}/{name}"], timeout=600)
+    remote = run(_ssh(d) + [target, "sha256sum", "--", f"{d['path']}/{name}"], timeout=60).split()[0]
+    if remote != sha256(src):
+        raise RuntimeError("the copy on that machine differs from the original")
+    names = run(_ssh(d) + [target, "ls", "-1", "--", d["path"]], timeout=60).split()
+    old = _prune(names, d["keep"])
+    if old:
+        run(_ssh(d) + [target, "rm", "-f", "--"] + [f"{d['path']}/{n}" for n in old], timeout=60)
+    return "checksum matches"
+
+
+def to_rclone(d, src, name):
+    if not shutil.which("rclone"):
+        raise RuntimeError("rclone is missing, the Help page shows how to install and connect it")
+    where = f"{d['remote']}:{d['path']}" if d["path"] else f"{d['remote']}:"
+    run(["rclone", "copyto", src, f"{where}/{name}", "--retries", "3"], timeout=900)
+    # many cloud services report a hash, rclone compares it, and falls back to the size where none is offered
+    run(["rclone", "check", os.path.dirname(src), where, "--one-way", "--include", name], timeout=300)
+    names = run(["rclone", "lsf", where, "--files-only"], timeout=120).split()
+    for old in _prune(names, d["keep"]):
+        run(["rclone", "deletefile", f"{where}/{old}"], timeout=120)
+    return "checked by rclone"
+
+
+SENDERS = {"local": to_local, "smb": to_smb, "rsync": to_rsync, "rclone": to_rclone}
+
+
+def ensure_key():
+    os.makedirs(os.path.dirname(SSHKEY), mode=0o700, exist_ok=True)
+    if not os.path.exists(SSHKEY):
+        run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "dns-pair-watch backup " + os.uname().nodename, "-f", SSHKEY])
+    return open(SSHKEY + ".pub").read().strip()
+
+
+def encrypt(src, passphrase, workdir):
+    out = os.path.join(workdir, os.path.basename(src) + ".enc")
+    run(["openssl", "enc", "-aes-256-cbc", "-pbkdf2", "-iter", "200000", "-salt", "-in", src, "-out", out, "-pass", "stdin"],
+        input=passphrase + "\n")
+    return out
+
+
+def push(src, only=None, audit=None, who=""):
+    """Copies one backup to every destination that is on, or to one destination for a test.
+    Returns the status of each destination and writes it where the dashboard shows it."""
+    t = load_targets()
+    status = _load(STATUS, {})
+    results = {}
+    for d in t["targets"]:
+        if only and d["id"] != only:
+            continue
+        if not d["on"] and not only:
+            continue
+        work = tempfile.mkdtemp()
+        try:
+            f = encrypt(src, d["passphrase"], work) if d.get("encrypt") else src
+            note = SENDERS[d["type"]](d, f, os.path.basename(f))
+            r = {"ok": True, "when": int(time.time()), "file": os.path.basename(f), "note": note + (", encrypted" if d.get("encrypt") else "")}
+        except Exception as e:
+            r = {"ok": False, "when": int(time.time()), "error": str(e)[:200] or type(e).__name__}
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        r.update(name=d["name"], type=d["type"])
+        if only:
+            r["test"] = True
+        prev = status.get(d["id"], {})
+        if r["ok"]:
+            r["last_ok"] = r["when"]
+        elif prev.get("last_ok"):
+            r["last_ok"] = prev["last_ok"]
+        status[d["id"]] = r
+        results[d["id"]] = r
+        if audit:
+            audit("backup.copy" if not only else "backup.test", "ok" if r["ok"] else "failed", who, "",
+                  r.get("note") or r.get("error", ""), d["name"])
+    status = {k: v for k, v in status.items() if k in {d["id"] for d in t["targets"]}}
+    _save(STATUS, status, 0o644)
+    return results
+
+
+def main(argv):
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    try:
+        import dpw_sec
+        audit = dpw_sec.audit
+    except ImportError:
+        audit = None
+    if len(argv) == 3 and argv[1] == "push":
+        res = push(argv[2], audit=audit, who="nightly" if os.environ.get("DPW_NIGHTLY") else os.environ.get("DPW_USER", ""))
+        bad = [r["name"] for r in res.values() if not r["ok"]]
+        print(f"copied to {len(res) - len(bad)} of {len(res)} destinations" + (", failed: " + ", ".join(bad) if bad else ""))
+        return 1 if bad else 0
+    if len(argv) == 3 and argv[1] == "test":
+        work = tempfile.mkdtemp()
+        try:
+            name = os.path.join(work, time.strftime("pi-hole_dpwtest_teleporter_%Y-%m-%d_%H-%M-%S.zip"))
+            with open(name, "wb") as f:
+                f.write(b"DNS Pair Watch test file, safe to delete.\n")
+            res = push(name, only=argv[2], audit=audit, who=os.environ.get("DPW_USER", ""))
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
+        r = next(iter(res.values()), {"ok": False, "error": "no such destination"})
+        print(("works: " + r.get("note", "")) if r["ok"] else ("failed: " + r.get("error", "")))
+        return 0 if r["ok"] else 1
+    if len(argv) == 2 and argv[1] == "key":
+        print(ensure_key())
+        return 0
+    print("usage: dpw_backup.py push FILE | test DESTINATION_ID | key")
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+DPW_BACKUP
+cat > /usr/local/lib/dnspairwatch/dpw_qr.py <<'DPW_QR'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# A small QR code maker (byte mode, error correction level M, versions 1 to 10), enough for the
+# otpauth link an authenticator app scans. Drawn on the Pi, so the page loads nothing from elsewhere.
+
+# per version: error correction codewords per block, then (blocks, data codewords) groups, for level M
+EC_M = {1: (10, [(1, 16)]), 2: (16, [(1, 28)]), 3: (26, [(1, 44)]), 4: (18, [(2, 32)]), 5: (24, [(2, 43)]),
+        6: (16, [(4, 27)]), 7: (18, [(4, 31)]), 8: (22, [(2, 38), (2, 39)]), 9: (22, [(3, 36), (2, 37)]),
+        10: (26, [(4, 43), (1, 44)])}
+ALIGN = {1: [], 2: [6, 18], 3: [6, 22], 4: [6, 26], 5: [6, 30], 6: [6, 34], 7: [6, 22, 38], 8: [6, 24, 42],
+         9: [6, 26, 46], 10: [6, 28, 50]}
+
+# arithmetic in GF(256) with the polynomial QR codes use
+EXP, LOG = [0] * 512, [0] * 256
+_x = 1
+for _i in range(255):
+    EXP[_i], LOG[_x] = _x, _i
+    _x <<= 1
+    if _x & 0x100:
+        _x ^= 0x11D
+for _i in range(255, 512):
+    EXP[_i] = EXP[_i - 255]
+
+
+def _mul(a, b):
+    return 0 if a == 0 or b == 0 else EXP[LOG[a] + LOG[b]]
+
+
+def _rs(data, n):
+    gen = [1]
+    for i in range(n):
+        gen = [a ^ _mul(b, EXP[i]) for a, b in zip(gen + [0], [0] + gen)]
+    rem = [0] * n
+    for d in data:
+        f = d ^ rem[0]
+        rem = rem[1:] + [0]
+        for i in range(n):
+            rem[i] ^= _mul(gen[i + 1], f)
+    return rem
+
+
+def _codewords(data):
+    for v in range(1, 11):
+        ec, groups = EC_M[v]
+        cap = sum(b * d for b, d in groups)
+        bits = 4 + (8 if v < 10 else 16) + 8 * len(data)
+        if bits <= cap * 8:
+            break
+    else:
+        raise ValueError("too long for a small QR code")
+    bb = []
+
+    def put(val, n):
+        bb.extend((val >> i) & 1 for i in range(n - 1, -1, -1))
+    put(4, 4)
+    put(len(data), 8 if v < 10 else 16)
+    for byte in data:
+        put(byte, 8)
+    put(0, min(4, cap * 8 - len(bb)))
+    bb += [0] * (-len(bb) % 8)
+    pad = 0
+    while len(bb) < cap * 8:
+        put((0xEC, 0x11)[pad], 8)
+        pad ^= 1
+    words = [int("".join(map(str, bb[i:i + 8])), 2) for i in range(0, len(bb), 8)]
+    blocks, k = [], 0
+    for b, d in groups:
+        for _ in range(b):
+            blocks.append(words[k:k + d])
+            k += d
+    ecs = [_rs(bl, ec) for bl in blocks]
+    out = []
+    for i in range(max(len(bl) for bl in blocks)):
+        out += [bl[i] for bl in blocks if i < len(bl)]
+    for i in range(ec):
+        out += [e[i] for e in ecs]
+    return v, out
+
+
+def _bch(value, poly, bits):
+    v = value << bits
+    while v.bit_length() > bits:
+        v ^= poly << (v.bit_length() - poly.bit_length())
+    return v
+
+
+MASKS = [lambda r, c: (r + c) % 2 == 0, lambda r, c: r % 2 == 0, lambda r, c: c % 3 == 0, lambda r, c: (r + c) % 3 == 0,
+         lambda r, c: (r // 2 + c // 3) % 2 == 0, lambda r, c: (r * c) % 2 + (r * c) % 3 == 0,
+         lambda r, c: ((r * c) % 2 + (r * c) % 3) % 2 == 0, lambda r, c: ((r + c) % 2 + (r * c) % 3) % 2 == 0]
+
+
+def _matrix(v, words, mask):
+    n = 17 + 4 * v
+    m = [[0] * n for _ in range(n)]
+    fn = [[False] * n for _ in range(n)]
+
+    def setf(r, c, val):
+        if 0 <= r < n and 0 <= c < n:
+            m[r][c], fn[r][c] = 1 if val else 0, True
+    for i in range(n):
+        setf(6, i, i % 2 == 0)
+        setf(i, 6, i % 2 == 0)
+    for (fr, fc) in ((0, 0), (0, n - 7), (n - 7, 0)):
+        for dr in range(-1, 8):
+            for dc in range(-1, 8):
+                d = max(abs(dr - 3), abs(dc - 3))
+                setf(fr + dr, fc + dc, d != 2 and d != 4)
+    pos = ALIGN[v]
+    for r in pos:
+        for c in pos:
+            if (r, c) in ((6, 6), (6, pos[-1]), (pos[-1], 6)):
+                continue
+            for dr in range(-2, 3):
+                for dc in range(-2, 3):
+                    setf(r + dr, c + dc, max(abs(dr), abs(dc)) != 1)
+    # format information, level M is 00
+    fmt = ((0 << 3 | mask) << 10 | _bch(0 << 3 | mask, 0x537, 10)) ^ 0x5412
+    bit = lambda i: (fmt >> i) & 1
+    for i in range(6):
+        setf(i, 8, bit(i))
+    setf(7, 8, bit(6))
+    setf(8, 8, bit(7))
+    setf(8, 7, bit(8))
+    for i in range(9, 15):
+        setf(8, 14 - i, bit(i))
+    for i in range(8):
+        setf(8, n - 1 - i, bit(i))
+    for i in range(8, 15):
+        setf(n - 15 + i, 8, bit(i))
+    setf(n - 8, 8, 1)
+    if v >= 7:
+        vi = v << 12 | _bch(v, 0x1F25, 12)
+        for i in range(18):
+            b = (vi >> i) & 1
+            setf(n - 11 + i % 3, i // 3, b)
+            setf(i // 3, n - 11 + i % 3, b)
+    bits = [(w >> (7 - j)) & 1 for w in words for j in range(8)]
+    k = 0
+    right = n - 1
+    while right >= 1:
+        if right == 6:
+            right = 5
+        for vert in range(n):
+            for j in range(2):
+                c = right - j
+                up = ((right + 1) & 2) == 0
+                r = n - 1 - vert if up else vert
+                if not fn[r][c]:
+                    val = bits[k] if k < len(bits) else 0
+                    k += 1
+                    m[r][c] = val ^ (1 if MASKS[mask](r, c) else 0)
+        right -= 2
+    return m
+
+
+def _penalty(m):
+    n, p = len(m), 0
+    for grid in (m, [list(x) for x in zip(*m)]):
+        for row in grid:
+            run, last = 0, None
+            for x in row:
+                run = run + 1 if x == last else 1
+                last = x
+                if run == 5:
+                    p += 3
+                elif run > 5:
+                    p += 1
+    for r in range(n - 1):
+        for c in range(n - 1):
+            if m[r][c] == m[r + 1][c] == m[r][c + 1] == m[r + 1][c + 1]:
+                p += 3
+    dark = sum(map(sum, m)) * 100 // (n * n)
+    return p + abs(dark - 50) // 5 * 10
+
+
+def qr_matrix(text):
+    v, words = _codewords(text.encode())
+    return min((_matrix(v, words, k) for k in range(8)), key=_penalty)
+
+
+def qr_svg(text, scale=6, border=4):
+    m = qr_matrix(text)
+    n = len(m)
+    size = (n + 2 * border) * scale
+    rects = "".join(f'<rect x="{(c + border) * scale}" y="{(r + border) * scale}" width="{scale}" height="{scale}"/>'
+                    for r in range(n) for c in range(n) if m[r][c])
+    return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
+            f'<rect width="100%" height="100%" fill="#fff"/><g fill="#000">{rects}</g></svg>')
+DPW_QR
 echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
-chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/allowed_signers
+chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -1092,6 +1696,8 @@ LIB = os.environ.get("DPW_LIB") or "/usr/local/lib/dnspairwatch"
 sys.path.insert(0, LIB)
 import dpw_sec as sec  # noqa: E402  users, roles, sessions, audit trail and the private CA
 import dpw_watch as watch  # noqa: E402  alerts, noisy devices, device drill down
+import dpw_backup as bkp  # noqa: E402  backup destinations
+import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 
 WWW = os.environ.get("DPW_WWW") or os.environ.get("PIWATCH_WWW") or "/var/lib/dnspairwatch/www"
 BASE = os.path.dirname(WWW)
@@ -1104,8 +1710,8 @@ SPOOLDIR = os.path.join(BASE, "spool")                 # requests picked up by t
 GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
-ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup"}
-NO_PEER = {"backup", "dpw-update"}      # tasks that cannot interrupt DNS
+ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup", "backup-test"}
+NO_PEER = {"backup", "backup-test", "dpw-update"}      # tasks that cannot interrupt DNS
 _last_refresh = [0.0]
 
 
@@ -1710,12 +2316,18 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 s = sec.session(self._token())
                 users = sec.load_users()
                 return self._json(200, {"user": s["user"], "role": s["role"], "expires": s["expires"],
-                                        "from_pin": bool(users.get(s["user"], {}).get("from_pin"))} if s else
+                                        "from_pin": bool(users.get(s["user"], {}).get("from_pin")),
+                                        "mfa": bool(users.get(s["user"], {}).get("totp")),
+                                        "recovery_left": len(users.get(s["user"], {}).get("recovery", []))} if s else
                                   {"user": None, "have_users": bool(users)})
             if u.path == "/api/users":
                 if not self._auth("admin"):
                     return
                 return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+            if u.path == "/api/backup-targets":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, bkp.masked(bkp.load_targets()))
             if u.path == "/api/alerts":
                 if not self._auth("admin"):
                     return
@@ -1783,12 +2395,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         self.end_headers()
 
     def _login(self, body):
-        name, pw = body.get("user", ""), body.get("password", "")
-        token, role, why = sec.login(name, pw, self._ip())
+        name, pw, code = body.get("user", ""), body.get("password", ""), body.get("code")
+        token, role, why = sec.login(name, pw, self._ip(), code)
         if not token:
-            sec.audit("login", "locked" if why == "locked" else "failed", str(name)[:40], self._ip())
+            if why == "mfa":
+                return self._json(401, {"mfa": True, "error": "Enter the code from your authenticator app"})
+            sec.audit("login", "locked" if why == "locked" else "failed", str(name)[:40], self._ip(),
+                      "wrong two factor code" if why == "mfa_wrong" else "")
             return self._json(429 if why == "locked" else 401,
-                              {"error": "Too many wrong attempts, try again in 15 minutes" if why == "locked" else "Wrong user name or password"})
+                              {"error": "Too many wrong attempts, try again in 15 minutes" if why == "locked"
+                               else "That code is not right, wait for the next one" if why == "mfa_wrong" else "Wrong user name or password",
+                               "mfa": why == "mfa_wrong"})
         sec.audit("login", "ok", name, self._ip(), f"role {role}")
         u = sec.load_users().get(name, {})
         return self._json(200, {"token": token, "user": name, "role": role, "expires": int(time.time()) + sec.SESSION_HOURS * 3600,
@@ -1796,7 +2413,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def _password(self, s, body):
         cur, new = body.get("current", ""), body.get("new", "")
-        token, _, why = sec.login(s["user"], cur, self._ip())
+        token, _, why = sec.login(s["user"], cur, self._ip(), mfa=False)
         if not token:
             sec.audit("password.change", "failed", s["user"], self._ip(), "current password wrong")
             return self._json(401, {"error": "The current password is wrong" if why != "locked" else "Too many wrong attempts, try again in 15 minutes"})
@@ -1805,6 +2422,28 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         sec.audit("password.change", "failed" if err else "ok", s["user"], self._ip(), err or "")
         return self._json(400, {"error": err}) if err else self._json(200, {"changed": True, "signin": True})
 
+    def _mfa(self, s, body):
+        op, secret = body.get("op"), body.get("secret", "")
+        if op == "qr":
+            if not sec.valid_secret(secret):
+                return self._json(400, {"error": "Bad secret"})
+            uri = sec.otpauth(s["user"], secret)
+            return self._json(200, {"uri": uri, "svg": dpw_qr.qr_svg(uri, 5)})
+        if op == "enable":
+            err = sec.set_mfa(s["user"], secret, body.get("code", ""), body.get("recovery"))
+            sec.audit("mfa.on", "failed" if err else "ok", s["user"], self._ip(), err or "two factor sign in switched on")
+            return self._json(400, {"error": err}) if err else self._json(200, {"on": True})
+        if op == "disable":
+            token, _, why = sec.login(s["user"], body.get("password", ""), self._ip(), mfa=False)
+            if not token:
+                sec.audit("mfa.off", "failed", s["user"], self._ip(), "password wrong")
+                return self._json(401, {"error": "The password is wrong"})
+            sec.logout(token)
+            sec.mfa_off(s["user"])
+            sec.audit("mfa.off", "ok", s["user"], self._ip(), "two factor sign in switched off by the user")
+            return self._json(200, {"on": False})
+        return self._json(400, {"error": "Unknown operation"})
+
     def _users(self, s, body):
         op, name = body.get("op"), body.get("name", "")
         if op == "set":
@@ -1812,6 +2451,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             err = sec.set_user(name, role, pw)
             sec.audit("user.set", "failed" if err else "ok", s["user"], self._ip(),
                       err or f"role {role}" + (", password set" if pw else ""), name)
+        elif op == "mfa-reset":
+            err = sec.mfa_off(name)
+            sec.audit("mfa.reset", "failed" if err else "ok", s["user"], self._ip(), err or "two factor sign in switched off by an admin", name)
         elif op == "delete":
             err = "you cannot remove yourself" if name == s["user"] else sec.delete_user(name)
             sec.audit("user.delete", "failed" if err else "ok", s["user"], self._ip(), err or "", name)
@@ -1848,6 +2490,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if action not in NO_PEER and (len(parts) != 4 or not all(p.isdigit() and int(p) < 256 for p in parts)):
             return self._json(400, {"error": "Bad address for the other Pi"})
         req = {"action": action, "peer": peer, "user": self._user}
+        if action == "backup-test":
+            dest = body.get("dest", "")
+            if not isinstance(dest, str) or not re.fullmatch(r"[a-z0-9]{8}", dest):
+                return self._json(400, {"error": "Unknown destination"})
+            req["dest"] = dest
         if action == "proxy-servers":
             servers = body.get("servers")
             if (not isinstance(servers, list) or not 1 <= len(servers) <= 8
@@ -1896,9 +2543,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._login(body)
         if path == "/api/pin":
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
-        need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/gravity": "operator", "/api/action": "operator",
+        need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin"}.get(path)
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin"}.get(path)
         if not need:
             return self.send_error(404)
         s = self._auth(need)
@@ -1915,6 +2562,17 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         if path == "/api/users":
             with LOGIN_LOCK:
                 return self._users(s, body)
+        if path == "/api/mfa":
+            with LOGIN_LOCK:
+                return self._mfa(s, body)
+        if path == "/api/backup-targets":
+            try:
+                t = bkp.clean_targets(body)
+            except (ValueError, TypeError) as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            bkp.save_targets(t)
+            sec.audit("backup.targets", "ok", s["user"], self._ip(), ", ".join(f"{d['name']} ({d['type']}{', on' if d['on'] else ', off'})" for d in t["targets"]) or "none")
+            return self._json(200, {"saved": True, "targets": bkp.masked(t)["targets"]})
         if path == "/api/alerts":
             try:
                 a = watch.clean_alerts(body)
@@ -2713,6 +3371,19 @@ if neb:
             pass
 info["nebula"] = neb
 
+# ---- backup destinations: the public half of the key rsync uses, and the cloud remotes rclone knows
+try:
+    targets = json.load(open(os.path.join(BASE, "conf", "backup_targets.json"))).get("targets", [])
+except (OSError, ValueError):
+    targets = []
+key = os.path.join(BASE, "ssh", "id_ed25519")
+if any(t.get("type") == "rsync" for t in targets) and not os.path.exists(key):
+    os.makedirs(os.path.dirname(key), mode=0o700, exist_ok=True)
+    sh(f"ssh-keygen -q -t ed25519 -N '' -C 'dns-pair-watch backup {socket.gethostname()}' -f {key}")
+info["backup_ssh_pub"] = rd(key + ".pub") if os.path.exists(key + ".pub") else ""
+info["rclone_remotes"] = [r.rstrip(":") for r in sh("rclone listremotes 2>/dev/null").split()] if shutil.which("rclone") else None
+info["smbclient"] = bool(shutil.which("smbclient"))
+
 tmp = os.path.join(WWW, "info.json.tmp")
 with open(tmp, "w") as f:
     json.dump(info, f)
@@ -2794,9 +3465,10 @@ PY
 }
 probe() { dig +time=3 +tries=2 @"$1" "chk$RANDOM$RANDOM.google.com" 2>/dev/null | grep -qE 'status: (NXDOMAIN|NOERROR)'; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test) ;; *) exit 0 ;; esac
+dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-if [ "$action" != backup ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
+if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && { [ -z "$peer" ] || ! probe "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=the other Pi ($peer) is not answering DNS, so nothing was changed"
   exit 0
 fi
@@ -2966,7 +3638,12 @@ case "$action" in
     fi
     ;;
   backup)
-    if /usr/local/bin/dnspairwatch-backup > "$LOG" 2>&1; then st=done; else st=failed; fi
+    if DPW_USER="$user" /usr/local/bin/dnspairwatch-backup > "$LOG" 2>&1; then st=done; else st=failed; fi
+    note=$(grep -m1 '^copied to' "$LOG" || true)
+    ;;
+  backup-test)
+    if out=$(DPW_USER="$user" python3 /usr/local/lib/dnspairwatch/dpw_backup.py test "$dest" 2>&1); then st=done; else st=failed; fi
+    note=$(printf '%s' "$out" | tail -n 1 | tr -d '"\\' | cut -c1-180)
     ;;
 esac
 [ "$st" = failed ] && [ -z "$note" ] && note="$(tail -n 1 "$LOG" | tr -d '"\\' | cut -c1-150)"
@@ -2999,7 +3676,13 @@ ls -t pi-hole_*_teleporter_*.zip | tail -n +15 | xargs -r rm -f
 while [ "$(ls pi-hole_*_teleporter_*.zip | wc -l)" -gt 1 ] && [ "$(du -cb pi-hole_*_teleporter_*.zip | tail -1 | cut -f1)" -gt 2000000000 ]; do
   ls -t pi-hole_*_teleporter_*.zip | tail -n 1 | xargs -r rm -f
 done
-ls -t pi-hole_*_teleporter_*.zip | head -n 1
+newest=$(ls -t pi-hole_*_teleporter_*.zip | head -n 1)
+echo "$newest"
+# then a copy to every destination set under Backups, each checked after it arrives
+T=/var/lib/dnspairwatch/conf/backup_targets.json
+if [ -s "$T" ] && grep -q '"id"' "$T"; then
+  python3 /usr/local/lib/dnspairwatch/dpw_backup.py push "$B/$newest" || true
+fi
 DPW_BACKUP
 chmod 755 /usr/local/bin/dnspairwatch-collect /usr/local/bin/dnspairwatch-web /usr/local/bin/dnspairwatch-info /usr/local/bin/dnspairwatch-gravity /usr/local/bin/dnspairwatch-refresh /usr/local/bin/dnspairwatch-action /usr/local/bin/dnspairwatch-backup
 
@@ -3098,7 +3781,7 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */2 * * * * root /usr/local/bin/dnspairwatch-collect
 */5 * * * * root /usr/bin/python3 /usr/local/bin/dnspairwatch-info
 @reboot root sleep 60 && /usr/bin/python3 /usr/local/bin/dnspairwatch-info
-30 3 * * * root /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1
+30 3 * * * root DPW_NIGHTLY=1 /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1
 DPW_CRON
 cat > "$D/www/index.html" <<'DPW_WWW'
 <!DOCTYPE html>
@@ -3109,11 +3792,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=24" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=24">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=24">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=24">
-<link rel="manifest" href="manifest.json?v=24">
+<link rel="icon" href="favicon.ico?v=25" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=25">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=25">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=25">
+<link rel="manifest" href="manifest.json?v=25">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -3262,7 +3945,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       <div class="theme" id="theme" role="group" aria-label="Colour theme">
         <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
       </div>
-      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="pwopen" type="button" hidden>My password</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
+      <div class="hlinks"><span class="who" id="who"></span><button class="linkbtn" id="signbtn" type="button">Sign in</button><button class="linkbtn" id="setopen" type="button">Settings</button><button class="linkbtn" id="usersopen" type="button" hidden>Users</button><button class="linkbtn" id="auditopen" type="button" hidden>Audit trail</button><button class="linkbtn" id="alertsopen" type="button" hidden>Alerts</button><button class="linkbtn" id="bkopen" type="button" hidden>Backups</button><button class="linkbtn" id="pwopen" type="button" hidden>My account</button><a href="help.html" target="_blank" rel="noopener">Help</a></div>
     </div>
     <div class="controls">
       <div class="ranges" id="ranges">
@@ -3323,6 +4006,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <form id="signform" class="pinform">
       <label>User name <input type="text" id="su" autocomplete="username" autocapitalize="off" spellcheck="false" required></label>
       <label>Password <input type="password" id="sp" autocomplete="current-password" required></label>
+      <label id="scodel" hidden>Code from your authenticator app <input type="text" id="scode" inputmode="numeric" autocomplete="one-time-code" maxlength="9" placeholder="123456"></label>
       <button type="submit" class="gbtn">Sign in</button>
       <button type="button" class="gbtn" id="signclose">Close</button>
     </form>
@@ -3330,7 +4014,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   </section>
 
   <section class="panel" id="pwpanel" hidden>
-    <h3>My password</h3>
+    <h3>My account</h3>
     <form id="pwform" class="pinform" autocomplete="off">
       <label>Current password <input type="password" id="pwcur" autocomplete="current-password" required></label>
       <label>New password <input type="password" id="pwnew" autocomplete="new-password" required minlength="8" maxlength="128"></label>
@@ -3339,6 +4023,24 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       <button type="button" class="gbtn" id="pwclose">Close</button>
     </form>
     <div class="note" id="pwmsg">At least 8 characters. It changes on both Pis, then you sign in again.</div>
+    <h3 style="margin-top:18px">Two factor sign in</h3>
+    <div id="mfastate" class="note"></div>
+    <div id="mfasetup" hidden>
+      <div class="note">Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.</div>
+      <div id="mfaqr" style="margin:8px 0"></div>
+      <div class="note">Key <code id="mfakey"></code></div>
+      <form id="mfaform" class="pinform" autocomplete="off" style="margin-top:8px">
+        <label>The 6 digit code the app now shows <input type="text" id="mfacode" inputmode="numeric" autocomplete="one-time-code" maxlength="6" required></label>
+        <button type="submit" class="gbtn">Switch on</button>
+        <button type="button" class="gbtn" id="mfacancel">Cancel</button>
+      </form>
+    </div>
+    <div id="mfarec" class="note" hidden></div>
+    <form id="mfaoff" class="pinform" autocomplete="off" hidden>
+      <label>Password, to switch it off <input type="password" id="mfapw" autocomplete="current-password" required></label>
+      <button type="submit" class="gbtn">Switch off</button>
+    </form>
+    <div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="mfastart" hidden>Set up two factor sign in</button></div>
   </section>
 
   <section class="panel" id="userpanel" hidden>
@@ -3415,6 +4117,23 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       </div>
     </form>
     <div class="note" id="alertmsg">Each Pi watches itself and the other one, so an alert still comes when one Pi is down. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.</div>
+  </section>
+
+  <section class="panel" id="bkpanel" hidden>
+    <h3>Backup destinations</h3>
+    <div class="note">Every configuration backup, the nightly one at 03:30 and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.</div>
+    <form id="bkform" class="afs" autocomplete="off"><div id="bklist" class="wide afs"></div>
+      <div class="wide pinform">
+        <label>Add <select id="bkadd"><option value="">a destination…</option><option value="smb">NAS share (SMB)</option><option value="rsync">another machine (rsync over ssh)</option><option value="rclone">cloud (rclone: SharePoint, OneDrive, Google Drive, S3…)</option><option value="local">a folder on this Pi (USB stick, second disk)</option></select></label>
+        <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
+        <label class="chk"><input type="checkbox" id="bk_to0" checked> <span id="bk_tol0">First Pi</span></label>
+        <label class="chk"><input type="checkbox" id="bk_to1" checked> <span id="bk_tol1">Second Pi</span></label>
+        <button type="submit" class="gbtn">Save</button>
+        <button type="button" class="gbtn" id="bkclose">Close</button>
+      </div>
+    </form>
+    <div class="note" id="bkmsg"></div>
+    <div class="note" id="bkkeys"></div>
   </section>
 
   <section class="panel" id="driftpanel" hidden>
@@ -3501,7 +4220,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "24", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "25", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -3515,6 +4234,7 @@ function applyConfig(c) {
   });
   PIS.forEach((p, i) => {
     document.getElementById("s_tol" + i).textContent = p.short;
+    document.getElementById("bk_tol" + i).textContent = p.short;
     document.getElementById("lt" + i).textContent = `Lookup time for a new name, ${p.short.toLowerCase()} (ms)`;
   });
 }
@@ -3530,7 +4250,7 @@ async function loadConfig() {
 }
 const proxySel = [null, null];       // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "dpw-update": "Dashboard update", "reboot": "Restart", "backup": "Configuration backup" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -3572,20 +4292,21 @@ async function loadPi(i) {
       return json ? r.json() : r.text();
     };
     try {
-      const [latest, info, gravity, action, backups, version, series, events] = await Promise.all([
+      const [latest, info, gravity, action, backups, version, bdest, series, events] = await Promise.all([
         get("/api/latest", true),
         get("/info.json", true).catch(e => { if (e.message === "401") throw e; return null; }),
         get("/gravity.json", true).catch(() => null),
         get("/action.json", true).catch(() => null),
         get("/api/backups", true).catch(() => []),
         get("/version.json", true).catch(() => null),
+        get("/backup_dest.json", true).catch(() => ({})),
         get(`/api/${hourly ? "hourly" : "raw"}?from=${from}&to=${to}`, false),
         get(`/api/events?from=${from}&to=${to}`, true)
       ]);
       const rows = csvRows(series).map(r => hourly
         ? { ts: +r.ts, temp: num(r.temp_avg), tmax: num(r.temp_max), pct: +r.dns_ok_pct, ok: +r.dns_ok_pct === 100, ms: num(r.ms_avg), msmax: num(r.ms_max) }
         : { ts: +r.ts, temp: num(r.temp), tmax: num(r.temp), pct: r.dns_ok === "1" ? 100 : 0, ok: r.dns_ok === "1", ms: num(r.dns_ms), msmax: num(r.dns_ms) });
-      st[i] = { latest, info, gravity, action, backups, version, series: rows, hourly, events, err: null };
+      st[i] = { latest, info, gravity, action, backups, version, bdest, series: rows, hourly, events, err: null };
     } catch (e) {
       st[i] = { ...st[i], err: e.message === "401" ? "signin" : "unreachable" };
     }
@@ -3819,6 +4540,12 @@ function cards(now) {
       if (!b.length) return `<span class="warn">none yet</span>`;
       const age = now - b[0].time;
       return `<span class="${age > 30 * 3600 ? "warn" : "ok"}">${fmtTime(b[0].time)}</span><br><span class="muted">${b[0].size >= 1e6 ? (b[0].size / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(b[0].size / 1e3)) + " KB"}, ${b.length} kept</span>`;
+    }],
+    ["Copies elsewhere", c => {
+      const d = Object.values(c.s.bdest || {});
+      if (!d.length) return `<span class="muted">none set, see Backups</span>`;
+      return d.map(x => `${esc(x.name)} ` + (x.ok ? `<span class="${now - x.when > 30 * 3600 ? "warn" : "ok"}">${x.test ? "test passed" : "copied"} ${fmtTime(x.when)}</span>`
+        : `<span class="bad">failed ${fmtTime(x.when)}</span><br><span class="muted">${esc(x.error || "")}${x.last_ok ? ", last good copy " + fmtTime(x.last_ok) : ""}</span>`)).join("<br>");
     }],
     ["Download", c => {
       const b = c.s.backups || [];
@@ -4061,6 +4788,67 @@ $("alerttest").onclick = async () => {
   $("alertmsg").innerHTML = res.length ? res.map(([k, v]) => `${esc(k)}: <span class="${v === "sent" ? "ok" : "bad"}">${esc(v)}</span>`).join(" · ") + `<br><span class="muted">The test uses the settings saved on ${esc(PIS[i].name)}, so save first.</span>`
     : `<span class="warn">No channel is switched on and saved yet.</span>`;
 };
+
+// ---- backup destinations: edited here, saved to the ticked Pis, copied to by each Pi as root
+let BK = [];
+const BKF = {
+  local: [["path", "Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups", "/mnt/usb/dpw-backups"]],
+  smb: [["host", "NAS address", "192.168.2.148"], ["share", "Share", "backup"], ["path", "Folder in the share", "dns-pair-watch"], ["user", "NAS user", "dpw"], ["password", "NAS password", "", "password"]],
+  rsync: [["user", "ssh user on that machine", "dpw"], ["host", "Machine", "192.168.2.148"], ["port", "ssh port", "22", "number"], ["path", "Folder on that machine", "/volume1/backup/dns-pair-watch"]],
+  rclone: [["remote", "rclone remote, as set up with rclone config", "sharepoint"], ["path", "Folder in the cloud", "DNS Pair Watch"]]
+};
+const BKT = { local: "Folder on this Pi", smb: "NAS share", rsync: "Another machine", rclone: "Cloud" };
+function bkRender() {
+  const remotes = [...new Set([0, 1].flatMap(i => ((st[i].info || {}).rclone_remotes || [])))];
+  $("bklist").innerHTML = BK.length ? BK.map((d, n) => `<fieldset data-n="${n}"><legend>${esc(BKT[d.type])}</legend>
+    <label class="chk"><input type="checkbox" data-k="on" ${d.on ? "checked" : ""}> On</label>
+    <label>Name <input type="text" data-k="name" value="${esc(d.name || "")}" maxlength="40"></label>` +
+    BKF[d.type].map(([k, l, ph, t]) => `<label>${l} <input type="${t || "text"}" data-k="${k}" value="${esc(String(d[k] ?? ""))}" placeholder="${esc(ph)}" ${k === "remote" ? 'list="bkremotes"' : ""}></label>`).join("") +
+    `<label>Keep the newest, per Pi <input type="number" data-k="keep" min="1" max="365" value="${d.keep || 30}"></label>
+    <label class="chk"><input type="checkbox" data-k="encrypt" ${d.encrypt ? "checked" : ""}> Encrypt before it leaves the Pi</label>
+    <label>Passphrase, at least 12 characters, keep it somewhere safe <input type="password" data-k="passphrase" value="${esc(d.passphrase || "")}"></label>
+    <div class="pinform">${d.id ? PIS.map((p, i) => p.base ? `<button type="button" class="gbtn bktest" data-pi="${i}" data-n="${n}">Test from ${esc(p.short)}</button>` : "").join("") : `<span class="muted">save first, then test</span>`}
+    <button type="button" class="gbtn bkdel" data-n="${n}">Remove</button></div></fieldset>`).join("") + `<datalist id="bkremotes">${remotes.map(r => `<option value="${esc(r)}">`).join("")}</datalist>`
+    : `<span class="muted">No destinations yet. Add one below.</span>`;
+  const keys = [0, 1].map(i => (st[i].info || {}).backup_ssh_pub ? `<b>${esc(PIS[i].name)}</b> <code>${esc(st[i].info.backup_ssh_pub)}</code>` : "").filter(Boolean);
+  const rc = [0, 1].map(i => { const r = (st[i].info || {}).rclone_remotes; return r === null ? `${esc(PIS[i].name)}: rclone is not installed` : r ? `${esc(PIS[i].name)}: rclone remotes ${r.length ? r.map(esc).join(", ") : "none yet"}` : ""; }).filter(Boolean);
+  $("bkkeys").innerHTML = (keys.length ? `For rsync, add this line to <code>~/.ssh/authorized_keys</code> of the ssh user on that machine:<br>${keys.join("<br>")}<br>` : "") + rc.join("<br>") +
+    `<br>The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.`;
+}
+function bkRead() {
+  document.querySelectorAll("#bklist fieldset").forEach(f => {
+    const d = BK[+f.dataset.n];
+    f.querySelectorAll("[data-k]").forEach(el => { d[el.dataset.k] = el.type === "checkbox" ? el.checked : el.type === "number" ? +el.value : el.value; });
+  });
+}
+$("bkopen").onclick = async () => {
+  closeAll(); $("bkpanel").hidden = false; $("bkmsg").textContent = "";
+  const i = [0, 1].find(i => PIS[i].base && can("admin", i));
+  if (i == null) { $("bkmsg").innerHTML = `<span class="bad">Sign in as admin first.</span>`; return; }
+  const r = await api(i, "/api/backup-targets", null, "GET"); if (!r) return;
+  BK = r.ok ? (await r.json()).targets : [];
+  bkRender();
+};
+$("bkclose").onclick = () => { $("bkpanel").hidden = true; };
+$("bkadd").onchange = () => { const t = $("bkadd").value; if (!t) return; bkRead(); BK.push({ type: t, on: true, name: BKT[t], keep: 30 }); $("bkadd").value = ""; bkRender(); };
+$("bklist").addEventListener("click", e => {
+  const del = e.target.closest(".bkdel"), test = e.target.closest(".bktest");
+  if (del) { bkRead(); BK.splice(+del.dataset.n, 1); bkRender(); }
+  if (test) { const d = BK[+test.dataset.n]; runAction(+test.dataset.pi, "backup-test", { id: d.id, name: d.name }); }
+});
+$("bkform").addEventListener("submit", async e => {
+  e.preventDefault(); bkRead();
+  // the same id on both Pis, so a test from either Pi finds the destination
+  BK.forEach(d => { if (!/^[a-z0-9]{8}$/.test(d.id || "")) d.id = [...crypto.getRandomValues(new Uint8Array(4))].map(b => b.toString(16).padStart(2, "0")).join(""); });
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !$("bk_to" + i).checked) return null;
+    if (!can("admin", i)) return { i, ok: false, text: "not signed in as admin here" };
+    try { const r = await fetch(p.base + "/api/backup-targets", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ targets: BK }) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "saved" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("bkmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  bkRender();
+});
 
 let statsBusy = false;
 async function statsTick() {
@@ -4374,12 +5162,12 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signbtn").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null;
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on both Pis for 12 hours.";
   $("su").focus();
@@ -4390,18 +5178,24 @@ function endSignIn(ok) { $("signpanel").hidden = true; if (signWait) { const w =
 $("signclose").onclick = () => endSignIn(false);
 $("signform").addEventListener("submit", async e => {
   e.preventDefault();
-  const user = $("su").value.trim().toLowerCase(), password = $("sp").value;
+  const user = $("su").value.trim().toLowerCase(), password = $("sp").value, code = $("scode").value.trim();
   $("signmsg").textContent = "Signing in…";
   const res = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base) return { i, ok: false, text: "not set up" };
     try {
-      const r = await fetch(p.base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ user, password }) });
+      const r = await fetch(p.base + "/api/login", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(Object.assign({ user, password }, code ? { code } : {})) });
       const b = await r.json().catch(() => ({}));
       if (r.ok) { try { localStorage.setItem(tokKey(i), JSON.stringify(b)); } catch (err) {} }
-      return { i, ok: r.ok, b, text: r.ok ? "signed in" : (r.status === 410 || r.status === 404 ? "runs an older version, update it" : b.error || "refused") };
+      return { i, ok: r.ok, b, mfa: !!b.mfa, text: r.ok ? "signed in" : (r.status === 410 || r.status === 404 ? "runs an older version, update it" : b.error || "refused") };
     } catch (err) { return { i, ok: false, text: "unreachable" }; }
   }));
-  $("sp").value = "";
+  if (!res.some(r => r.ok) && res.some(r => r.mfa)) {
+    // the password was right and this user has two factor sign in: ask for the code, keep the password for the second try
+    $("scodel").hidden = false; $("scode").value = ""; $("scode").focus();
+    $("signmsg").innerHTML = esc(res.find(r => r.mfa).text);
+    return;
+  }
+  $("sp").value = ""; $("scode").value = ""; $("scodel").hidden = true;
   if (!res.some(r => r.ok)) { $("signmsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="bad">${esc(r.text)}</span>`).join(" · "); return; }
   showWho();
   endSignIn(true);
@@ -4456,14 +5250,15 @@ const ACTION_CONFIRM = {
   "dpw-update": (p, o) => `Update DNS Pair Watch on ${p.name} to version ${LATEST ? LATEST.version : "?"}?\n\n${p.name} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pi afterwards too.`,
   "proxy-servers": (p, o, extra) => `Let the encrypted proxy on ${p.name} use only ${extra.join(", ")}?\n\nIt restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if ${o.name} is answering DNS.`,
   "reboot": (p, o) => `Restart ${p.name} now?\n\nIt is off the network for about a minute while ${o.name} answers DNS. It only restarts if ${o.name} is answering DNS. Restart the other Pi only after this one is back.`,
-  "backup": (p, o) => `Make a configuration backup of ${p.name} now?`
+  "backup": (p, o) => `Make a configuration backup of ${p.name} now?\n\nIt is also copied to every backup destination that is on.`,
+  "backup-test": (p, o, d) => `Test the backup destination ${d} from ${p.name}?\n\nA small test file is copied there, checked and removed again.`
 };
 async function runAction(i, act, extra) {
   const p = PIS[i], other = PIS[1 - i];
-  const labels = extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
+  const labels = act === "backup-test" ? extra.name : extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
   if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, extra ? { servers: extra } : {}));
+    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, act === "backup-test" ? { dest: extra.id } : extra ? { servers: extra } : {}));
     if (!r) return;
     const body = await r.json().catch(() => ({}));
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
@@ -4511,8 +5306,63 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel"].forEach(id => $(id).hidden = true);
-$("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); };
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel"].forEach(id => $(id).hidden = true);
+$("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
+// two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
+const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
+const b32 = bytes => { let bits = 0, val = 0, out = ""; for (const b of bytes) { val = (val << 8) | b; bits += 8; while (bits >= 5) { out += B32[(val >>> (bits - 5)) & 31]; bits -= 5; } } return out; };
+const hex = n => [...crypto.getRandomValues(new Uint8Array(n))].map(b => b.toString(16).padStart(2, "0")).join("");
+let MFA = null;
+async function mfaShow() {
+  const i = [0, 1].find(i => PIS[i].base && sessionOf(i));
+  if (i == null) return;
+  let me_ = {};
+  try { const r = await fetch(PIS[i].base + "/api/me", { headers: authH(i) }); me_ = await r.json(); } catch (e) {}
+  $("mfasetup").hidden = true; $("mfarec").hidden = true;
+  $("mfastate").innerHTML = me_.mfa ? `<span class="ok">On.</span> Signing in asks for the code from your authenticator app. ${me_.recovery_left} recovery codes left.` : "Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.";
+  $("mfastart").hidden = !!me_.mfa; $("mfaoff").hidden = !me_.mfa;
+}
+$("mfastart").onclick = async () => {
+  const i = [0, 1].find(i => PIS[i].base && sessionOf(i));
+  MFA = { secret: b32(crypto.getRandomValues(new Uint8Array(20))), recovery: Array.from({ length: 8 }, () => hex(2) + "-" + hex(2)) };
+  const r = await api(i, "/api/mfa", { op: "qr", secret: MFA.secret }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { $("mfastate").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+  const img = new Image(); img.alt = "QR code for your authenticator app"; img.src = "data:image/svg+xml;base64," + btoa(b.svg);
+  $("mfaqr").replaceChildren(img);
+  $("mfakey").textContent = MFA.secret.match(/.{4}/g).join(" ");
+  $("mfasetup").hidden = false; $("mfastart").hidden = true; $("mfacode").focus();
+};
+$("mfacancel").onclick = () => { MFA = null; mfaShow(); };
+$("mfaform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const code = $("mfacode").value.trim();
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !sessionOf(i)) return null;
+    try { const r = await fetch(p.base + "/api/mfa", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "enable", secret: MFA.secret, code, recovery: MFA.recovery }) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "on" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  const ok = res.filter(Boolean);
+  $("mfastate").innerHTML = ok.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+  if (ok.some(r => r.ok)) {
+    $("mfasetup").hidden = true; $("mfacode").value = "";
+    $("mfarec").hidden = false;
+    $("mfarec").innerHTML = `<b>Keep these recovery codes somewhere safe.</b> Each one signs you in once in place of a code, if you lose your phone. They are shown only now.<br><code>${MFA.recovery.join("&nbsp;&nbsp; ")}</code>`;
+    MFA = null;
+  }
+});
+$("mfaoff").addEventListener("submit", async e => {
+  e.preventDefault();
+  const password = $("mfapw").value;
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !sessionOf(i)) return null;
+    try { const r = await fetch(p.base + "/api/mfa", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "disable", password }) });
+          const b = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "off" : b.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  $("mfapw").value = "";
+  await mfaShow();
+  $("mfastate").innerHTML += "<br>" + res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
+});
 $("pwclose").onclick = () => { $("pwpanel").hidden = true; };
 $("pwform").addEventListener("submit", async e => {
   e.preventDefault();
@@ -4548,8 +5398,9 @@ async function loadUsers() {
   const key = l => l && JSON.stringify(l.users.map(u => [u.name, u.role]));
   const differ = lists[0] && lists[1] && key(lists[0]) !== key(lists[1]);
   const locked = [...(lists[0] ? lists[0].locked : []), ...(lists[1] ? lists[1].locked : [])];
-  $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Last changed</th><th></th></tr>` +
-    main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
+  $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Two factor</th><th>Last changed</th><th></th></tr>` +
+    main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td>` +
+      `<td>${u.mfa ? `<span class="ok">on</span> <button type="button" class="linkbtn umfa" data-n="${esc(u.name)}">Reset</button>` : `<span class="muted">off</span>`}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
       `<td><button type="button" class="linkbtn uedit" data-n="${esc(u.name)}" data-r="${esc(u.role)}">Edit</button> <button type="button" class="linkbtn udel" data-n="${esc(u.name)}">Remove</button></td></tr>`).join("") + `</table>` +
     (differ ? `<div class="warn">The two Pis have different users. Saving a user writes it to both.</div>` : "") +
     (locked.length ? `<div class="warn">Locked after wrong passwords: ${locked.map(l => esc(l.what.replace(/^(user|ip):/, "")) + " until " + fmtClock(l.until)).join(", ")} <button type="button" class="linkbtn" id="unlockall">Unlock now</button></div>` : "");
@@ -4579,6 +5430,8 @@ $("userlist").addEventListener("click", async e => {
   const ed = e.target.closest(".uedit"), del = e.target.closest(".udel");
   if (ed) { $("un").value = ed.dataset.n; $("ur").value = ed.dataset.r; $("upw").focus(); }
   if (del && confirm(`Remove the user ${del.dataset.n} from both Pis?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");
+  const mr = e.target.closest(".umfa");
+  if (mr && confirm(`Switch off two factor sign in for ${mr.dataset.n} on both Pis? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.`)) userChange({ op: "mfa-reset", name: mr.dataset.n }, "two factor switched off");
   if (e.target.id === "unlockall") {
     await Promise.all((await adminTargets()).map(i => fetch(PIS[i].base + "/api/unlock", { method: "POST", headers: authH(i) }).catch(() => null)));
     loadUsers();
@@ -4793,6 +5646,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <li><a href="#install">Installing</a></li>
   <li><a href="#settings">Settings</a></li>
   <li><a href="#pin">Users, roles and the audit trail</a></li>
+  <li><a href="#backups">Backups in more than one place</a></li>
   <li><a href="#alerts">Alerts</a></li>
   <li><a href="#read">Reading the dashboard</a></li>
   <li><a href="#buttons">Buttons and their safeguards</a></li>
@@ -4891,6 +5745,9 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 </table>
 <p>An admin manages users under <b>Users</b>. Every change is saved on both Pis, so the same names and passwords work everywhere. There is always at least one admin, and nobody can remove themselves. Passwords need at least 8 characters and are stored only as salted PBKDF2 hashes. Five wrong passwords lock that user for 15 minutes, and ten from one address lock that address. An admin can lift a lock under <b>Users</b>.</p>
 <p>After the update from version 22 or earlier, sign in as <b>admin</b> with your old PIN. The page then asks you to choose a proper password.</p>
+<h3>Two factor sign in</h3>
+<p>Under <b>My account</b> anyone can add a code from an authenticator app to their password. Microsoft Authenticator works, as do Google Authenticator, 1Password and other apps that show six digit codes. Press <b>Set up two factor sign in</b>, then in Microsoft Authenticator choose <b>Add account</b>, <b>Other account</b> and scan the code on the screen, or choose <b>Enter code manually</b> and type the key shown under it. Type the code the app shows to switch it on. It is stored on both Pis.</p>
+<p>The page then shows eight recovery codes, once. Keep them somewhere safe: each one signs you in once in place of a code if you lose your phone. A code from the app is accepted only once and only for about a minute, and wrong codes count towards the lockout like wrong passwords. An admin can switch two factor sign in off for someone under <b>Users</b>, and on the Pi itself <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off NAME</code> does the same.</p>
 <h3>The audit trail</h3>
 <p>Each Pi records every sign in, failed sign in and lock, every task with who asked for it and how it ended, every settings, user and certificate change, every backup download and every update. Each entry carries the hash of the one before it, so changing, removing or inserting an entry breaks the chain from that point. <b>Audit trail</b> shows the newest 300 entries with the result of that check, and exports the whole record as CSV or JSON lines for your own archive. Keep regular exports somewhere else: someone with full administrator rights on the Pi could rewrite the whole chain, but not the copies you already hold.</p>
 <h3>Forgotten password or locked out</h3>
@@ -4935,6 +5792,19 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <p>Below the cards, <b>Noisy devices in this period</b> lists any device that asks for the same blocked name hundreds of times a day, and any device that looks up every address on your network by name, which is what a network scanner does. Each line says what usually causes it and what to do. Click a device, here or under Busiest devices, to see the names it asked for most and how many were blocked.</p>
 <h3>Lists on both Pis</h3>
 <p>The top panel compares the blocklists, allow and deny rules, groups, local DNS records and DNS servers of the two Pis. When they differ, <b>show what</b> lists every entry that only one Pi has.</p>
+
+<h2 id="backups">Backups in more than one place</h2>
+<p>Each Pi keeps its last 14 configuration backups on its own disk. That copy dies with the disk, so an admin can add up to six more destinations under <b>Backups</b>. Every backup, the nightly one at 03:30 and <b>Back up now</b>, is copied to each destination that is on, and every copy is checked after it arrives. The card shows where the last copy went and when. <b>Test</b> sends a small file, checks it and removes it again. Each destination keeps the newest copies of each Pi, 30 unless you choose otherwise, so both Pis can share one folder.</p>
+<table>
+  <tr><th>Destination</th><th>How to set it up</th></tr>
+  <tr><td>NAS share (SMB)</td><td><ul><li>Make a shared folder on the NAS, for example backup, and a NAS user that may write to it</li><li>Enter the NAS address, the share, a folder inside it, the user and the password</li></ul></td></tr>
+  <tr><td>Another machine (rsync over ssh)</td><td><ul><li>Save the destination once, then open Backups again: it shows each Pi's own key</li><li>Add that line to <code>~/.ssh/authorized_keys</code> of the user on that machine, then press Test</li></ul></td></tr>
+  <tr><td>Cloud (rclone)</td><td><ul><li>On the Pi: <code>sudo apt install rclone</code>, then <code>sudo rclone config</code> and create a remote</li><li>For SharePoint or OneDrive choose onedrive. The Pi has no browser, so answer No to auto config and run <code>rclone authorize "onedrive"</code> on your Mac, sign in, and paste the result back</li><li>For SharePoint choose the site and its document library when rclone asks</li><li>Enter the remote's name and a folder here. Google Drive, Dropbox, S3, Backblaze and many more work the same way</li></ul></td></tr>
+  <tr><td>A folder on this Pi</td><td><ul><li>A USB stick or second disk mounted under /mnt or /media</li><li>Protects against a corrupted file, not against losing the Pi</li></ul></td></tr>
+</table>
+<p>Tick <b>Encrypt before it leaves the Pi</b> for any destination you do not fully control, such as a cloud service. The copy is then encrypted with AES 256 and your passphrase, and can be opened only with that passphrase:</p>
+<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<p>Keep the passphrase somewhere other than the Pis. Passwords and passphrases stay on the Pis and show as stars on the page. Every copy, test and failure is written to the audit trail.</p>
 
 <h2 id="alerts">Alerts</h2>
 <p>An admin sets alerts under <b>Alerts</b> and saves them to both Pis. Each Pi checks once a minute whether DNS answers on itself and on the other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, and whether its SSD or SD card reports wear or errors. Because each Pi also watches the other, an alert still comes when one Pi is down completely. A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour flooding your phone. <b>Send a test</b> checks the channels you saved.</p>
@@ -6070,7 +6940,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "24", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "25", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given
@@ -6178,7 +7048,7 @@ elif [ ! -s "$D/auth/users.json" ]; then
   echo "Note: no admin user yet, so the buttons and the settings stay locked. Rerun with DPW_PASSWORD='a-strong-password'."
 fi
 for f in users.json sessions.json lockout.json token; do [ -f "$D/auth/$f" ] && chown nobody:nogroup "$D/auth/$f" && chmod 600 "$D/auth/$f"; done
-for f in alerts.json alert_state.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
+for f in alerts.json alert_state.json backup_targets.json; do [ -f "$D/conf/$f" ] && chown nobody:nogroup "$D/conf/$f" && chmod 600 "$D/conf/$f"; done
 chown nobody:nogroup "$D/audit/audit.jsonl"
 DPW_BASE="$D" python3 "$SEC" audit install ok installer "version $VERSION installed" || true
 
