@@ -580,6 +580,18 @@ def apply_bundle(b):
     return sorted(parts), new["port"] != old["port"] or new["https"] != SERVING_HTTPS
 
 
+def qseries(frm, to, step):
+    """Queries and blocked queries per hour, or per day for long periods, for the chart."""
+    con = watch._open(ftl_path())
+    try:
+        inb = ",".join(map(str, BLOCKED))
+        rows = con.execute(f"select (timestamp / {step}) * {step} b, count(*), sum(status in ({inb})) from queries "
+                           "where timestamp >= ? and timestamp < ? group by b order by b", (frm, to)).fetchall()
+        return {"step": step, "rows": [[b, n, k or 0] for b, n, k in rows]}
+    finally:
+        con.close()
+
+
 def whoami(c):
     """Which of the two Pis this is, found from this machine's own addresses."""
     try:
@@ -612,6 +624,8 @@ def alert_loop():
                 info["maint"] = json.load(open(os.path.join(WWW, "maint.json")))
             except (OSError, ValueError):
                 pass
+            if SERVING_HTTPS:
+                info["cert"] = cert_info() or {}
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
                            {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
         except Exception as e:
@@ -932,6 +946,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send(upstreams_csv(frm, to), "text/csv")
             if u.path == "/api/stats":
                 return self._json(200, stats(frm, to))
+            if u.path == "/api/qseries":
+                step = 3600 if to - frm <= 8 * 86400 else 86400
+                return self._json(200, cached(("qs", frm // 300, to // 300), 120, lambda: qseries(frm, to, step)))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
             if u.path == "/api/device":

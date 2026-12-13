@@ -31,7 +31,7 @@ DEFAULT_ALERTS = {
         "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
         "whatsapp": {"on": False, "phone": "", "apikey": ""},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True},
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
 
@@ -245,6 +245,13 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         events.append(("storage", f"{name}: the SSD has used {ssd['used_pct']}% of its rated life", f"used{ssd['used_pct'] // 5}"))
     if isinstance(ssd.get("media_errors"), int) and ssd["media_errors"] > 0:
         events.append(("storage", f"{name}: the SSD reports {ssd['media_errors']} media errors", f"media{ssd['media_errors']}"))
+    cert = info.get("cert") or {}
+    if cert.get("expires"):
+        days = int((cert["expires"] - now) // 86400)
+        if days < 21:
+            how = ("this Pi renews it by itself, so the renewal is failing, see the audit trail" if cert.get("by_ca")
+                   else "press Make new certificates in Settings, or install a new certificate of your own")
+            events.append(("cert", f"{name}: the HTTPS certificate " + (f"runs out in {days} days" if days >= 0 else "has run out") + f", {how}", f"cert{max(days, -1) // 7}"))
     mt = info.get("maint") or {}
     if mt.get("state") in ("failed", "skipped") and mt.get("finished"):
         events.append(("maint", f"{name}: the maintenance window {mt['state']}. {mt.get('note', '')}", mt["finished"]))

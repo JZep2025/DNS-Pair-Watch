@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 27 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 28 (2026-12-13).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -22,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=27
+VERSION=28
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup"
@@ -722,7 +722,7 @@ DEFAULT_ALERTS = {
         "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
         "whatsapp": {"on": False, "phone": "", "apikey": ""},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True},
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
 
@@ -936,6 +936,13 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         events.append(("storage", f"{name}: the SSD has used {ssd['used_pct']}% of its rated life", f"used{ssd['used_pct'] // 5}"))
     if isinstance(ssd.get("media_errors"), int) and ssd["media_errors"] > 0:
         events.append(("storage", f"{name}: the SSD reports {ssd['media_errors']} media errors", f"media{ssd['media_errors']}"))
+    cert = info.get("cert") or {}
+    if cert.get("expires"):
+        days = int((cert["expires"] - now) // 86400)
+        if days < 21:
+            how = ("this Pi renews it by itself, so the renewal is failing, see the audit trail" if cert.get("by_ca")
+                   else "press Make new certificates in Settings, or install a new certificate of your own")
+            events.append(("cert", f"{name}: the HTTPS certificate " + (f"runs out in {days} days" if days >= 0 else "has run out") + f", {how}", f"cert{max(days, -1) // 7}"))
     mt = info.get("maint") or {}
     if mt.get("state") in ("failed", "skipped") and mt.get("finished"):
         events.append(("maint", f"{name}: the maintenance window {mt['state']}. {mt.get('note', '')}", mt["finished"]))
@@ -2801,6 +2808,18 @@ def apply_bundle(b):
     return sorted(parts), new["port"] != old["port"] or new["https"] != SERVING_HTTPS
 
 
+def qseries(frm, to, step):
+    """Queries and blocked queries per hour, or per day for long periods, for the chart."""
+    con = watch._open(ftl_path())
+    try:
+        inb = ",".join(map(str, BLOCKED))
+        rows = con.execute(f"select (timestamp / {step}) * {step} b, count(*), sum(status in ({inb})) from queries "
+                           "where timestamp >= ? and timestamp < ? group by b order by b", (frm, to)).fetchall()
+        return {"step": step, "rows": [[b, n, k or 0] for b, n, k in rows]}
+    finally:
+        con.close()
+
+
 def whoami(c):
     """Which of the two Pis this is, found from this machine's own addresses."""
     try:
@@ -2833,6 +2852,8 @@ def alert_loop():
                 info["maint"] = json.load(open(os.path.join(WWW, "maint.json")))
             except (OSError, ValueError):
                 pass
+            if SERVING_HTTPS:
+                info["cert"] = cert_info() or {}
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, c,
                            {"ip": other["ip"], "name": other["name"], "down": peer_down}, sec.audit)
         except Exception as e:
@@ -3153,6 +3174,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 return self._send(upstreams_csv(frm, to), "text/csv")
             if u.path == "/api/stats":
                 return self._json(200, stats(frm, to))
+            if u.path == "/api/qseries":
+                step = 3600 if to - frm <= 8 * 86400 else 86400
+                return self._json(200, cached(("qs", frm // 300, to // 300), 120, lambda: qseries(frm, to, step)))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
             if u.path == "/api/device":
@@ -3798,7 +3822,22 @@ detail["upstreams"] = [u.strip() for u in info["upstreams"].split(",") if u.stri
 try:
     import tomllib
     with open(os.path.join(PIHOLE_DIR, "pihole.toml"), "rb") as f:
-        dns = tomllib.load(f).get("dns", {})
+        toml_all = tomllib.load(f)
+    dns = toml_all.get("dns", {})
+    # where Pi-hole's own web interface listens, for the link on each card: "80o,443os,[::]:80o" and the like
+    ports = [p.strip() for p in str(toml_all.get("webserver", {}).get("port", "80")).split(",") if p.strip() and not p.strip().startswith("[")]
+    web = next(((("https" if "s" in p.split(":")[-1].lstrip("0123456789") else "http"), int(re.match(r"(?:[\d.]+:)?(\d+)", p).group(1)))
+                for p in sorted(ports, key=lambda p: "s" not in p.split(":")[-1].lstrip("0123456789")) if re.match(r"(?:[\d.]+:)?\d+", p)), ("http", 80))
+    if PHC:
+        # in Docker the port inside the container is published on another port of the host
+        try:
+            pub = json.loads(sh(f"docker inspect -f '{{{{json .NetworkSettings.Ports}}}}' {shlex.quote(PHC)}") or "{}") or {}
+            host = (pub.get(f"{web[1]}/tcp") or [{}])[0].get("HostPort")
+            if host:
+                web = (web[0], int(host))
+        except (ValueError, IndexError, AttributeError):
+            pass
+    info["pihole_web"] = {"scheme": web[0], "port": web[1]}
     detail["records"] = sorted(" ".join(str(h).split()) for h in dns.get("hosts", []))
     detail["records"] += sorted("CNAME " + str(c) for c in dns.get("cnameRecords", []))
     parts["records"] = hashlib.sha256(repr(detail["records"]).encode()).hexdigest()[:10]
@@ -4694,11 +4733,11 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>DNS Pair Watch</title>
-<link rel="icon" href="favicon.ico?v=27" sizes="any">
-<link rel="icon" type="image/svg+xml" href="favicon.svg?v=27">
-<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=27">
-<link rel="apple-touch-icon" href="apple-touch-icon.png?v=27">
-<link rel="manifest" href="manifest.json?v=27">
+<link rel="icon" href="favicon.ico?v=28" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=28">
+<link rel="icon" id="favicon" type="image/png" sizes="32x32" href="favicon-32.png?v=28">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=28">
+<link rel="manifest" href="manifest.json?v=28">
 <meta name="theme-color" content="#1d2330">
 <meta name="apple-mobile-web-app-title" content="DNS Pair Watch">
 <meta name="mobile-web-app-capable" content="yes">
@@ -5036,6 +5075,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <label class="chk"><input type="checkbox" id="a_e_hot"> A Pi runs hotter than the alarm line</label>
         <label class="chk"><input type="checkbox" id="a_e_sync"> nebula-sync fails</label>
         <label class="chk"><input type="checkbox" id="a_e_storage"> The SSD or SD card shows wear or errors</label>
+        <label class="chk"><input type="checkbox" id="a_e_maint"> The maintenance window finished, failed or was skipped</label>
+        <label class="chk"><input type="checkbox" id="a_e_cert"> An HTTPS certificate runs out within three weeks</label>
         <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
         <label>Remind about a problem that lasts, every so many hours <input type="number" id="a_rem" min="1" max="72"></label>
         <label>At most this many messages an hour <input type="number" id="a_max" min="1" max="60"></label>
@@ -5177,6 +5218,12 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 
   <section class="cards" id="cards"></section>
 
+  <section class="panel">
+    <h3>Queries over time</h3>
+    <div class="legend" id="qlegend"></div>
+    <div id="qchart"></div>
+  </section>
+
   <section class="panel" id="noisysec">
     <h3>Noisy devices in this period</h3>
     <div id="noisy" class="muted">Looking…</div>
@@ -5245,7 +5292,7 @@ const qstats = [null, null];        // live query counts for the chosen period, 
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "27", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "28", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = ["var(--s0)", "var(--s1)"];
 const DEF_ROLES = ["First", "Second"];
 function applyConfig(c) {
@@ -5356,7 +5403,7 @@ async function loadUpstreams() {
   }
 }
 async function load() {
-  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy()]);
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy(), loadQseries()]);
   render();
 }
 
@@ -5656,7 +5703,7 @@ function cards(now) {
     }).join("");
     return `<div class="card" style="grid-row: span ${span}">
       <h2><span class="dot" style="background:${dot}"></span>${esc(c.p.name)}${SHARED && c.has && c.last.vip === 1 && !c.stale ? ` <span class="badge" title="holds ${SHARED}">Serving the network</span>` : ""}<span class="ip">${esc(c.inf.ip || c.p.ip || "no address")}</span>
-        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
+        <button class="gbtn rbtn" data-pi="${c.i}" ${refreshing[c.i] ? "disabled" : ""}>${refreshing[c.i] ? "Refreshing…" : "Refresh"}</button>${c.p.ip && c.inf.pihole_web ? `<a class="gbtn rbtn tbtn" href="${c.inf.pihole_web.scheme}://${esc(c.p.ip)}${[80, 443].includes(c.inf.pihole_web.port) ? "" : ":" + c.inf.pihole_web.port}/admin/" target="_blank" rel="noopener" title="Opens the Pi-hole web interface of ${esc(c.p.name)}">Pi-hole</a>` : ""}${c.p.ip ? `<a class="gbtn rbtn tbtn" href="ssh://${c.p.ssh ? encodeURIComponent(c.p.ssh) + "@" : ""}${esc(c.p.ip)}" title="Opens your computer's own terminal with ssh ${c.p.ssh ? esc(c.p.ssh) + "@" : ""}${esc(c.p.ip)}">Terminal</a>` : ""}</h2>${body}</div>`;
   }).join("");
   PIS.forEach((p, i) => paintStats(i));
 }
@@ -5791,7 +5838,7 @@ const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", 
              telegram: { on: "a_tg_on", token: "a_tg_token", chat: "a_tg_chat" },
              email: { on: "a_em_on", host: "a_em_host", port: "a_em_port", security: "a_em_sec", user: "a_em_user", password: "a_em_pw", from: "a_em_from", to: "a_em_to" },
              whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" } };
-const AEV = ["dns", "peer", "vip", "hot", "sync", "storage"];
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
   AEV.forEach(k => $("a_e_" + k).checked = a.events[k]);
@@ -6043,6 +6090,48 @@ $("hiimport").onchange = async e => {
   $("himsg").innerHTML = res.map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "applied " + esc(r.b.applied.join(", ")) : esc(r.text)}</span>`).join(" · ");
   e.target.value = ""; hiLoad(); load();
 };
+
+// ---- queries over time: both Pis added up per hour, or per day for long periods
+let QS = null;
+async function loadQseries() {
+  const [from, to] = range().map(Math.floor);
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try { const r = await fetch(`${p.base}/api/qseries?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  const m = new Map(); let step = 3600;
+  res.forEach(x => { if (!x || !x.rows) return; step = x.step; x.rows.forEach(([b, n, k]) => { const o = m.get(b) || [0, 0]; m.set(b, [o[0] + n, o[1] + k]); }); });
+  QS = { from, to, step, rows: [...m.entries()].sort((a, b) => a[0] - b[0]) };
+}
+function qChart() {
+  const el = $("qchart"), lg = $("qlegend");
+  if (!QS || !QS.rows.length) { el.innerHTML = `<div class="empty">No query counts for this period.</div>`; lg.innerHTML = ""; return; }
+  const { from, to, step, rows } = QS, W = 1000, H = 200, L = 54, R = 62, T = 10, B = 26;
+  const mx = Math.max(...rows.map(r => r[1][0]));
+  const st_ = niceStep(mx / 4), hi = Math.ceil(mx / st_) * st_ || 1;
+  const x = ts => L + (ts - from) / (to - from) * (W - L - R), y = v => T + (1 - v / hi) * (H - T - B);
+  const bw = Math.max(1, (W - L - R) * step / (to - from) - 1);
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  for (let v = 0; v <= hi + 1e-9; v += st_) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v >= 1000 ? (v / 1000) + "k" : v}</text>`;
+  timeTicks(from, to).forEach(ts => { s += `<text x="${x(ts)}" y="${H - 6}" text-anchor="middle">${tickLabel(ts, to - from)}</text>`; });
+  rows.forEach(([b, [n, k]]) => {
+    const x0 = Math.max(L, x(b)), w = Math.max(0.5, Math.min(bw, x(b + step) - 1 - x0));
+    s += `<rect x="${x0.toFixed(1)}" y="${y(n).toFixed(1)}" width="${w.toFixed(1)}" height="${(y(k) - y(n)).toFixed(1)}" fill="var(--s0)" opacity=".75"/>`;
+    s += `<rect x="${x0.toFixed(1)}" y="${y(k).toFixed(1)}" width="${w.toFixed(1)}" height="${(y(0) - y(k)).toFixed(1)}" fill="var(--bad)" opacity=".85"/>`;
+  });
+  s += `</svg>`;
+  el.innerHTML = s;
+  const tot = rows.reduce((a, r) => a + r[1][0], 0), blk = rows.reduce((a, r) => a + r[1][1], 0);
+  lg.innerHTML = `<span><i style="background:var(--s0)"></i>allowed</span><span><i style="background:var(--bad)"></i>blocked</span>` +
+    `<span>${nf(tot)} queries, ${nf(blk)} blocked (${tot ? (100 * blk / tot).toFixed(1) : 0}%), per ${step === 3600 ? "hour" : "day"}, both Pis together</span>`;
+  const svg = el.querySelector("svg");
+  svg.addEventListener("mousemove", ev => {
+    const b = svg.getBoundingClientRect(), ts = from + ((ev.clientX - b.left) / b.width * W - L) / (W - L - R) * (to - from);
+    const r = rows.find(([t]) => ts >= t && ts < t + step);
+    if (r) showTip(ev, `${fmtTime(r[0])} · ${nf(r[1][0])} queries · ${nf(r[1][1])} blocked (${(100 * r[1][1] / (r[1][0] || 1)).toFixed(1)}%)`); else hideTip();
+  });
+  svg.addEventListener("mouseleave", hideTip);
+}
 
 let statsBusy = false;
 async function statsTick() {
@@ -6303,6 +6392,7 @@ function render() {
   pairPanel(now);
   document.getElementById("foot").innerHTML = `DNS Pair Watch for Pi-hole, version ${APP_VERSION}, released ${fmtDay(Date.parse(APP_DATE) / 1000)}<br>© 2026 John Zeppos, released under the MIT licence · <a href="help.html" target="_blank" rel="noopener">Help</a><br>Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.`;
   cards(now);
+  qChart();
   upChart("uchart0", "ulegend0", "doh", "dohFail", from, to);
   upChart("uchart1", "ulegend1", "d53", "d53Fail", from, to);
   favicon(now);
@@ -7005,6 +7095,8 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <h3>Events and the tab icon</h3>
 <p>The table at the bottom lists outages, gaps, restarts and failovers in the chosen period. The browser tab shows two dots, one per Pi, in the same colours as the cards, and the tab title shows how many Pis need attention. Safari keeps the plain icon.</p>
 
+<h3>Queries over time and the Pi-hole link</h3>
+<p><b>Queries over time</b> shows the queries of both Pis together per hour, or per day for periods longer than a week, with the blocked part in red. Hover over a bar for its numbers. The <b>Pi-hole</b> button in each card's title opens that Pi's own Pi-hole web interface, on the port and protocol Pi-hole itself uses.</p>
 <h3>Noisy devices</h3>
 <p>Below the cards, <b>Noisy devices in this period</b> lists any device that asks for the same blocked name hundreds of times a day, and any device that looks up every address on your network by name, which is what a network scanner does. Each line says what usually causes it and what to do. Click a device, here or under Busiest devices, to see the names it asked for most and how many were blocked.</p>
 <h3>Lists on both Pis</h3>
@@ -8172,7 +8264,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "27", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "28", "date": "2026-12-13"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

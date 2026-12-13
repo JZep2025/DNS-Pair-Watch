@@ -276,7 +276,22 @@ detail["upstreams"] = [u.strip() for u in info["upstreams"].split(",") if u.stri
 try:
     import tomllib
     with open(os.path.join(PIHOLE_DIR, "pihole.toml"), "rb") as f:
-        dns = tomllib.load(f).get("dns", {})
+        toml_all = tomllib.load(f)
+    dns = toml_all.get("dns", {})
+    # where Pi-hole's own web interface listens, for the link on each card: "80o,443os,[::]:80o" and the like
+    ports = [p.strip() for p in str(toml_all.get("webserver", {}).get("port", "80")).split(",") if p.strip() and not p.strip().startswith("[")]
+    web = next(((("https" if "s" in p.split(":")[-1].lstrip("0123456789") else "http"), int(re.match(r"(?:[\d.]+:)?(\d+)", p).group(1)))
+                for p in sorted(ports, key=lambda p: "s" not in p.split(":")[-1].lstrip("0123456789")) if re.match(r"(?:[\d.]+:)?\d+", p)), ("http", 80))
+    if PHC:
+        # in Docker the port inside the container is published on another port of the host
+        try:
+            pub = json.loads(sh(f"docker inspect -f '{{{{json .NetworkSettings.Ports}}}}' {shlex.quote(PHC)}") or "{}") or {}
+            host = (pub.get(f"{web[1]}/tcp") or [{}])[0].get("HostPort")
+            if host:
+                web = (web[0], int(host))
+        except (ValueError, IndexError, AttributeError):
+            pass
+    info["pihole_web"] = {"scheme": web[0], "port": web[1]}
     detail["records"] = sorted(" ".join(str(h).split()) for h in dns.get("hosts", []))
     detail["records"] += sorted("CNAME " + str(c) for c in dns.get("cnameRecords", []))
     parts["records"] = hashlib.sha256(repr(detail["records"]).encode()).hexdigest()[:10]

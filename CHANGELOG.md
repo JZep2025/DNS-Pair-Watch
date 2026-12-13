@@ -1,5 +1,11 @@
 # Changes
 
+## Version 28, 13 December 2026
+
+* A Pi-hole button on each card opens that Pi's own Pi-hole web interface, on the port and protocol Pi-hole uses, also in Docker.
+* Queries over time: a chart of the queries of both Pis per hour or per day, with the blocked part shown.
+* Alerts warn three weeks before an HTTPS certificate runs out, and say whether to renew it or why the automatic renewal fails.
+
 ## Version 27, 13 December 2026
 
 * Maintenance window with rolling updates: a configuration backup, then the chosen updates and a restart when needed. The Pi that does not serve the network goes first, the other only when the first came back healthy and answers DNS, otherwise it skips and says why.

@@ -197,6 +197,8 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</pre>
 <h3>Events and the tab icon</h3>
 <p>The table at the bottom lists outages, gaps, restarts and failovers in the chosen period. The browser tab shows two dots, one per Pi, in the same colours as the cards, and the tab title shows how many Pis need attention. Safari keeps the plain icon.</p>
 
+<h3>Queries over time and the Pi-hole link</h3>
+<p><b>Queries over time</b> shows the queries of both Pis together per hour, or per day for periods longer than a week, with the blocked part in red. Hover over a bar for its numbers. The <b>Pi-hole</b> button in each card's title opens that Pi's own Pi-hole web interface, on the port and protocol Pi-hole itself uses.</p>
 <h3>Noisy devices</h3>
 <p>Below the cards, <b>Noisy devices in this period</b> lists any device that asks for the same blocked name hundreds of times a day, and any device that looks up every address on your network by name, which is what a network scanner does. Each line says what usually causes it and what to do. Click a device, here or under Busiest devices, to see the names it asked for most and how many were blocked.</p>
 <h3>Lists on both Pis</h3>
