@@ -30,6 +30,11 @@ jobs:
           ssh-keygen -Y verify -f rel/allowed_signers -I dpw-release -n dpw-release -s rel/install.sh.sig < rel/install.sh
       - name: Build the package
         run: python3 tools/build_deb.py rel/install.sh
+      - name: Attach the package to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release upload "$TAG" dist/*.deb --clobber
       - name: Add it to the signed repository
         env:
           KEY: ${{ secrets.APT_SIGNING_KEY }}
