@@ -27,7 +27,7 @@ Releases are built here and signed by the maintainer on his own computer, where 
 
 ## The apt repository
 
-Publishing the release starts the **apt** workflow. It downloads `install.sh` and `install.sh.sig` from the release, checks the signature against `keys/release-signing.pub`, wraps exactly that file into `dnspairwatch_<version>_all.deb`, attaches that package to the release, and adds it to the signed apt repository on the `apt` branch, keeping the three newest versions. It signs the repository with the key in the repository secret `APT_SIGNING_KEY`, whose public half is `keys/dnspairwatch-archive-keyring.gpg` (fingerprint `6E89 E5BE F971 7272 274E  D12A 4296 8A32 D87F 2F7C`). Without that secret the workflow stops and says so. To run it again for an existing release, start the workflow by hand with the tag.
+Publishing the release starts the **apt** workflow. It downloads `install.sh` and `install.sh.sig` from the release, checks the signature against `keys/release-signing.pub`, wraps exactly that file into `dnspairwatch_<version>_all.deb`, keeps that package as a download of the workflow run for 90 days (published releases are immutable, so it cannot be attached afterwards), and adds it to the signed apt repository on the `apt` branch, keeping the three newest versions. It signs the repository with the key in the repository secret `APT_SIGNING_KEY`, whose public half is `keys/dnspairwatch-archive-keyring.gpg` (fingerprint `6E89 E5BE F971 7272 274E  D12A 4296 8A32 D87F 2F7C`). Without that secret the workflow stops and says so. To run it again for an existing release, start the workflow by hand with the tag.
 
 ## If the key is lost or exposed
 

@@ -30,11 +30,13 @@ jobs:
           ssh-keygen -Y verify -f rel/allowed_signers -I dpw-release -n dpw-release -s rel/install.sh.sig < rel/install.sh
       - name: Build the package
         run: python3 tools/build_deb.py rel/install.sh
-      - name: Attach the package to the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload "$TAG" dist/*.deb --clobber
+      # releases are immutable once published, so the package is kept as a run artifact and on the apt branch
+      - name: Keep the package as a download of this run
+        uses: actions/upload-artifact@v4
+        with:
+          name: dnspairwatch-deb
+          path: dist/*.deb
+          retention-days: 90
       - name: Add it to the signed repository
         env:
           KEY: ${{ secrets.APT_SIGNING_KEY }}
