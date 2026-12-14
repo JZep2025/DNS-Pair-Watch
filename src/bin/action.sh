@@ -52,10 +52,11 @@ probe_any() { local a; for a in ${1//,/ }; do probe "$a" && return 0; done; retu
 # true when every Pi in the list answers DNS
 probe_all() { local a; for a in ${1//,/ }; do probe "$a" || return 1; done; return 0; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule|acme-issue) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && [ "$action" != domain-rule ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
+case "$action" in backup|backup-test|dpw-update|domain-rule|acme-issue) needpeer= ;; *) needpeer=1 ;; esac
+if [ -n "$needpeer" ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=no other Pi at this site (${peer:-none set up}) is answering DNS, so nothing was changed"
   exit 0
 fi
@@ -121,6 +122,37 @@ case "$action" in
     sleep 20
     after=$(versions)
     probe 127.0.0.1 || { st=failed; note="DNS is not answering after the upgrade, see $LOG"; }
+    ;;
+  acme-issue)
+    # a Let's Encrypt certificate for this Pi's DNS name, proven through a TXT record that certbot sets at
+    # Cloudflare, so no port has to be open to the internet. certbot's own timer renews it, and the hook
+    # puts every new certificate in place and restarts the dashboard.
+    A=$D/conf/acme.json
+    read -r dn email staging < <(python3 - "$A" <<'PY' 2>/dev/null
+import json, sys
+sys.path.insert(0, "/usr/local/lib/dnspairwatch")
+import dpw_cfg
+a = json.load(open(sys.argv[1]))
+c = dpw_cfg.load()
+print(c["pis"][dpw_cfg.whoami(c)].get("dns_name", "") or "-", a.get("email", "-") or "-", "1" if a.get("staging") else "0")
+PY
+)
+    tok=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("token",""))' "$A" 2>/dev/null)
+    export DEBIAN_FRONTEND=noninteractive
+    if [ -z "$dn" ] || [ "$dn" = - ] || [ -z "$tok" ]; then st=failed; note="this Pi has no DNS name or no Cloudflare token in its settings"
+    elif ! { dpkg -s certbot python3-certbot-dns-cloudflare >/dev/null 2>&1 || { timeout 600 apt-get update && timeout 900 apt-get install -y certbot python3-certbot-dns-cloudflare; } > "$LOG" 2>&1; }; then
+      st=failed; note="certbot could not be installed, see $LOG"
+    else
+      install -d -m 700 /etc/letsencrypt
+      ( umask 077; printf 'dns_cloudflare_api_token = %s\n' "$tok" > /etc/letsencrypt/dnspairwatch-cloudflare.ini )
+      extra=(); [ "$staging" = 1 ] && extra+=(--test-cert)
+      if [ "$email" = - ]; then extra+=(--register-unsafely-without-email); else extra+=(-m "$email"); fi
+      if timeout 900 certbot certonly -n --agree-tos --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/dnspairwatch-cloudflare.ini \
+           --dns-cloudflare-propagation-seconds 30 --cert-name dnspairwatch -d "$dn" --key-type ecdsa --force-renewal "${extra[@]}" \
+           --deploy-hook /usr/local/lib/dnspairwatch/acme-deploy.sh >> "$LOG" 2>&1; then
+        st=done; note="Let's Encrypt certificate for $dn installed$([ "$staging" = 1 ] && echo ', from the test service, so browsers will not trust it yet')"
+      else st=failed; note="certbot could not get a certificate for $dn, see $LOG"; fi
+    fi
     ;;
   domain-rule)
     # allow or block one name with Pi-hole's own command, or take that rule away again. Pi-hole reloads its

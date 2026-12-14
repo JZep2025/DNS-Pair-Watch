@@ -48,6 +48,11 @@ remove_old_dashboard() {
 if [ "$1" = "--uninstall" ]; then
   # a keepalived setup this installer wrote goes; one it did not write stays untouched
   [ -f /usr/local/lib/dnspairwatch/dpw_failover.py ] && python3 /usr/local/lib/dnspairwatch/dpw_failover.py remove
+  # a Let's Encrypt certificate made for the dashboard would otherwise keep renewing with a hook that is gone
+  if [ -d /etc/letsencrypt/renewal ] && [ -f /etc/letsencrypt/renewal/dnspairwatch.conf ] && command -v certbot >/dev/null 2>&1; then
+    certbot delete -n --cert-name dnspairwatch >/dev/null 2>&1 || true
+  fi
+  rm -f /etc/letsencrypt/dnspairwatch-cloudflare.ini
   for u in $PATHS dnspairwatch-web.service; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
@@ -1225,6 +1230,7 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         days = int((cert["expires"] - now) // 86400)
         if days < 21:
             how = ("this Pi renews it by itself, so the renewal is failing, see the audit trail" if cert.get("by_ca")
+                   else "certbot renews it by itself, so the renewal is failing: run sudo certbot renew --dry-run on the Pi to see why" if cert.get("acme")
                    else "press Make new certificates in Settings, or install a new certificate of your own")
             events.append(("cert", f"{name}: the HTTPS certificate " + (f"runs out in {days} days" if days >= 0 else "has run out") + f", {how}", f"cert{max(days, -1) // 7}"))
     built = info.get("gravity_built") or info.get("gravity_updated")
@@ -2604,6 +2610,11 @@ def clean(c):
              "ip": ip(p.get("ip", "")),
              "ssh_user": _text(p.get("ssh_user", ""), 32, f"the SSH user of Pi {n}"),
              "site": _text(p.get("site", "") or first_site, 30, f"the site of Pi {n}") or first_site}
+        dn = _text(p.get("dns_name", ""), 253, f"the DNS name of Pi {n}").lower().rstrip(".")
+        if dn:
+            if not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", dn):
+                raise ValueError(f"the DNS name of Pi {n} must be a full name such as pihole.example.org")
+            q["dns_name"] = dn
         if q["ssh_user"] and not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", q["ssh_user"]):
             raise ValueError(f"the SSH user of Pi {n} must be a Linux user name such as pi")
         if p.get("port") not in (None, ""):
@@ -2698,8 +2709,10 @@ def others(c, i):
 
 
 def url(c, j, path=""):
+    """With HTTPS and a DNS name, the Pi is reached by that name, which its public certificate is made for."""
     p = c["pis"][j]
-    return f"{'https' if c['https'] else 'http'}://{host(p['ip'])}:{p.get('port') or c['port']}{path}"
+    h = p["dns_name"] if c["https"] and p.get("dns_name") else host(p["ip"])
+    return f"{'https' if c['https'] else 'http'}://{h}:{p.get('port') or c['port']}{path}"
 
 
 def reporter(c, down, alive):
@@ -3518,8 +3531,25 @@ cat > /usr/local/lib/dnspairwatch/keepalived-notify.sh <<'DPW_KANOTIFY'
 # keepalived calls this on every change of state (MASTER, BACKUP or FAULT), which the dashboard then shows.
 exec /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_failover.py notify "$@"
 DPW_KANOTIFY
-chown root:root /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh
-chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh
+cat > /usr/local/lib/dnspairwatch/acme-deploy.sh <<'DPW_ACMEDEPLOY'
+#!/bin/bash
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+# certbot runs this after every new Let's Encrypt certificate for this Pi, the first one and every renewal:
+# the certificate and its key go where the dashboard reads them, owned by the user it runs as, then it restarts.
+set -e
+L=${RENEWED_LINEAGE:-/etc/letsencrypt/live/dnspairwatch}
+T=/var/lib/dnspairwatch/tls
+install -d -m 700 -o nobody -g nogroup "$T"
+install -m 600 -o nobody -g nogroup "$L/fullchain.pem" "$T/cert.pem.new"
+install -m 600 -o nobody -g nogroup "$L/privkey.pem" "$T/key.pem.new"
+mv -f "$T/cert.pem.new" "$T/cert.pem"
+mv -f "$T/key.pem.new" "$T/key.pem"
+python3 /usr/local/lib/dnspairwatch/dpw_sec.py audit cert.acme ok system "Let's Encrypt certificate put in place" || true
+systemctl restart dnspairwatch-web || true
+DPW_ACMEDEPLOY
+chown root:root /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh /usr/local/lib/dnspairwatch/acme-deploy.sh
+chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh /usr/local/lib/dnspairwatch/acme-deploy.sh
 echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
 chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/*.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
@@ -3658,8 +3688,9 @@ GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
 ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup",
-           "backup-test", "failover-drill", "domain-rule"}
-NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule"}      # tasks that cannot interrupt DNS
+           "backup-test", "failover-drill", "domain-rule", "acme-issue"}
+NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule", "acme-issue"}
+ACME = os.path.join(BASE, "conf", "acme.json")      # tasks that cannot interrupt DNS
 DOMAIN_RE = re.compile(r"(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?")
 _last_refresh = [0.0]
 
@@ -3706,7 +3737,8 @@ def cert_info():
     issuer = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-issuer"], capture_output=True, text=True, timeout=10).stdout
     ca = sec.ca_info()
     return {"expires": expires, "names": names, "self_signed": self_signed,
-            "by_ca": bool(ca and ca["name"] and ca["name"] in issuer), "ca": ca}
+            "by_ca": bool(ca and ca["name"] and ca["name"] in issuer), "ca": ca,
+            "acme": "Let's Encrypt" in issuer or "(STAGING)" in issuer, "acme_set": os.path.exists(ACME)}
 
 
 def pair_addresses(c):
@@ -3958,7 +3990,9 @@ def peer_get(c, j, path, token):
     scheme = "https" if c["https"] else "http"
     url = cfgm.url(c, j, path)
     ctx = None
-    if scheme == "https":
+    if scheme == "https" and p.get("dns_name"):
+        ctx = _ssl.create_default_context()     # a public certificate for its name, checked like any website
+    elif scheme == "https":
         pin = PEER_CA if j == _first_peer(c) else os.path.join(os.path.dirname(PEER_CA), f"peer_ca_{re.sub(r'[^0-9a-f.]', '_', p['ip'].lower())}.pem")
         if not os.path.exists(pin):
             raw = _ssl.create_default_context()
@@ -4502,6 +4536,8 @@ def csp():
             if p["ip"]:
                 port = p.get("port") or c["port"]
                 hosts += [f"http://{cfgm.host(p['ip'])}:{port}", f"https://{cfgm.host(p['ip'])}:{port}"]
+                if p.get("dns_name"):
+                    hosts.append(f"https://{p['dns_name']}:{port}")
         for site in c["sites"]:
             if site["shared_ip"]:
                 h = cfgm.host(site["shared_ip"])
@@ -4969,7 +5005,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin",
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin", "/api/acme": "admin",
                 "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
@@ -5118,6 +5154,42 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(200, {"unlocked": True})
         if path == "/api/config":
             return self._save_config(body)
+        if path == "/api/acme":
+            # Let's Encrypt for this Pi's DNS name, through Cloudflare's DNS. The token stays on the Pi.
+            c = load_config()
+            me = whoami(c)
+            dn = c["pis"][me].get("dns_name", "")
+            try:
+                old = json.load(open(ACME))
+            except (OSError, ValueError):
+                old = {}
+            if body.get("op") == "off":
+                try:
+                    os.remove(ACME)
+                except OSError:
+                    pass
+                sec.audit("acme.off", "ok", s["user"], self._ip(), "")
+                return self._json(200, {"off": True})
+            email = str(body.get("email", "")).strip()
+            tok = body.get("token", "")
+            if tok == "********":
+                tok = old.get("token", "")
+            if not dn:
+                return self._json(400, {"error": f"{c['pis'][me]['name']} has no DNS name yet. Give it one under Settings and save first."})
+            if not c["https"]:
+                return self._json(400, {"error": "Switch on HTTPS in Settings first."})
+            if email and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}", email):
+                return self._json(400, {"error": "The email address does not look right"})
+            if not isinstance(tok, str) or not re.fullmatch(r"[A-Za-z0-9_-]{30,80}", tok):
+                return self._json(400, {"error": "Paste a Cloudflare API token that may edit DNS of that zone"})
+            if not body.get("agree"):
+                return self._json(400, {"error": "Let's Encrypt only issues certificates to those who accept its Subscriber Agreement"})
+            fd = os.open(ACME + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"email": email, "token": tok, "staging": bool(body.get("staging")), "agreed": int(time.time()), "by": s["user"]}, f)
+            os.replace(ACME + ".tmp", ACME)
+            sec.audit("acme.save", "ok", s["user"], self._ip(), f"{dn}, Subscriber Agreement accepted" + (", test service" if body.get("staging") else ""))
+            return self._action({"action": "acme-issue"}, now)
         if path == "/api/cert":
             try:
                 make_cert(load_config())
@@ -6045,10 +6117,11 @@ probe_any() { local a; for a in ${1//,/ }; do probe "$a" && return 0; done; retu
 # true when every Pi in the list answers DNS
 probe_all() { local a; for a in ${1//,/ }; do probe "$a" || return 1; done; return 0; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule|acme-issue) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-if [ "$action" != backup ] && [ "$action" != backup-test ] && [ "$action" != dpw-update ] && [ "$action" != domain-rule ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
+case "$action" in backup|backup-test|dpw-update|domain-rule|acme-issue) needpeer= ;; *) needpeer=1 ;; esac
+if [ -n "$needpeer" ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=no other Pi at this site (${peer:-none set up}) is answering DNS, so nothing was changed"
   exit 0
 fi
@@ -6114,6 +6187,37 @@ case "$action" in
     sleep 20
     after=$(versions)
     probe 127.0.0.1 || { st=failed; note="DNS is not answering after the upgrade, see $LOG"; }
+    ;;
+  acme-issue)
+    # a Let's Encrypt certificate for this Pi's DNS name, proven through a TXT record that certbot sets at
+    # Cloudflare, so no port has to be open to the internet. certbot's own timer renews it, and the hook
+    # puts every new certificate in place and restarts the dashboard.
+    A=$D/conf/acme.json
+    read -r dn email staging < <(python3 - "$A" <<'PY' 2>/dev/null
+import json, sys
+sys.path.insert(0, "/usr/local/lib/dnspairwatch")
+import dpw_cfg
+a = json.load(open(sys.argv[1]))
+c = dpw_cfg.load()
+print(c["pis"][dpw_cfg.whoami(c)].get("dns_name", "") or "-", a.get("email", "-") or "-", "1" if a.get("staging") else "0")
+PY
+)
+    tok=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1])).get("token",""))' "$A" 2>/dev/null)
+    export DEBIAN_FRONTEND=noninteractive
+    if [ -z "$dn" ] || [ "$dn" = - ] || [ -z "$tok" ]; then st=failed; note="this Pi has no DNS name or no Cloudflare token in its settings"
+    elif ! { dpkg -s certbot python3-certbot-dns-cloudflare >/dev/null 2>&1 || { timeout 600 apt-get update && timeout 900 apt-get install -y certbot python3-certbot-dns-cloudflare; } > "$LOG" 2>&1; }; then
+      st=failed; note="certbot could not be installed, see $LOG"
+    else
+      install -d -m 700 /etc/letsencrypt
+      ( umask 077; printf 'dns_cloudflare_api_token = %s\n' "$tok" > /etc/letsencrypt/dnspairwatch-cloudflare.ini )
+      extra=(); [ "$staging" = 1 ] && extra+=(--test-cert)
+      if [ "$email" = - ]; then extra+=(--register-unsafely-without-email); else extra+=(-m "$email"); fi
+      if timeout 900 certbot certonly -n --agree-tos --dns-cloudflare --dns-cloudflare-credentials /etc/letsencrypt/dnspairwatch-cloudflare.ini \
+           --dns-cloudflare-propagation-seconds 30 --cert-name dnspairwatch -d "$dn" --key-type ecdsa --force-renewal "${extra[@]}" \
+           --deploy-hook /usr/local/lib/dnspairwatch/acme-deploy.sh >> "$LOG" 2>&1; then
+        st=done; note="Let's Encrypt certificate for $dn installed$([ "$staging" = 1 ] && echo ', from the test service, so browsers will not trust it yet')"
+      else st=failed; note="certbot could not get a certificate for $dn, see $LOG"; fi
+    fi
     ;;
   domain-rule)
     # allow or block one name with Pi-hole's own command, or take that rule away again. Pi-hole reloads its
@@ -6937,6 +7041,14 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <div class="hint">Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.</div>
         <label class="chk"><input type="checkbox" id="s_view"> Everyone must sign in before seeing the dashboard</label>
       </fieldset>
+      <fieldset class="wide" id="s_le"><legend>Let's Encrypt, for Pis with their own DNS name</legend>
+        <div class="hint">For a dashboard you reach under a name of your own, such as pihole.example.org, with a certificate every browser trusts. The name's zone must be on Cloudflare: the Pi proves it owns the name with a DNS record, so no port is opened to the internet. Give each Pi its DNS name above, switch on HTTPS and save first.</div>
+        <label>Email for expiry notices from Let's Encrypt, optional <input type="text" id="le_email" autocomplete="email"></label>
+        <label>Cloudflare API token, allowed to edit DNS of that zone <input type="password" id="le_token" autocomplete="off"></label>
+        <label class="chk"><input type="checkbox" id="le_staging"> Try the test service first, its certificates are not trusted by browsers</label>
+        <label class="chk"><input type="checkbox" id="le_agree"> I accept the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">Let's Encrypt Subscriber Agreement</a></label>
+        <div class="pinform"><button type="button" class="gbtn" id="le_go">Get Let's Encrypt certificates</button></div>
+      </fieldset>
       <div class="wide pinform">
         <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
         <span id="s_to" class="tobox"></span>
@@ -7356,7 +7468,7 @@ function applyConfig(c) {
   c.pis.forEach((p, i) => {
     const port = p.port || c.port;
     PIS.push({ name: p.name, short: p.role || p.name, ip: p.ip, port, color: COLORS[i % COLORS.length], ssh: p.ssh_user || "",
-               site: p.site || SITES[0].name, base: p.ip ? `${location.protocol}//${hostOf(p.ip)}:${port}` : null });
+               site: p.site || SITES[0].name, base: p.ip ? `${location.protocol}//${location.protocol === "https:" && p.dns_name ? p.dns_name : hostOf(p.ip)}:${port}` : null });
   });
   // every per Pi list grows or shrinks with the number of Pis
   const fit = (arr, make) => { while (arr.length < PIS.length) arr.push(make()); arr.length = PIS.length; };
@@ -7381,7 +7493,7 @@ async function loadConfig() {
 }
 var proxySel = [null, null];         // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "domain-rule": "Allow or block rule", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "domain-rule": "Allow or block rule", "reboot": "Restart", "backup": "Configuration backup", "acme-issue": "Let's Encrypt certificate" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -9141,6 +9253,7 @@ function piRows() {
     <label>Name <input type="text" data-k="name" maxlength="40" required value="${esc(r.name || "")}"></label>
     <label>Role, shown in short labels <input type="text" data-k="role" maxlength="20" placeholder="Master" value="${esc(r.role || "")}"></label>
     <label>Address on your network <input type="text" data-k="ip" placeholder="192.168.1.10" autocapitalize="off" spellcheck="false" value="${esc(r.ip || "")}"></label>
+    <label>DNS name, only for a Let's Encrypt certificate <input type="text" data-k="dns_name" maxlength="253" placeholder="pihole.example.org" autocapitalize="off" spellcheck="false" value="${esc(r.dns_name || "")}"></label>
     <label>SSH user, for the Terminal button <input type="text" data-k="ssh_user" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false" value="${esc(r.ssh_user || "")}"></label>
     <label>Site <input type="text" data-k="site" maxlength="30" list="s_sitelist" value="${esc(r.site || "Home")}"></label></fieldset>`).join("") +
     `<datalist id="s_sitelist">${sites.map(x => `<option value="${esc(x)}">`).join("")}</datalist>`;
@@ -9187,7 +9300,7 @@ function certText(cs) {
     if (!p.base) return `${esc(p.short)}: not set up`;
     if (!c) return `${esc(p.short)}: <span class="bad">cannot reach</span>`;
     const t = c.tls || {};
-    const tls = t.expires ? `${t.by_ca ? "certificate from its own CA" : t.self_signed ? "older self made certificate, make a new one to use the CA" : "your own certificate"}, valid until ${fmtDay(t.expires)}` : "no certificate yet, one is made when you switch HTTPS on";
+    const tls = t.expires ? `${t.acme ? "Let's Encrypt certificate, renewed by certbot" : t.by_ca ? "certificate from its own CA" : t.self_signed ? "older self made certificate, make a new one to use the CA" : "your own certificate"}, valid until ${fmtDay(t.expires)}` : "no certificate yet, one is made when you switch HTTPS on";
     const ca = t.ca ? `<br><a href="${esc(p.base)}/api/ca">Download the certificate authority of ${esc(p.name)}</a> <span class="muted">SHA-256 ${esc(t.ca.fingerprint.slice(0, 23))}…</span>` : "";
     return `${esc(p.short)}: serving <b>${c.serving === "https" ? "HTTPS" : "HTTP"}</b>, ${tls}${ca}`;
   }).join("<br>");
@@ -9207,7 +9320,7 @@ async function openSettings() {
 function readSettings() {
   readRows();
   const sites = [...new Set(SROWS.map(r => r.site || "Home"))];
-  return { pis: SROWS.map(r => ({ name: r.name, role: r.role, ip: r.ip, ssh_user: r.ssh_user, site: r.site || "Home", ...(r.port ? { port: r.port } : {}) })),
+  return { pis: SROWS.map(r => ({ name: r.name, role: r.role, ip: r.ip, ssh_user: r.ssh_user, site: r.site || "Home", ...(r.port ? { port: r.port } : {}), ...(r.dns_name ? { dns_name: r.dns_name } : {}) })),
            sites: sites.map(x => ({ name: x, shared_ip: SVIPS[x] || "" })),
            shared_ip: SVIPS[sites[0]] || "", port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value,
            login_to_view: $("s_view").checked };
@@ -9273,6 +9386,15 @@ $("certnew").onclick = async () => {
   const res = await postTo(targets, "/api/cert");
   $("setmsg").innerHTML = res.map(r => `${esc((PIS[r.i] || {}).short || "")}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "new certificate made" + (r.b.restart ? ", restarting" : "") : esc(r.text)}</span>`).join(" · ");
   setTimeout(async () => { $("s_tls").innerHTML = certText(await peerConfigs()); }, 8000);
+};
+$("le_go").onclick = async () => {
+  const targets = savedTargets().filter(i => !Array.isArray(i) && (CFG.pis[i] || {}).dns_name);
+  if (!targets.length) { $("setmsg").innerHTML = `<span class="bad">Give the Pis a DNS name, switch on HTTPS and save first.</span>`; return; }
+  if (!$("le_agree").checked) { $("setmsg").innerHTML = `<span class="bad">Tick the Subscriber Agreement first.</span>`; return; }
+  if (!confirm(`Get a Let's Encrypt certificate for ${targets.map(i => CFG.pis[i].dns_name).join(", ")}?\n\nEach Pi installs certbot if needed, proves the name through Cloudflare and restarts its dashboard. Open it under that name afterwards.`)) return;
+  const res = await postTo(targets, "/api/acme", { email: $("le_email").value.trim(), token: $("le_token").value.trim(), staging: $("le_staging").checked, agree: true });
+  $("setmsg").innerHTML = res.map(r => `${esc((PIS[r.i] || {}).short || "")}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "started, follow it on its card" : esc(r.text)}</span>`).join(" · ");
+  if (res.some(r => r.ok)) { $("le_token").value = ""; fastPoll(); }
 };
 $("setopen").onclick = openSettings;
 $("setclose").onclick = () => { $("setpanel").hidden = true; };

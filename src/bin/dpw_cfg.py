@@ -88,6 +88,11 @@ def clean(c):
              "ip": ip(p.get("ip", "")),
              "ssh_user": _text(p.get("ssh_user", ""), 32, f"the SSH user of Pi {n}"),
              "site": _text(p.get("site", "") or first_site, 30, f"the site of Pi {n}") or first_site}
+        dn = _text(p.get("dns_name", ""), 253, f"the DNS name of Pi {n}").lower().rstrip(".")
+        if dn:
+            if not re.fullmatch(r"(?=.{4,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}", dn):
+                raise ValueError(f"the DNS name of Pi {n} must be a full name such as pihole.example.org")
+            q["dns_name"] = dn
         if q["ssh_user"] and not re.fullmatch(r"[a-z_][a-z0-9_.-]{0,31}", q["ssh_user"]):
             raise ValueError(f"the SSH user of Pi {n} must be a Linux user name such as pi")
         if p.get("port") not in (None, ""):
@@ -182,8 +187,10 @@ def others(c, i):
 
 
 def url(c, j, path=""):
+    """With HTTPS and a DNS name, the Pi is reached by that name, which its public certificate is made for."""
     p = c["pis"][j]
-    return f"{'https' if c['https'] else 'http'}://{host(p['ip'])}:{p.get('port') or c['port']}{path}"
+    h = p["dns_name"] if c["https"] and p.get("dns_name") else host(p["ip"])
+    return f"{'https' if c['https'] else 'http'}://{h}:{p.get('port') or c['port']}{path}"
 
 
 def reporter(c, down, alive):

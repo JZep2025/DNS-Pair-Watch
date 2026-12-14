@@ -85,6 +85,11 @@ remove_old_dashboard() {{
 if [ "$1" = "--uninstall" ]; then
   # a keepalived setup this installer wrote goes; one it did not write stays untouched
   [ -f /usr/local/lib/dnspairwatch/dpw_failover.py ] && python3 /usr/local/lib/dnspairwatch/dpw_failover.py remove
+  # a Let's Encrypt certificate made for the dashboard would otherwise keep renewing with a hook that is gone
+  if [ -d /etc/letsencrypt/renewal ] && [ -f /etc/letsencrypt/renewal/dnspairwatch.conf ] && command -v certbot >/dev/null 2>&1; then
+    certbot delete -n --cert-name dnspairwatch >/dev/null 2>&1 || true
+  fi
+  rm -f /etc/letsencrypt/dnspairwatch-cloudflare.ini
   for u in $PATHS dnspairwatch-web.service; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
@@ -172,8 +177,9 @@ for m in MODULES:
 files += block("/usr/local/lib/dnspairwatch/dpw_failover.py", src("bin/dpw_failover.py"), "DPW_FAILOVER_PY_EOF")
 files += block("/usr/local/lib/dnspairwatch/keepalived-check.sh", src("bin/keepalived-check.sh"), "DPW_KACHECK")
 files += block("/usr/local/lib/dnspairwatch/keepalived-notify.sh", src("bin/keepalived-notify.sh"), "DPW_KANOTIFY")
-files += "chown root:root /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh\n"
-files += "chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh\n"
+files += block("/usr/local/lib/dnspairwatch/acme-deploy.sh", src("bin/acme-deploy.sh"), "DPW_ACMEDEPLOY")
+files += "chown root:root /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh /usr/local/lib/dnspairwatch/acme-deploy.sh\n"
+files += "chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh /usr/local/lib/dnspairwatch/acme-deploy.sh\n"
 # the release key: the Update dashboard button installs only what this key signed
 pub = open(os.path.join(HERE, "keys", "release-signing.pub")).read().split()
 files += f"echo 'dpw-release namespaces=\"dpw-release\" {pub[0]} {pub[1]}' > /usr/local/lib/dnspairwatch/allowed_signers\n"

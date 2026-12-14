@@ -53,8 +53,9 @@ GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
 ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup",
-           "backup-test", "failover-drill", "domain-rule"}
-NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule"}      # tasks that cannot interrupt DNS
+           "backup-test", "failover-drill", "domain-rule", "acme-issue"}
+NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule", "acme-issue"}
+ACME = os.path.join(BASE, "conf", "acme.json")      # tasks that cannot interrupt DNS
 DOMAIN_RE = re.compile(r"(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?")
 _last_refresh = [0.0]
 
@@ -101,7 +102,8 @@ def cert_info():
     issuer = subprocess.run(["openssl", "x509", "-in", cert, "-noout", "-issuer"], capture_output=True, text=True, timeout=10).stdout
     ca = sec.ca_info()
     return {"expires": expires, "names": names, "self_signed": self_signed,
-            "by_ca": bool(ca and ca["name"] and ca["name"] in issuer), "ca": ca}
+            "by_ca": bool(ca and ca["name"] and ca["name"] in issuer), "ca": ca,
+            "acme": "Let's Encrypt" in issuer or "(STAGING)" in issuer, "acme_set": os.path.exists(ACME)}
 
 
 def pair_addresses(c):
@@ -353,7 +355,9 @@ def peer_get(c, j, path, token):
     scheme = "https" if c["https"] else "http"
     url = cfgm.url(c, j, path)
     ctx = None
-    if scheme == "https":
+    if scheme == "https" and p.get("dns_name"):
+        ctx = _ssl.create_default_context()     # a public certificate for its name, checked like any website
+    elif scheme == "https":
         pin = PEER_CA if j == _first_peer(c) else os.path.join(os.path.dirname(PEER_CA), f"peer_ca_{re.sub(r'[^0-9a-f.]', '_', p['ip'].lower())}.pem")
         if not os.path.exists(pin):
             raw = _ssl.create_default_context()
@@ -897,6 +901,8 @@ def csp():
             if p["ip"]:
                 port = p.get("port") or c["port"]
                 hosts += [f"http://{cfgm.host(p['ip'])}:{port}", f"https://{cfgm.host(p['ip'])}:{port}"]
+                if p.get("dns_name"):
+                    hosts.append(f"https://{p['dns_name']}:{port}")
         for site in c["sites"]:
             if site["shared_ip"]:
                 h = cfgm.host(site["shared_ip"])
@@ -1364,7 +1370,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin",
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin", "/api/acme": "admin",
                 "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
@@ -1513,6 +1519,42 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(200, {"unlocked": True})
         if path == "/api/config":
             return self._save_config(body)
+        if path == "/api/acme":
+            # Let's Encrypt for this Pi's DNS name, through Cloudflare's DNS. The token stays on the Pi.
+            c = load_config()
+            me = whoami(c)
+            dn = c["pis"][me].get("dns_name", "")
+            try:
+                old = json.load(open(ACME))
+            except (OSError, ValueError):
+                old = {}
+            if body.get("op") == "off":
+                try:
+                    os.remove(ACME)
+                except OSError:
+                    pass
+                sec.audit("acme.off", "ok", s["user"], self._ip(), "")
+                return self._json(200, {"off": True})
+            email = str(body.get("email", "")).strip()
+            tok = body.get("token", "")
+            if tok == "********":
+                tok = old.get("token", "")
+            if not dn:
+                return self._json(400, {"error": f"{c['pis'][me]['name']} has no DNS name yet. Give it one under Settings and save first."})
+            if not c["https"]:
+                return self._json(400, {"error": "Switch on HTTPS in Settings first."})
+            if email and not re.fullmatch(r"[^@\s]{1,64}@[^@\s]{1,190}", email):
+                return self._json(400, {"error": "The email address does not look right"})
+            if not isinstance(tok, str) or not re.fullmatch(r"[A-Za-z0-9_-]{30,80}", tok):
+                return self._json(400, {"error": "Paste a Cloudflare API token that may edit DNS of that zone"})
+            if not body.get("agree"):
+                return self._json(400, {"error": "Let's Encrypt only issues certificates to those who accept its Subscriber Agreement"})
+            fd = os.open(ACME + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as f:
+                json.dump({"email": email, "token": tok, "staging": bool(body.get("staging")), "agreed": int(time.time()), "by": s["user"]}, f)
+            os.replace(ACME + ".tmp", ACME)
+            sec.audit("acme.save", "ok", s["user"], self._ip(), f"{dn}, Subscriber Agreement accepted" + (", test service" if body.get("staging") else ""))
+            return self._action({"action": "acme-issue"}, now)
         if path == "/api/cert":
             try:
                 make_cert(load_config())

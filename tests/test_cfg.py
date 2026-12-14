@@ -50,5 +50,20 @@ class Cfg(unittest.TestCase):
         self.assertIsNone(cfg.reporter(c, 1, {}))
 
 
+class DnsName(unittest.TestCase):
+    def test_dns_name(self):
+        import dpw_cfg as cfgm
+        c = cfgm.clean({"pis": [{"name": "a", "ip": "192.168.2.250", "dns_name": "PiHole.Example.org."}, {"name": "b", "ip": "192.168.2.251"}], "https": True})
+        self.assertEqual(c["pis"][0]["dns_name"], "pihole.example.org")
+        self.assertNotIn("dns_name", c["pis"][1])
+        self.assertEqual(cfgm.url(c, 0, "/x"), f"https://pihole.example.org:{c['port']}/x")
+        self.assertEqual(cfgm.url(c, 1, "/x"), f"https://192.168.2.251:{c['port']}/x")
+        c["https"] = False
+        self.assertEqual(cfgm.url(c, 0, "/x"), f"http://192.168.2.250:{c['port']}/x")
+        for bad in ("pihole", "a b.org", "-x.example.org", "x" * 300 + ".org"):
+            with self.assertRaises(ValueError):
+                cfgm.clean({"pis": [{"name": "a", "ip": "192.168.2.250", "dns_name": bad}]})
+
+
 if __name__ == "__main__":
     unittest.main()

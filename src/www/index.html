@@ -286,6 +286,14 @@
         <div class="hint">Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.</div>
         <label class="chk"><input type="checkbox" id="s_view"> Everyone must sign in before seeing the dashboard</label>
       </fieldset>
+      <fieldset class="wide" id="s_le"><legend>Let's Encrypt, for Pis with their own DNS name</legend>
+        <div class="hint">For a dashboard you reach under a name of your own, such as pihole.example.org, with a certificate every browser trusts. The name's zone must be on Cloudflare: the Pi proves it owns the name with a DNS record, so no port is opened to the internet. Give each Pi its DNS name above, switch on HTTPS and save first.</div>
+        <label>Email for expiry notices from Let's Encrypt, optional <input type="text" id="le_email" autocomplete="email"></label>
+        <label>Cloudflare API token, allowed to edit DNS of that zone <input type="password" id="le_token" autocomplete="off"></label>
+        <label class="chk"><input type="checkbox" id="le_staging"> Try the test service first, its certificates are not trusted by browsers</label>
+        <label class="chk"><input type="checkbox" id="le_agree"> I accept the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">Let's Encrypt Subscriber Agreement</a></label>
+        <div class="pinform"><button type="button" class="gbtn" id="le_go">Get Let's Encrypt certificates</button></div>
+      </fieldset>
       <div class="wide pinform">
         <span class="muted" style="font-size:12px;padding-bottom:6px">Save to</span>
         <span id="s_to" class="tobox"></span>
@@ -705,7 +713,7 @@ function applyConfig(c) {
   c.pis.forEach((p, i) => {
     const port = p.port || c.port;
     PIS.push({ name: p.name, short: p.role || p.name, ip: p.ip, port, color: COLORS[i % COLORS.length], ssh: p.ssh_user || "",
-               site: p.site || SITES[0].name, base: p.ip ? `${location.protocol}//${hostOf(p.ip)}:${port}` : null });
+               site: p.site || SITES[0].name, base: p.ip ? `${location.protocol}//${location.protocol === "https:" && p.dns_name ? p.dns_name : hostOf(p.ip)}:${port}` : null });
   });
   // every per Pi list grows or shrinks with the number of Pis
   const fit = (arr, make) => { while (arr.length < PIS.length) arr.push(make()); arr.length = PIS.length; };
@@ -730,7 +738,7 @@ async function loadConfig() {
 }
 var proxySel = [null, null];         // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "domain-rule": "Allow or block rule", "reboot": "Restart", "backup": "Configuration backup" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "domain-rule": "Allow or block rule", "reboot": "Restart", "backup": "Configuration backup", "acme-issue": "Let's Encrypt certificate" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -2490,6 +2498,7 @@ function piRows() {
     <label>Name <input type="text" data-k="name" maxlength="40" required value="${esc(r.name || "")}"></label>
     <label>Role, shown in short labels <input type="text" data-k="role" maxlength="20" placeholder="Master" value="${esc(r.role || "")}"></label>
     <label>Address on your network <input type="text" data-k="ip" placeholder="192.168.1.10" autocapitalize="off" spellcheck="false" value="${esc(r.ip || "")}"></label>
+    <label>DNS name, only for a Let's Encrypt certificate <input type="text" data-k="dns_name" maxlength="253" placeholder="pihole.example.org" autocapitalize="off" spellcheck="false" value="${esc(r.dns_name || "")}"></label>
     <label>SSH user, for the Terminal button <input type="text" data-k="ssh_user" maxlength="32" placeholder="pi" autocapitalize="off" spellcheck="false" value="${esc(r.ssh_user || "")}"></label>
     <label>Site <input type="text" data-k="site" maxlength="30" list="s_sitelist" value="${esc(r.site || "Home")}"></label></fieldset>`).join("") +
     `<datalist id="s_sitelist">${sites.map(x => `<option value="${esc(x)}">`).join("")}</datalist>`;
@@ -2536,7 +2545,7 @@ function certText(cs) {
     if (!p.base) return `${esc(p.short)}: not set up`;
     if (!c) return `${esc(p.short)}: <span class="bad">cannot reach</span>`;
     const t = c.tls || {};
-    const tls = t.expires ? `${t.by_ca ? "certificate from its own CA" : t.self_signed ? "older self made certificate, make a new one to use the CA" : "your own certificate"}, valid until ${fmtDay(t.expires)}` : "no certificate yet, one is made when you switch HTTPS on";
+    const tls = t.expires ? `${t.acme ? "Let's Encrypt certificate, renewed by certbot" : t.by_ca ? "certificate from its own CA" : t.self_signed ? "older self made certificate, make a new one to use the CA" : "your own certificate"}, valid until ${fmtDay(t.expires)}` : "no certificate yet, one is made when you switch HTTPS on";
     const ca = t.ca ? `<br><a href="${esc(p.base)}/api/ca">Download the certificate authority of ${esc(p.name)}</a> <span class="muted">SHA-256 ${esc(t.ca.fingerprint.slice(0, 23))}…</span>` : "";
     return `${esc(p.short)}: serving <b>${c.serving === "https" ? "HTTPS" : "HTTP"}</b>, ${tls}${ca}`;
   }).join("<br>");
@@ -2556,7 +2565,7 @@ async function openSettings() {
 function readSettings() {
   readRows();
   const sites = [...new Set(SROWS.map(r => r.site || "Home"))];
-  return { pis: SROWS.map(r => ({ name: r.name, role: r.role, ip: r.ip, ssh_user: r.ssh_user, site: r.site || "Home", ...(r.port ? { port: r.port } : {}) })),
+  return { pis: SROWS.map(r => ({ name: r.name, role: r.role, ip: r.ip, ssh_user: r.ssh_user, site: r.site || "Home", ...(r.port ? { port: r.port } : {}), ...(r.dns_name ? { dns_name: r.dns_name } : {}) })),
            sites: sites.map(x => ({ name: x, shared_ip: SVIPS[x] || "" })),
            shared_ip: SVIPS[sites[0]] || "", port: +$("s_port").value, https: $("s_https").checked, hot: +$("s_hot").value, alert: +$("s_alert").value,
            login_to_view: $("s_view").checked };
@@ -2622,6 +2631,15 @@ $("certnew").onclick = async () => {
   const res = await postTo(targets, "/api/cert");
   $("setmsg").innerHTML = res.map(r => `${esc((PIS[r.i] || {}).short || "")}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "new certificate made" + (r.b.restart ? ", restarting" : "") : esc(r.text)}</span>`).join(" · ");
   setTimeout(async () => { $("s_tls").innerHTML = certText(await peerConfigs()); }, 8000);
+};
+$("le_go").onclick = async () => {
+  const targets = savedTargets().filter(i => !Array.isArray(i) && (CFG.pis[i] || {}).dns_name);
+  if (!targets.length) { $("setmsg").innerHTML = `<span class="bad">Give the Pis a DNS name, switch on HTTPS and save first.</span>`; return; }
+  if (!$("le_agree").checked) { $("setmsg").innerHTML = `<span class="bad">Tick the Subscriber Agreement first.</span>`; return; }
+  if (!confirm(`Get a Let's Encrypt certificate for ${targets.map(i => CFG.pis[i].dns_name).join(", ")}?\n\nEach Pi installs certbot if needed, proves the name through Cloudflare and restarts its dashboard. Open it under that name afterwards.`)) return;
+  const res = await postTo(targets, "/api/acme", { email: $("le_email").value.trim(), token: $("le_token").value.trim(), staging: $("le_staging").checked, agree: true });
+  $("setmsg").innerHTML = res.map(r => `${esc((PIS[r.i] || {}).short || "")}: <span class="${r.ok ? "ok" : "bad"}">${r.ok ? "started, follow it on its card" : esc(r.text)}</span>`).join(" · ");
+  if (res.some(r => r.ok)) { $("le_token").value = ""; fastPoll(); }
 };
 $("setopen").onclick = openSettings;
 $("setclose").onclick = () => { $("setpanel").hidden = true; };

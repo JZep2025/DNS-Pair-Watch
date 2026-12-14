@@ -315,5 +315,13 @@ echo ";; Query time: 3 msec"
         self.assertEqual(self.call("/api/integrations", {"syslog": {}, "heartbeat": {"on": True, "url": "javascript:x"}}, tok)[0], 400)
 
 
+    def test_9c_lets_encrypt_settings(self):
+        tok = self.signin("admin", "oldpin1")
+        code, b, _ = self.call("/api/acme", {"token": "x" * 40, "agree": True}, tok)
+        self.assertEqual(code, 400)
+        self.assertIn("DNS name", b["error"])
+        self.assertFalse(os.path.exists(os.path.join(self.dir, "conf", "acme.json")))
+
+
 if __name__ == "__main__":
     unittest.main()

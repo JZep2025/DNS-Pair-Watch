@@ -348,6 +348,7 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         days = int((cert["expires"] - now) // 86400)
         if days < 21:
             how = ("this Pi renews it by itself, so the renewal is failing, see the audit trail" if cert.get("by_ca")
+                   else "certbot renews it by itself, so the renewal is failing: run sudo certbot renew --dry-run on the Pi to see why" if cert.get("acme")
                    else "press Make new certificates in Settings, or install a new certificate of your own")
             events.append(("cert", f"{name}: the HTTPS certificate " + (f"runs out in {days} days" if days >= 0 else "has run out") + f", {how}", f"cert{max(days, -1) // 7}"))
     built = info.get("gravity_built") or info.get("gravity_updated")
