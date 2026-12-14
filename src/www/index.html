@@ -190,9 +190,16 @@
   .afs legend { font-weight: 700; font-size: 13px; padding: 0 4px; }
   .afs label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); margin-top: 6px; }
   .afs label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
+  label.chk input[type=checkbox] { width: 22px; height: 22px; margin: 1px; flex: none; }
   .afs input[type=text], .afs input[type=password], .afs input[type=number], .afs select { border: 1px solid var(--line); background: var(--card); color: var(--text);
                    border-radius: 6px; padding: 5px 8px; font: inherit; width: 100%; max-width: 320px; }
   .afs .wide { grid-column: 1 / -1; }
+  .afs textarea { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 5px 8px; font: inherit;
+                  width: 100%; max-width: 420px; min-height: 64px; resize: vertical; }
+  .secgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 24px; }
+  @media (max-width: 760px) { .secgrid { grid-template-columns: minmax(0, 1fr); } }
+  .secpart h4 { margin: 14px 0 6px; font-size: 14px; }
+  .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); margin: 1px 2px 1px 0; white-space: nowrap; }
   .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 24px; }
   @media (max-width: 760px) { .pair { grid-template-columns: minmax(0, 1fr); } }
   .pair .lbl { color: var(--muted); font-size: 12px; }
@@ -239,6 +246,7 @@
     <button type="button" id="setopen"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="3"/><path d="M10 2v2M10 16v2M2 10h2M16 10h2M4.3 4.3l1.4 1.4M14.3 14.3l1.4 1.4M4.3 15.7l1.4-1.4M14.3 5.7l1.4-1.4"/></svg>Settings</button>
     <button type="button" id="usersopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="7.5" cy="7" r="2.6"/><path d="M2.5 16c.6-3 2.6-4.5 5-4.5s4.4 1.5 5 4.5"/><circle cx="14" cy="7.5" r="2"/><path d="M14 11.5c1.9 0 3.2 1.2 3.6 3.5"/></svg>Users</button>
     <button type="button" id="alertsopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 14V9a5 5 0 0110 0v5l1.5 1.5h-13z"/><path d="M8.5 17.5a1.7 1.7 0 003 0"/></svg>Alerts</button>
+    <button type="button" id="secopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.5l6 2.5v4.5c0 4-2.6 6.8-6 8-3.4-1.2-6-4-6-8V5z"/><path d="M7.5 10l2 2 3.5-4"/></svg>Security</button>
     <button type="button" id="bkopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6l7-3 7 3v8l-7 3-7-3z"/><path d="M3 6l7 3 7-3M10 9v8"/></svg>Backups</button>
     <button type="button" id="mtopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 2"/></svg>Maintenance</button>
     <button type="button" id="hiopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10a6.5 6.5 0 106.5-6.5c-2 0-3.8.9-5 2.4"/><path d="M4.5 3v3.5H8M10 6.5V10l2.5 1.5"/></svg>Settings history</button>
@@ -396,6 +404,13 @@
         <label class="chk"><input type="checkbox" id="a_e_gravity"> Pi-hole's blocklists were not updated for over a week</label>
         <label class="chk"><input type="checkbox" id="a_e_fleet"> An installation in the Central view cannot be reached or a Pi there stops answering DNS</label>
         <label class="chk"><input type="checkbox" id="a_e_threat"> A device shows suspicious traffic, such as random names or DNS tunnelling</label>
+        <label class="chk"><input type="checkbox" id="a_e_host"> Something changes on a Pi itself: an SSH sign in from a new address, failed sign ins, a new sudo user or SSH key, Pi-hole's password, adlists or upstream servers</label>
+        <label class="chk"><input type="checkbox" id="a_e_dhcp"> DHCP or the router hands out a DNS server that is not one of the Pis</label>
+        <label class="chk"><input type="checkbox" id="a_e_device"> A device not seen before starts using the Pis</label>
+        <label class="chk"><input type="checkbox" id="a_e_bypass"> A device on the network stops asking the Pis</label>
+        <label class="chk"><input type="checkbox" id="a_e_canary"> A device asks for a canary name</label>
+        <label class="chk"><input type="checkbox" id="a_e_nrd"> A device uses a newly registered domain</label>
+        <label class="chk"><input type="checkbox" id="a_e_scan"> A vulnerability scan finished</label>
         <label class="chk"><input type="checkbox" id="a_summary"> Send a summary every Monday morning, each Pi about itself</label>
         <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
         <label>Remind about a problem that lasts, every so many hours <input type="number" id="a_rem" min="1" max="72"></label>
@@ -544,6 +559,65 @@
     <div class="note" id="himsg"></div>
   </section>
 
+  <section class="panel" id="secpanel" hidden>
+    <h3>Security</h3>
+    <div class="note">The Pis see every name a device asks for and what happens on the Pis themselves. That is not an EDR or a SIEM, because nothing here can look inside a device. It catches what DNS gives away, answers at the DNS level, and hands everything to your SIEM if you have one.</div>
+    <div class="secpart">
+      <h4>Pi watch</h4>
+      <div id="sec_host" class="muted">Looking…</div>
+      <h4>Network</h4>
+      <div id="sec_net" class="muted">Looking…</div>
+      <h4>Devices</h4>
+      <div id="sec_dev" class="muted">Looking…</div>
+      <h4>Quarantine</h4>
+      <div id="sec_q" class="muted">Looking…</div>
+      <h4>Threat Intelligence blocklists</h4>
+      <div id="sec_lists" class="muted">Looking…</div>
+      <h4>Canary names</h4>
+      <div id="sec_canary" class="muted">Looking…</div>
+      <h4>Evidence export</h4>
+      <form id="evform" class="pinform" autocomplete="off">
+        <label>Device address <input type="text" id="ev_ip" placeholder="192.168.2.40" maxlength="45" required></label>
+        <label>First day <input type="date" id="ev_from" required></label>
+        <label>Last day <input type="date" id="ev_to" required></label>
+        <button type="submit" class="gbtn">Download the evidence</button>
+      </form>
+      <div class="note" id="ev_msg">Every query of one device in a period of up to 31 days, from the Pi that holds this page, as a zip with the queries, a manifest and their SHA-256 fingerprint. The fingerprint also goes into the audit trail, whose hash chain shows later that nothing was changed.</div>
+      <h4>Vulnerability scan</h4>
+      <div id="sec_scan" class="muted">Looking…</div>
+      <form id="scanform" class="afs" autocomplete="off">
+        <fieldset class="wide"><legend>What to scan</legend>
+          <label>Networks, one per line, for example 192.168.2.0/24. Leave empty for the networks this Pi sits on. <textarea id="sc_nets" spellcheck="false"></textarea></label>
+          <label>Ports <select id="sc_ports"><option value="100">The 100 most common</option><option value="300">The 300 most common</option><option value="1000">The 1000 most common</option></select></label>
+          <label class="chk"><input type="checkbox" id="sc_vulners"> Look up known vulnerabilities (CVE) for the versions found, through nmap's vulners script, which sends product names and versions to vulners.com</label>
+          <label class="chk"><input type="checkbox" id="sc_consent"> I own these networks and every device on them, or I have the owner's written permission to scan them</label>
+          <div class="pinform"><button type="submit" class="gbtn">Save and scan now</button></div>
+        </fieldset>
+      </form>
+      <div class="note">Only private networks (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), none wider than a /20 and at most 4096 addresses at a time, at a gentle pace. It looks for open ports that are risky on a home or office network and, if you allow it, known vulnerabilities. Scanning networks or devices you do not own or manage is against the law in many countries.</div>
+      <h4>Settings</h4>
+      <form id="secform" class="afs" autocomplete="off">
+        <fieldset><legend>Canary names and trusted DNS servers</legend>
+          <label>Canary names, one per line, for example backup-nas.home <textarea id="s_canaries" spellcheck="false"></textarea></label>
+          <label>Other DNS servers that are fine, one per line, for example the IPv6 addresses of the Pis <textarea id="s_trusted" spellcheck="false"></textarea></label>
+        </fieldset>
+        <fieldset><legend>Quarantine and devices</legend>
+          <label>Names a device in quarantine may still reach, one per line <textarea id="s_qallow" spellcheck="false"></textarea></label>
+          <label>A device counts as gone around the Pis after this many hours without a question <input type="number" id="s_bypass" min="2" max="72"></label>
+          <label>Failed SSH sign ins in 10 minutes before an alert <input type="number" id="s_fail" min="3" max="100"></label>
+        </fieldset>
+        <fieldset class="wide"><legend>Checks</legend>
+          <label class="chk"><input type="checkbox" id="s_dhcp"> Ask the DHCP servers every 30 minutes which DNS servers they hand out</label>
+          <label class="chk"><input type="checkbox" id="s_sweep"> Look every 30 minutes which devices are present on the local networks</label>
+          <label class="chk"><input type="checkbox" id="s_nrd"> Look out for newly registered domains, with a list of about 60 MB per Pi, renewed every day</label>
+          <label>Registered in the last <select id="s_nrd_days"><option value="7">7 days</option><option value="14">14 days</option><option value="21">21 days</option><option value="28">28 days</option></select></label>
+        </fieldset>
+        <div class="wide pinform"><button type="submit" class="gbtn">Save to every Pi</button><button type="button" class="gbtn" id="seclink">Link the Pis</button><button type="button" class="gbtn" id="secnow">Look again</button><button type="button" class="gbtn" id="secclose">Close</button></div>
+      </form>
+      <div class="note" id="secmsg"></div>
+    </div>
+  </section>
+
   <section class="panel" id="intpanel" hidden>
     <h3>Integrations</h3>
     <form id="intform" class="afs" autocomplete="off">
@@ -552,6 +626,22 @@
         <label>Receiver, for example Wazuh, Splunk or Graylog <input type="text" id="i_host" placeholder="192.168.2.20"></label>
         <label>Port <input type="number" id="i_port" min="1" max="65535"></label>
         <label>Protocol <select id="i_proto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+      </fieldset>
+      <fieldset><legend>Alerts and findings to a SIEM</legend>
+        <label class="chk"><input type="checkbox" id="i_s_find"> Send every alert and finding too, not only the audit entries</label>
+        <label>Syslog message format <select id="i_s_fmt"><option value="json">JSON</option><option value="cef">CEF (ArcSight, QRadar, Sentinel)</option></select></label>
+        <label class="chk"><input type="checkbox" id="i_s_file"> Write them to a JSON lines file on each Pi, for a Wazuh or Elastic agent there</label>
+        <label class="chk"><input type="checkbox" id="i_h_on"> Send them to Splunk's HTTP Event Collector (HEC)</label>
+        <label>HEC address, for example https://splunk.home:8088 <input type="text" id="i_h_url" placeholder="https://splunk.home:8088"></label>
+        <label>HEC token <input type="password" id="i_h_tok" autocomplete="new-password"></label>
+        <label class="chk"><input type="checkbox" id="i_h_verify"> Check the HEC certificate</label>
+        <div class="pinform"><button type="button" class="gbtn" id="i_h_test">Send a test event</button></div>
+        <div class="note" id="i_s_note">The file is /var/lib/dnspairwatch/events/events.jsonl. A Wazuh decoder and rules, and how to collect the file, are in contrib/wazuh.</div>
+      </fieldset>
+      <fieldset><legend>Domain reputation in Lookup</legend>
+        <label>abuse.ch Auth-Key, free from auth.abuse.ch, for URLhaus and ThreatFox <input type="password" id="i_r_abuse" autocomplete="new-password"></label>
+        <label>VirusTotal API key, free from virustotal.com <input type="password" id="i_r_vt" autocomplete="new-password"></label>
+        <div class="note" id="i_r_note">A lookup sends the name you look up to these services, and nothing else.</div>
       </fieldset>
       <fieldset><legend>Home Assistant over MQTT</legend>
         <label class="chk"><input type="checkbox" id="i_mq_on"> Publish every Pi to Home Assistant</label>
@@ -643,7 +733,7 @@
   <section class="panel" id="threatsec">
     <h3>Suspicious traffic in this period</h3>
     <div id="threats" class="muted">Looking…</div>
-    <div class="note">Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.</div>
+    <div class="note">Looks for devices that ask for many random looking names, as malware does when it searches for its control server, for long streams of random names under one domain, which is how data leaves through DNS, for domains registered in the last few weeks, and for unusual names asked for on a strict timer. Antivirus products, mail filters, CDNs and clocks that do this on purpose are left out. A finding is worth a look, not a verdict, and a regular check in is only ever shown, never alerted on.</div>
   </section>
 
   <section class="panel">
@@ -701,7 +791,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "33", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "34", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;
@@ -746,7 +836,8 @@ async function loadConfig() {
 }
 var proxySel = [null, null];         // proxy servers ticked but not applied yet, per Pi
 const ACTION_NAMES = { "proxy-servers": "Proxy servers change", "pihole-up": "Pi-hole upgrade", "apt-update": "Check for updates", "apt-upgrade": "System update", "eeprom-update": "Boot firmware update",
-  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "domain-rule": "Allow or block rule", "reboot": "Restart", "backup": "Configuration backup", "acme-issue": "Let's Encrypt certificate" };
+  "docker-update": "Container update", "nebula-sync": "Sync with nebula-sync", "backup-test": "Backup destination test", "failover-drill": "Failover drill", "dpw-update": "Dashboard update", "domain-rule": "Allow or block rule", "reboot": "Restart", "backup": "Configuration backup", "acme-issue": "Let's Encrypt certificate",
+  "quarantine": "Quarantine", "blocklists": "Threat Intelligence blocklists", "special-domains": "Pi-hole special domains", "lan-scan": "Vulnerability scan" };
 // the newest published release, asked from GitHub by this browser (the Pis only contact GitHub when you press Update dashboard)
 const RELEASES = "https://api.github.com/repos/JZep2025/DNS-Pair-Watch/releases/latest";
 let LATEST = null;
@@ -1290,6 +1381,13 @@ async function loadNoisy() {
       `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span> <button type="button" class="linkbtn lkgo" data-d="${esc(it.domain)}">look up</button>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
     : `<span class="ok">No device keeps hammering a blocked name in this period.</span>`;
 }
+const THREAT_KIND = { generated: ["Machine generated names", "warn"], tunnel: ["Possible DNS tunnelling", "bad"],
+                      nrd: ["Newly registered domain", "warn"], beacon: ["Regular check in", "muted"] };
+document.addEventListener("click", e => {
+  const b = e.target.closest(".thq"); if (!b) return;
+  if (!confirm(`Put ${b.dataset.ip} in quarantine on every Pi? Every name it asks for is then blocked, except the quarantine allow list.`)) return;
+  secTask({ action: "quarantine", op: "add", ip: b.dataset.ip }, "Quarantine");
+});
 async function loadThreats() {
   const [from, to] = range().map(Math.floor);
   const res = await Promise.all(PIS.map(async (p, i) => {
@@ -1307,10 +1405,11 @@ async function loadThreats() {
   const admin = PIS.some((p, i) => can("admin", i));
   $("threats").innerHTML = (items.length ? `<table class="ulist"><tr><th>Device</th><th>What it does</th><th>Examples</th><th></th></tr>` +
     items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
-      `<td><b class="${it.kind === "tunnel" ? "bad" : "warn"}">${it.kind === "tunnel" ? "Possible DNS tunnelling" : "Machine generated names"}</b><br>${esc(it.why)}</td>` +
+      `<td><b class="${THREAT_KIND[it.kind] ? THREAT_KIND[it.kind][1] : "warn"}">${THREAT_KIND[it.kind] ? THREAT_KIND[it.kind][0] : esc(it.kind)}</b> ${mitreTags(it.mitre)}<br>${esc(it.why)}</td>` +
       `<td class="muted">${(it.examples || []).slice(0, 3).map(esc).join("<br>")}</td>` +
-      `<td>${admin ? (it.kind === "tunnel" ? `<button type="button" class="linkbtn thign" data-d="${esc(it.domain)}">Ignore ${esc(it.domain)}</button>` :
-        (it.examples || []).length ? `<button type="button" class="linkbtn lkgo" data-d="${esc(it.examples[0])}">look up</button>` : "") : ""}</td></tr>`).join("") + `</table>`
+      `<td>${(it.examples || []).length ? `<button type="button" class="linkbtn lkgo" data-d="${esc(it.examples[0])}">look up</button>` : ""}` +
+      `${admin && it.domain ? `<br><button type="button" class="linkbtn thign" data-d="${esc(it.domain)}">Ignore ${esc(it.domain)}</button>` : ""}` +
+      `${admin ? `<br><button type="button" class="linkbtn thq" data-ip="${esc(it.ip)}">Quarantine</button>` : ""}</td></tr>`).join("") + `</table>`
     : `<span class="ok">Nothing suspicious in this period.</span>`) +
     (ign.length ? `<div class="muted">Ignored: ${ign.map(d => esc(d) + (admin ? ` <button type="button" class="linkbtn thwatch" data-d="${esc(d)}">watch again</button>` : "")).join(", ")}</div>` : "");
 }
@@ -1356,7 +1455,7 @@ const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", 
              gotify: { on: "a_go_on", url: "a_go_url", token: "a_go_token" }, pushover: { on: "a_po_on", user: "a_po_user", token: "a_po_token" },
              pagerduty: { on: "a_pd_on", key: "a_pd_key" }, webhook: { on: "a_wh_on", url: "a_wh_url", token: "a_wh_token" },
              mqtt: { on: "a_mq_on" } };
-const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity", "threat", "fleet"];
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity", "threat", "fleet", "host", "dhcp", "device", "bypass", "canary", "nrd", "scan"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
   AEV.forEach(k => $("a_e_" + k).checked = a.events[k] !== false);
@@ -1492,10 +1591,11 @@ async function lookupName(name) {
       `<td>${b.error ? `<span class="warn">its lists cannot be read yet, this works within 5 minutes after the update</span>` : what.length ? `<ul class="plain">${what.join("")}</ul>` : `<span class="muted">Not on any list or rule of this Pi.</span>`}</td>`;
   };
   const has = k => rows.some(x => x.b && x.b.rules.some(r => r.kind === k));
-  const btns = can("operator") ? `<div class="pinform" style="margin-top:8px">` +
+  const btns = (can("operator") ? `<div class="pinform" style="margin-top:8px"><button type="button" class="gbtn" id="lkrep">Check its reputation</button></div><div id="lkrepbox"></div>` : "") +
+    (can("operator") ? `<div class="pinform" style="margin-top:8px">` +
     `<button type="button" class="gbtn lkdo" data-op="allow">Allow on every Pi</button><button type="button" class="gbtn lkdo" data-op="deny">Block on every Pi</button>` +
     (has("allow") ? `<button type="button" class="gbtn lkdo" data-op="allow-remove">Remove the allow rule on every Pi</button>` : "") +
-    (has("deny") ? `<button type="button" class="gbtn lkdo" data-op="deny-remove">Remove the block rule on every Pi</button>` : "") + `</div>` : "";
+    (has("deny") ? `<button type="button" class="gbtn lkdo" data-op="deny-remove">Remove the block rule on every Pi</button>` : "") + `</div>` : "");
   $("lkbox").innerHTML = `<table class="ulist"><tr><th>Pi</th><th>Answer</th><th>Lists and rules</th></tr>` +
     rows.map(x => `<tr><td>${esc(PIS[x.i].name)}</td>${cell(x)}</tr>`).join("") + `</table>${btns}<div class="note" id="lkmsg"></div>`;
   $("lkbox").dataset.name = name;
@@ -1507,6 +1607,22 @@ const LK_CONFIRM = {
   "deny-remove": n => `Remove the block rule for ${n} on every Pi?`
 };
 $("lkform").addEventListener("submit", e => { e.preventDefault(); lookupName($("lkname").value); });
+$("lkbox").addEventListener("click", async e => {
+  if (!e.target.closest("#lkrep")) return;
+  const name = $("lkbox").dataset.name;
+  const i = firstPi(k => PIS[k].base && can("operator", k)); if (i == null) return;
+  $("lkrepbox").innerHTML = `<span class="muted">Asking…</span>`;
+  const r = await api(i, `/api/reputation?name=${encodeURIComponent(name)}`, null, "GET"); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { $("lkrepbox").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+  if (!b.keys.abusech && !b.keys.virustotal) { $("lkrepbox").innerHTML = `<span class="muted">Add a free abuse.ch Auth-Key or VirusTotal API key under Integrations to check names here.</span>`; return; }
+  const row = (what, v, fn) => `<tr><td>${what}</td><td>${!v ? `<span class="muted">no key set</span>` : v.error ? `<span class="warn">${esc(v.error)}</span>` : fn(v)}</td></tr>`;
+  $("lkrepbox").innerHTML = `<table class="ulist">` +
+    row("URLhaus", b.urlhaus, v => v.listed ? `<span class="bad">listed, ${v.urls} malware addresses, ${v.online} still online</span>${v.threats.length ? ` · <span class="notr">${v.threats.map(esc).join(", ")}</span>` : ""}${v.link ? ` <a href="${esc(v.link)}" target="_blank" rel="noopener">details</a>` : ""}` : `<span class="ok">not listed</span>`) +
+    row("ThreatFox", b.threatfox, v => v.listed ? `<span class="bad">listed</span> <span class="notr">${v.malware.concat(v.types).map(esc).join(", ")}</span>${v.first ? ` · <span>first seen ${esc(v.first)}</span>` : ""}` : `<span class="ok">not listed</span>`) +
+    row("VirusTotal", b.virustotal, v => `<span class="${v.malicious ? "bad" : v.suspicious ? "warn" : "ok"}">${v.malicious} of ${v.malicious + v.suspicious + v.harmless + v.undetected} engines say malicious, ${v.suspicious} suspicious</span>` +
+      `${v.created ? ` · <span>registered ${fmtDay(v.created)}</span>` : ""} <a href="${esc(v.link)}" target="_blank" rel="noopener">details</a>`) + `</table>`;
+});
 $("lkbox").addEventListener("click", async e => {
   const b = e.target.closest(".lkdo"); if (!b) return;
   const name = $("lkbox").dataset.name, op = b.dataset.op;
@@ -1586,6 +1702,13 @@ $("intopen").onclick = async () => {
   $("i_mq_on").checked = !!mq.on; $("i_mq_host").value = mq.host || ""; $("i_mq_port").value = mq.port || 1883; $("i_mq_tls").checked = !!mq.tls;
   $("i_mq_user").value = mq.user || ""; $("i_mq_pw").value = mq.password || ""; $("i_mq_prefix").value = mq.prefix || "homeassistant"; $("i_mq_base").value = mq.base || "dnspairwatch";
   $("i_hb_on").checked = !!hb.on; $("i_hb_url").value = hb.url || "";
+  const si = b.siem || {}, hec = si.hec || {}, rp = b.reputation || {};
+  $("i_s_find").checked = si.findings !== false; $("i_s_fmt").value = si.format || "json"; $("i_s_file").checked = !!si.jsonfile;
+  $("i_h_on").checked = !!hec.on; $("i_h_url").value = hec.url || ""; $("i_h_tok").value = ""; $("i_h_verify").checked = hec.verify !== false;
+  $("i_h_tok").placeholder = hec.token_set ? "set, leave empty to keep it" : "";
+  $("i_r_abuse").value = ""; $("i_r_vt").value = "";
+  $("i_r_abuse").placeholder = rp.abusech ? "set, leave empty to keep it" : ""; $("i_r_vt").placeholder = rp.virustotal ? "set, leave empty to keep it" : "";
+  if (er.hec) $("i_s_note").innerHTML = `<span class="bad">Last HEC send: ${esc(er.hec)}</span>`;
   if (er.mqtt) $("i_mq_note").innerHTML = `<span class="bad">Last try: ${esc(er.mqtt)}</span>`;
   if (er.heartbeat) $("i_hb_note").innerHTML = `<span class="bad">Last call: ${esc(er.heartbeat)}</span>`;
   $("i_murl").innerHTML = `Scrape <code>${PIS.filter(p => p.base).map(p => esc(p.base) + "/metrics").join("</code> and <code>")}</code>` +
@@ -1595,7 +1718,8 @@ $("intclose").onclick = () => { $("intpanel").hidden = true; };
 $("intform").addEventListener("submit", async e => {
   e.preventDefault();
   const body = { syslog: { on: $("i_on").checked, host: $("i_host").value.trim(), port: +$("i_port").value, proto: $("i_proto").value },
-                 mqtt: mqttForm(), heartbeat: { on: $("i_hb_on").checked, url: $("i_hb_url").value.trim() } };
+                 mqtt: mqttForm(), heartbeat: { on: $("i_hb_on").checked, url: $("i_hb_url").value.trim() }, siem: siemForm(),
+                 reputation: { abusech: $("i_r_abuse").value.trim(), virustotal: $("i_r_vt").value.trim() } };
   const res = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base || !can("admin", i)) return null;
     try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
@@ -1603,6 +1727,17 @@ $("intform").addEventListener("submit", async e => {
   }));
   $("intmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
 });
+function siemForm() {
+  return { findings: $("i_s_find").checked, format: $("i_s_fmt").value, jsonfile: $("i_s_file").checked,
+           hec: { on: $("i_h_on").checked, url: $("i_h_url").value.trim(), token: $("i_h_tok").value.trim(), verify: $("i_h_verify").checked } };
+}
+$("i_h_test").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  $("i_s_note").textContent = "Sending a test event…";
+  const r = await api(i, "/api/integrations", { op: "hec-test", hec: siemForm().hec }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  $("i_s_note").innerHTML = b.ok ? `<span class="ok">Splunk accepted the test event from ${esc(PIS[i].name)}.</span>` : `<span class="bad">${esc(b.error || "refused")}</span>`;
+};
 function mqttForm() {
   return { on: $("i_mq_on").checked, host: $("i_mq_host").value.trim(), port: +$("i_mq_port").value || 1883, tls: $("i_mq_tls").checked,
            user: $("i_mq_user").value.trim(), password: $("i_mq_pw").value, prefix: $("i_mq_prefix").value.trim(), base: $("i_mq_base").value.trim() };
@@ -1621,6 +1756,206 @@ $("i_newftok").onclick = async () => {
   const b = await r.json();
   $("i_ftok").innerHTML = `Address <code>${esc(PIS[i].base)}</code>, token <code>${esc(b.token)}</code>. Copy the token now, it is shown only once.`;
 };
+// ---- security: the Pi watch, the network around the Pis, devices, quarantine, lists, canaries, evidence and the scan
+const SUBS = { "ssh-new": "SSH sign in", "ssh-fail": "Failed sign ins", "sudo": "sudo", "sudoers": "sudo rules", "key": "SSH key",
+               "pihole-pw": "Pi-hole password", "adlists": "adlists", "upstreams": "upstream DNS servers" };
+const LISTS = { "tif-mini": ["HaGeZi Threat Intelligence Feeds, mini", "for a Pi 3 or Zero 2 W"],
+                "tif-medium": ["HaGeZi Threat Intelligence Feeds, medium", "the usual choice"],
+                "tif": ["HaGeZi Threat Intelligence Feeds, full", "the most domains, needs a Pi 4 or 5"],
+                "doh": ["HaGeZi encrypted DNS servers (DoH, DoT, DoQ)", "stops devices going around Pi-hole with their own encrypted DNS"] };
+const SPECIAL = { mozillaCanary: "Firefox's canary domain, which tells Firefox not to switch on its own DNS over HTTPS",
+                  iCloudPrivateRelay: "iCloud Private Relay, which would take Safari on Apple devices around Pi-hole",
+                  designatedResolver: "Designated resolvers, which let Windows and Android upgrade to another encrypted resolver" };
+let SEC = [];
+const mitreTags = m => (m || []).map(t => `<a class="tag" href="https://attack.mitre.org/techniques/${esc(t.replace(".", "/"))}/" target="_blank" rel="noopener">${esc(t)}</a>`).join("");
+const devLabel = d => `${esc(d.name || d.vendor || "a device")}<br><span class="muted">${esc((d.ips || [])[0] || "")} · ${esc(d.mac)}${d.vendor && d.name ? " · " + esc(d.vendor) : ""}</span>`;
+async function loadSecurity(now) {
+  SEC = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(`${p.base}/api/security?t=${Date.now()}${now ? "&now=1" : ""}`, { cache: "no-store", headers: authH(i) });
+          if (r.status === 404) return { i, err: "an older version, update this Pi" };
+          return r.ok ? { i, b: await r.json() } : { i, err: "refused" }; } catch (e) { return { i, err: "cannot reach" }; }
+  }));
+  const ok = SEC.filter(x => x && x.b), first = ok[0];
+  if (!first) { ["sec_host", "sec_net", "sec_dev", "sec_q", "sec_lists", "sec_canary", "sec_scan"].forEach(id => $(id).innerHTML = `<span class="bad">No answer from the Pis.</span>`); return; }
+  const piName = x => esc(PIS[x.i].name);
+  // the Pi watch: each Pi about itself
+  $("sec_host").innerHTML = SEC.filter(Boolean).map(x => {
+    if (x.err) return `<div><b>${piName(x)}</b> <span class="bad">${esc(x.err)}</span></div>`;
+    const g = x.b.guard || {}, ev = (g.events || []).slice().reverse().slice(0, 8);
+    const age = g.ts ? Date.now() / 1000 - g.ts : null;
+    return `<div><b>${piName(x)}</b> ` + (age == null ? `<span class="warn">the watch has not run yet, it starts within two minutes of the update</span>` :
+      age > 900 ? `<span class="bad">the watch last ran ${fmtDur(age)} ago</span>` : `<span class="ok">watching</span> <span class="muted">${g.ssh_sources || 0} known SSH addresses, since ${fmtDay(g.baseline || g.ts)}</span>`) + `</div>` +
+      (ev.length ? `<table class="ulist"><tr><th>When</th><th>What</th><th>Changed</th></tr>` + ev.map(e => `<tr><td>${fmtTime(e.ts)}</td>` +
+        `<td><b class="${e.alert ? "warn" : "muted"}">${esc(SUBS[e.sub] || e.sub)}</b> ${mitreTags(e.mitre)}${e.detail && e.detail.by === "dashboard" ? ` <span class="muted">from the dashboard</span>` : ""}</td>` +
+        `<td>${esc(e.text)}</td></tr>`).join("") + `</table>` : `<div class="muted">Nothing changed on this Pi.</div>`);
+  }).join("");
+  // the network: DHCP and IPv6 as each Pi sees them, and Pi-hole's own protections
+  $("sec_net").innerHTML = SEC.filter(x => x && x.b).map(x => {
+    const b = x.b, net = (b.guard || {}).net || {}, ph = (b.guard || {}).pihole || {}, sp = ph.special || {};
+    const offers = (net.dhcp || {}).offers || [];
+    const line = v => v ? `<span class="${v.bad ? "bad" : "ok"}">${esc(v.text)}</span>` : `<span class="muted">not checked yet</span>`;
+    return `<div><b>${piName(x)}</b>${net.ts ? ` <span class="muted">checked ${fmtTime(net.ts)}</span>` : ""}</div><table class="ulist">` +
+      `<tr><td>DHCP</td><td>${line(b.dhcp)}${offers.length ? `<br><span class="muted">${offers.map(o => `${esc(o.server)} hands out ${(o.dns || []).map(esc).join(", ") || "no DNS server"}`).join("<br>")}</span>` : ""}` +
+      `${(net.dhcp || {}).error ? `<br><span class="warn">${esc(net.dhcp.error)}</span>` : ""}${ph.dhcp_active ? `<br><span class="muted">Pi-hole is the DHCP server here</span>` : ""}</td></tr>` +
+      `<tr><td>IPv6</td><td>${(net.ra || {}).ok === false ? `<span class="muted">${esc(net.ra.why || "")}</span>` : line(b.ra)}</td></tr>` +
+      Object.entries(SPECIAL).map(([k, what]) => `<tr><td>${esc(k)}</td><td>${sp[k] === true ? `<span class="ok">on</span>` : sp[k] === false ?
+        `<span class="bad">off</span> <button type="button" class="linkbtn secspecial" data-k="${k}" data-i="${x.i}">Switch on</button>` : `<span class="muted">not set in this Pi-hole version</span>`}` +
+        ` <span class="muted">${esc(what)}</span></td></tr>`).join("") + `</table>`;
+  }).join("");
+  // devices: combined view of the first Pi that answered (with the pair key it holds every Pi's view)
+  const d = first.b.devices || {}, link = first.b.pair ? (ok.every(x => x.b.pair === first.b.pair) ? "linked" : "keys differ") : "not linked";
+  const qBtn = dv => (dv.ips || [])[0] ? `<button type="button" class="linkbtn secqadd" data-ip="${esc(dv.ips[0])}">Quarantine</button>` : "";
+  $("sec_dev").innerHTML = `<div class="muted">${nf(d.count || 0)} devices known · the Pis are <b class="${link === "linked" ? "ok" : "warn"}">${link}</b>` +
+    (link === "linked" ? "" : `. <span>A device that asks only another Pi can look quiet here, press Link the Pis below.</span>`) + `</div>` +
+    `<h4>Stopped asking the Pis</h4>` + ((d.bypass || []).length ? `<table class="ulist"><tr><th>Device</th><th>Last question</th><th>Present</th><th></th></tr>` +
+      d.bypass.map(dv => `<tr><td>${devLabel(dv)}</td><td>${fmtTime(dv.last_query)}</td><td>${fmtTime(dv.present_last)}</td>` +
+        `<td><button type="button" class="linkbtn secbign" data-mac="${esc(dv.mac)}">Ignore</button> ${qBtn(dv)}</td></tr>`).join("") + `</table>` :
+      `<div class="ok">Every device present still asks the Pis.</div>`) +
+    `<h4>New devices, last 14 days</h4>` + ((d.new || []).length ? `<table class="ulist"><tr><th>Device</th><th>First noticed</th><th>Queries</th><th></th></tr>` +
+      d.new.map(dv => `<tr><td>${devLabel(dv)}</td><td>${fmtTime(dv.noticed)}</td><td class="num">${nf(dv.queries)}</td><td>${qBtn(dv)}</td></tr>`).join("") + `</table>` :
+      `<div class="muted">No new devices.</div>`) +
+    ((d.never || []).length ? `<h4>Present but never asked the Pis</h4><div class="muted">Often a switch, an access point or a printer, which need no names. A phone, laptop or TV here uses another DNS server.</div>` +
+      `<table class="ulist"><tr><th>Device</th><th>Seen since</th><th></th></tr>` + d.never.map(dv => `<tr><td>${devLabel(dv)}</td><td>${fmtTime(dv.present_first)}</td>` +
+      `<td><button type="button" class="linkbtn secbign" data-mac="${esc(dv.mac)}">Ignore</button></td></tr>`).join("") + `</table>` : "") +
+    ((first.b.settings.bypass_ignore || []).length ? `<div class="muted">Ignored: ${first.b.settings.bypass_ignore.map(m => `${esc(m)} <button type="button" class="linkbtn secbwatch" data-mac="${esc(m)}">watch again</button>`).join(", ")}</div>` : "");
+  // quarantine on every Pi
+  const qs = new Map();
+  ok.forEach(x => Object.entries(x.b.quarantine || {}).forEach(([k, v]) => { const o = qs.get(k) || { ...v, client: k, on: [] }; o.on.push(PIS[x.i].short); qs.set(k, o); }));
+  $("sec_q").innerHTML = (qs.size ? `<table class="ulist"><tr><th>Device</th><th>Since</th><th>Put in by</th><th>On the Pis</th><th></th></tr>` + [...qs.values()].map(q =>
+    `<tr><td>${esc(q.label || q.client)}<br><span class="muted">${esc(q.client)}</span></td><td>${fmtTime(q.since)}</td><td>${esc(q.by || "")}</td><td>${q.on.map(esc).join(", ")}</td>` +
+    `<td><button type="button" class="linkbtn secqrm" data-ip="${esc((/\(([0-9a-f.:]+)\)$/i.exec(q.label || "") || [])[1] || q.client)}">Let out</button></td></tr>`).join("") + `</table>` :
+    `<div class="muted">No device is in quarantine.</div>`) +
+    `<div class="note">Quarantine puts a device into a Pi-hole group of its own, where every name is blocked except the short allow list in the settings below. It stops a device finding its servers by name. It does not stop a device that uses addresses directly or another DNS server, so pull its plug or block it on the router too when it matters.</div>` +
+    `<form id="secqform" class="pinform" autocomplete="off"><label>Device address <input type="text" id="secqip" placeholder="192.168.2.40" maxlength="45"></label><button type="submit" class="gbtn">Put in quarantine on every Pi</button></form>`;
+  // the curated lists, as each Pi has them
+  $("sec_lists").innerHTML = `<table class="ulist"><tr><th>List</th>${ok.map(x => `<th>${piName(x)}</th>`).join("")}<th></th></tr>` +
+    Object.entries(LISTS).map(([k, [name, why]]) => {
+      const on = ok.map(x => (x.b.blocklists || {})[k]);
+      const all = on.every(Boolean);
+      return `<tr><td>${esc(name)}<br><span class="muted">${esc(why)}</span></td>` + on.map(v => `<td>${v ? `<span class="ok">on</span><br><span class="muted">${nf(v.domains || 0)} domains</span>` : `<span class="muted">off</span>`}</td>`).join("") +
+        `<td><button type="button" class="linkbtn seclist" data-k="${k}" data-op="${all ? "remove" : "add"}">${all ? "Remove from every Pi" : "Add to every Pi"}</button></td></tr>`;
+    }).join("") + `</table><div class="note">Adding a list updates gravity on each Pi, which takes a minute or two. Pi-hole keeps answering meanwhile. Pick one of the three Threat Intelligence Feeds, they include each other.</div>`;
+  // canary names: the hits of the last 7 days on every Pi
+  const hits = ok.flatMap(x => (x.b.canary_hits || []).map(h => ({ ...h, pi: PIS[x.i].short }))).sort((a, b) => b.ts - a.ts);
+  const can_ = first.b.settings.canaries || [];
+  $("sec_canary").innerHTML = (can_.length ? `<div>Watching ${can_.map(c => `<code>${esc(c)}</code>`).join(", ")}</div>` :
+      `<div class="warn">No canary names yet. Add two or three in the settings below, names that sound worth a look to an intruder, such as backup-nas.home or vpn-admin.home.</div>`) +
+    (hits.length ? `<table class="ulist"><tr><th>When</th><th>Device</th><th>Name</th><th>Pi</th></tr>` + hits.slice(0, 20).map(h =>
+      `<tr><td>${fmtTime(h.ts)}</td><td><button type="button" class="devlink" data-ip="${esc(h.client)}">${esc(h.client)}</button></td><td class="bad">${esc(h.domain)}</td><td>${esc(h.pi)}</td></tr>`).join("") + `</table>` :
+      can_.length ? `<div class="ok">Nobody asked for them in the last 7 days.</div>` : "");
+  // the scan, on the Pi that holds the page
+  const sc = first.b.scan || {}, st = sc.state || {}, rs = sc.result;
+  const SCAN_STATE = { done: "Last scan", failed: "The last scan failed", refused: "The last scan was refused" };
+  $("sec_scan").innerHTML = (st.state === "running" ? `<span class="warn">Scanning…</span>${st.pct != null ? ` <span>${st.pct}%</span>` : ""} <span class="muted">${esc(st.note || "")}</span>` :
+      st.state ? `<span class="${st.state === "done" ? "ok" : "bad"}">${esc(SCAN_STATE[st.state] || st.state)}</span> <span>${st.finished ? fmtTime(st.finished) : ""}</span> <span class="muted">${esc(st.note || "")}</span>` :
+      `<span class="muted">No scan yet.</span>`) + (rs && rs.hosts ? ` <button type="button" class="linkbtn" id="secscanres">Show the results</button>` : "") + `<div id="secscanbox"></div>`;
+  if ((sc.conf || {}).targets) { $("sc_nets").value = sc.conf.targets.join("\n"); $("sc_ports").value = String(sc.conf.ports || 300); $("sc_vulners").checked = !!sc.conf.vulners; }
+  // the settings, from the first Pi
+  const se = first.b.settings;
+  $("s_canaries").value = (se.canaries || []).join("\n"); $("s_trusted").value = (se.trusted_dns || []).join("\n"); $("s_qallow").value = (se.quarantine_allow || []).join("\n");
+  $("s_bypass").value = se.bypass_hours; $("s_fail").value = se.fail_limit; $("s_dhcp").checked = se.dhcp; $("s_sweep").checked = se.sweep; $("s_nrd").checked = se.nrd;
+  $("s_nrd_days").value = String(se.nrd_days);
+  const nrd = first.b.nrd || {};
+  $("secmsg").innerHTML = se.nrd ? (nrd.updated ? `Newly registered domains: ${nf(nrd.count || 0)} in the list of the last ${nrd.days} days, renewed ${fmtTime(nrd.updated)}.` :
+    `Newly registered domains: the list comes within six hours of the update.`) : "";
+}
+async function showScan() {
+  const i = repPi(); if (i == null) return;
+  const r = await api(i, "/api/scan", null, "GET"); if (!r || !r.ok) return;
+  const rs = (await r.json()).result || {};
+  $("secscanbox").innerHTML = `<table class="ulist"><tr><th>Device</th><th>Open ports</th><th>Findings</th></tr>` + (rs.hosts || []).map(h => `<tr><td>${esc(h.name || h.ip)}<br><span class="muted">${esc(h.ip)}${h.mac ? " · " + esc(h.mac) : ""}${h.vendor ? " · " + esc(h.vendor) : ""}</span></td>` +
+    `<td>${h.ports.map(p => `${p.port}/${esc(p.proto)} ${esc(p.service)}${p.product ? ` <span class="muted">${esc(p.product)}</span>` : ""}`).join("<br>") || `<span class="muted">none</span>`}</td>` +
+    `<td>${h.ports.filter(p => p.risk || p.cves.length).map(p => `<b>${p.port}</b> ${p.risk ? `<span class="warn">${esc(p.risk)}</span>` : ""}` +
+      p.cves.map(c => ` <a class="tag" href="https://nvd.nist.gov/vuln/detail/${esc(c.id)}" target="_blank" rel="noopener">${esc(c.id)} ${c.cvss}</a>`).join("")).join("<br>") || `<span class="ok">none</span>`}</td></tr>`).join("") + `</table>`;
+}
+$("secopen").onclick = () => {
+  closeAll(); $("secpanel").hidden = false; loadSecurity();
+  const t = new Date(), y = new Date(Date.now() - 86400000), d = x => x.toISOString().slice(0, 10);
+  if (!$("ev_from").value) { $("ev_from").value = d(y); $("ev_to").value = d(t); }
+};
+$("secclose").onclick = () => { $("secpanel").hidden = true; };
+$("secnow").onclick = () => { ["sec_host", "sec_net", "sec_dev"].forEach(id => $(id).textContent = "Looking…"); loadSecurity(true); };
+const lineList = id => $(id).value.split(/[\s,]+/).map(x => x.trim()).filter(Boolean);
+$("secform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const body = { op: "settings", settings: { canaries: lineList("s_canaries"), trusted_dns: lineList("s_trusted"), quarantine_allow: lineList("s_qallow"),
+    bypass_hours: +$("s_bypass").value, fail_limit: +$("s_fail").value, dhcp: $("s_dhcp").checked, sweep: $("s_sweep").checked,
+    nrd: $("s_nrd").checked, nrd_days: +$("s_nrd_days").value } };
+  $("secmsg").innerHTML = resLine(await postBoth("/api/security", body));
+});
+$("seclink").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  if (!confirm("Link the Pis? Each Pi then asks the others which devices they see, with a key only the Pis know, so a device that asks only one Pi does not look quiet.")) return;
+  const r = await api(i, "/api/security", { op: "pair-get" }); if (!r || !r.ok) return;
+  const key = (await r.json()).key;
+  const res = await postBoth("/api/security", { op: "pair-set", key });
+  $("secmsg").innerHTML = resLine(res);
+  loadSecurity(true);
+};
+async function secTask(body, what) {
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base || !can("admin", i)) return null;
+    try { const r = await fetch(p.base + "/api/action", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
+          const j = await r.json().catch(() => ({})); return { i, ok: r.ok, text: r.ok ? "queued" : j.error || "refused" }; } catch (err) { return { i, ok: false, text: "unreachable" }; }
+  }));
+  notice(`${what}: ` + res.filter(Boolean).map(r => `${PIS[r.i].short} ${r.text}`).join(", "), res.some(r => r && !r.ok) ? "bad" : "ok");
+  fastPoll();
+  setTimeout(loadSecurity, 8000);
+}
+$("secpanel").addEventListener("click", async e => {
+  const t = e.target.closest("button"); if (!t) return;
+  if (t.classList.contains("secqadd")) {
+    if (!confirm(`Put ${t.dataset.ip} in quarantine on every Pi? Every name it asks for is then blocked, except the quarantine allow list.`)) return;
+    secTask({ action: "quarantine", op: "add", ip: t.dataset.ip }, "Quarantine");
+  } else if (t.classList.contains("secqrm")) {
+    if (!confirm(`Let ${t.dataset.ip} out of quarantine on every Pi? It goes back into the groups it was in before.`)) return;
+    secTask({ action: "quarantine", op: "remove", ip: t.dataset.ip }, "Out of quarantine");
+  } else if (t.classList.contains("seclist")) {
+    const [name] = LISTS[t.dataset.k];
+    if (!confirm(`${t.dataset.op === "add" ? "Add" : "Remove"} ${name} ${t.dataset.op === "add" ? "to" : "from"} every Pi? Gravity is updated afterwards.`)) return;
+    secTask({ action: "blocklists", op: t.dataset.op, list: t.dataset.k }, name);
+  } else if (t.classList.contains("secspecial")) {
+    if (!confirm(`Switch on dns.specialDomains.${t.dataset.k} on every Pi?`)) return;
+    secTask({ action: "special-domains", name: t.dataset.k }, t.dataset.k);
+  } else if (t.classList.contains("secbign") || t.classList.contains("secbwatch")) {
+    await postBoth("/api/security", { op: t.classList.contains("secbign") ? "bypass-ignore" : "bypass-watch", mac: t.dataset.mac });
+    loadSecurity();
+  } else if (t.id === "secscanres") showScan();
+});
+$("secpanel").addEventListener("submit", e => {
+  if (e.target.id !== "secqform") return;
+  e.preventDefault();
+  const ip = $("secqip").value.trim(); if (!ip) return;
+  if (!confirm(`Put ${ip} in quarantine on every Pi? Every name it asks for is then blocked, except the quarantine allow list.`)) return;
+  secTask({ action: "quarantine", op: "add", ip }, "Quarantine");
+});
+$("evform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const i = repPi(); if (i == null) return;
+  const frm = Math.floor(new Date($("ev_from").value + "T00:00:00").getTime() / 1000), to = Math.floor(new Date($("ev_to").value + "T00:00:00").getTime() / 1000) + 86400;
+  $("ev_msg").textContent = "Collecting…";
+  const r = await api(i, "/api/evidence", { ip: $("ev_ip").value.trim(), from: frm, to }); if (!r) return;
+  if (!r.ok) { const b = await r.json().catch(() => ({})); $("ev_msg").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+  const sha = r.headers.get("X-Evidence-SHA256") || "", blob = await r.blob(), a = document.createElement("a");
+  a.href = URL.createObjectURL(blob); a.download = `evidence-${$("ev_ip").value.trim().replace(/:/g, "-")}-${$("ev_from").value}.zip`;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  $("ev_msg").innerHTML = `<span class="ok">Downloaded.</span> <span>The SHA-256 of the queries is also in the audit trail of ${esc(PIS[i].name)}:</span> <code>${esc(sha)}</code>`;
+});
+$("scanform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const i = repPi(); if (i == null) return;
+  if (!$("sc_consent").checked) { notice("Tick the box that confirms you own these networks, or have the owner's written permission.", "bad"); return; }
+  const r = await api(i, "/api/scan", { targets: lineList("sc_nets"), ports: +$("sc_ports").value, vulners: $("sc_vulners").checked, consent: true }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { notice(b.error || "refused", "bad"); return; }
+  const r2 = await api(i, "/api/action", { action: "lan-scan" }); if (!r2) return;
+  const b2 = await r2.json().catch(() => ({}));
+  notice(r2.ok ? `The scan starts on ${PIS[i].name}. It can take up to half an hour, the progress shows here.` : b2.error || "refused", r2.ok ? "ok" : "bad");
+  setTimeout(loadSecurity, 15000);
+});
+
 // ---- central view: other installations, asked by this Pi
 let fleetList = [];
 function fleetRow(x) {
@@ -2146,7 +2481,7 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signlbl").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("fleetopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("secopen").hidden = $("fleetopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null, signForTask = false, pinNudge = "";
@@ -2157,7 +2492,7 @@ function notice(text, kind) {
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { n.hidden = true; }, 12000);
 }
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel", "secpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on every Pi for 12 hours.";
   $("su").focus();
@@ -2317,7 +2652,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel", "secpanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
 // two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

@@ -24,6 +24,20 @@ def code(t):
 
 
 class Help(unittest.TestCase):
+
+    def test_terminology_stays_english(self):
+        """The same rule as the dashboard: technical terms stay in English in every help page."""
+        banned = {
+            "de": r"Übersicht|Abfrage|Sicherungen|Sicherungsziel|Sicherungskop|Konfigurationssicherung|Sicherung\b|Blockliste|Erlaubnisliste|Lebenszeichen|Prüfprotokoll|Quarantäne",
+            "fr": r"(?i)tableau de bord|requête|basculement|sauvegardes?\b|listes? de blocage|listes? d'autorisation|battement de cœur|journa(l|ux) d'audit|\bjetons?\b|quarantaine",
+            "it": r"(?i)panoramica|pannello|liste? di blocco|lista di consenso|\bbattito\b|registr[oi] di audit|quarantena",
+            "es": r"(?i)\bpanel\b|\bconsultas?\b|conmutación|copias? de seguridad|listas? de bloqueo|lista de permitidos|\blatido\b|registros? de auditoría|cuarentena",
+            "el": r"Πίνακας ελέγχου|πίνακα ελέγχου|[Εε]ρωτημ|[Εε]ρωτήματ|[Εε]ναλλαγ|[Αα]ντίγραφα ασφαλείας|λίστ\w* αποκλεισμού|λίστα άδειας|[Σσ]ήμα ζωής|[Αα]ρχεί\w* ελέγχου|καραντίν",
+        }
+        for lang, pat in banned.items():
+            m = re.search(pat, src(lang))
+            self.assertIsNone(m, f"{lang}: {m and src(lang)[max(0, m.start() - 60):m.end() + 40]}")
+
     def test_same_sections_in_every_language(self):
         en = ids(src("en"))
         self.assertGreater(len(en), 20)

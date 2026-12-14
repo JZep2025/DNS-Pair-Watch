@@ -6,7 +6,7 @@
 
 DNS Pair Watch ist ein Dashboard für alle, die Pi-hole auf mehr als einem Gerät betreiben, damit DNS weiterläuft, wenn eines davon ausfällt. Die meisten betreiben zu Hause ein Paar, einen Haupt-Pi und einen Backup-Pi. Manche betreiben drei oder mehr, oder Pis an mehreren Orten, etwa zu Hause und im Büro. DNS Pair Watch läuft auf jedem dieser Pis und zeigt sie nebeneinander. So sehen Sie auf einen Blick, ob jeder antwortet, ob alle dasselbe sperren, wie warm sie laufen und ob Updates anstehen.
 
-Es erledigt auch die Routinearbeit, immer nur auf einem Pi und nur, solange ein anderer Pi DNS beantwortet: Blocklisten aktualisieren, Pi-hole aktualisieren, Systemupdates installieren, neu starten, Sicherungen erstellen und anderswohin kopieren. Und es liefert den Nachweis, dass Ihr DNS ausfallsicher ist: eine Failover-Übung, die die Übergabe misst, einen monatlichen Verfügbarkeitsbericht und ein Prüfprotokoll, das zeigt, wer was getan hat.
+Es erledigt auch die Routinearbeit, immer nur auf einem Pi und nur, solange ein anderer Pi DNS beantwortet: Blocklists aktualisieren, Pi-hole aktualisieren, Systemupdates installieren, neu starten, Backups erstellen und anderswohin kopieren. Und es liefert den Nachweis, dass Ihr DNS ausfallsicher ist: eine Failover-Übung, die die Übergabe misst, einen monatlichen Verfügbarkeitsbericht und einen Audit-Trail, der zeigt, wer was getan hat.
 
 Es ist ein unabhängiges Projekt. Es wird nicht von Pi-hole LLC erstellt, empfohlen oder unterstützt und arbeitet neben Pi-hole, ohne etwas an Pi-hole zu ändern.
 
@@ -17,10 +17,10 @@ Jeder Pi hat seine eigene Kopie, und jede Kopie misst nur sich selbst. Die Seite
 | Teil | Was er tut |
 |---|---|
 | Messung | Alle 2 Minuten Temperatur, eine Testabfrage, Drosselung, wartende Updates, Lüfter, Strom und ob der Pi die gemeinsame Adresse hält. |
-| Details | Alle 5 Minuten Hardware, Versionen, DNS-Server, Blocklisten, Speicherzustand, keepalived und nebula-sync, dazu Tests von drei öffentlichen DNS-Diensten (Quad9, Google und Cloudflare). |
+| Details | Alle 5 Minuten Hardware, Versionen, DNS-Server, Blocklists, Speicherzustand, keepalived und nebula-sync, dazu Tests von drei öffentlichen DNS-Diensten (Quad9, Google und Cloudflare). |
 | Webserver | Liefert die Seite und den Verlauf auf Port 8099, über IPv4 und IPv6. Er läuft als Benutzer `nobody` ohne Rechte. |
 | Aufgabendienste | Kleine Systemdienste, die die Aufgaben ausführen, die Sie auf der Seite starten, nachdem der Webserver geprüft hat, dass Sie das dürfen. |
-| Nächtliche Sicherung | Eine Teleporter-Sicherung der Pi-hole-Konfiguration um 03:30, auf dem Pi aufbewahrt und an die gewählten Ziele kopiert. |
+| Nächtliches Backup | Ein Teleporter-Backup der Pi-hole-Konfiguration um 03:30, auf dem Pi aufbewahrt und an die gewählten Ziele kopiert. |
 
 Der Webserver führt nie selbst etwas als Administrator aus. Er legt eine Anfrage in einen Ordner, und ein Systemdienst, der nur dafür da ist, nimmt sie auf. So bleibt der Teil, der zum Netzwerk zeigt, so klein und machtlos wie möglich.
 
@@ -42,7 +42,7 @@ Der Webserver führt nie selbst etwas als Administrator aus. Er legt eine Anfrag
 | Netzwerk | WLAN | Ethernet-Kabel |
 | Strom | das offizielle Netzteil | das offizielle Netzteil, jeder Pi an seiner eigenen Steckdose, und eine kleine USV für den Router und einen Pi |
 
-DNS Pair Watch selbst ist leicht: Sein Webdienst braucht etwa 30 MB Arbeitsspeicher, eine Messung kostet alle zwei Minuten ein paar Sekunden Rechenzeit, und Verlauf, Sicherungen und Prüfprotokoll bleiben in einem Jahr deutlich unter 300 MB. Pi-hole allein verlangt 512 MB Arbeitsspeicher und 2 GB freien Platz. Am schwersten ist die Prüfung auf verdächtigen Verkehr, die alle zehn Minuten die Abfragen eines Tages liest. Bei 200'000 Abfragen am Tag dauerte sie auf einem kleinen x86-Rechner etwa 4 Sekunden. Rechnen Sie auf einem Pi 3 mit einem Mehrfachen davon und nehmen Sie für ein belebtes Netz lieber einen Pi 4 oder Pi 5.
+DNS Pair Watch selbst ist leicht: Sein Webdienst braucht etwa 30 MB Arbeitsspeicher, eine Messung kostet alle zwei Minuten ein paar Sekunden Rechenzeit, und Verlauf, Backups und Audit-Trail bleiben in einem Jahr deutlich unter 300 MB. Pi-hole allein verlangt 512 MB Arbeitsspeicher und 2 GB freien Platz. Am schwersten ist die Prüfung auf verdächtigen Verkehr, die alle zehn Minuten die Queries eines Tages liest. Bei 200'000 Queries am Tag dauerte sie auf einem kleinen x86-Rechner etwa 4 Sekunden. Rechnen Sie auf einem Pi 3 mit einem Mehrfachen davon und nehmen Sie für ein belebtes Netz lieber einen Pi 4 oder Pi 5.
 
 Manche Messwerte gibt es nur auf mancher Hardware. Ein Pi 5 misst seine Eingangsspannung und Leistungsaufnahme, ein Pi 4 kann das nicht. SD-Karten haben keinen Temperatursensor.
 
@@ -78,7 +78,7 @@ sudo DPW_PASSWORD='a-strong-password' \
 | `DPW_PIHOLE_CONTAINER` | Der Docker-Container, in dem Pi-hole läuft, wenn das Installationsprogramm nicht selbst suchen soll. |
 | `DPW_PIN` | Die gemeinsame PIN von Version 22 und früher, weiterhin als admin-Passwort akzeptiert. |
 
-Am Ende zeigt das Installationsprogramm die Adresse des Dashboards, zum Beispiel `http://192.168.1.10:8099`. Ein erneuter Lauf behält Einstellungen, Benutzer, Prüfprotokoll, Verlauf und Sicherungen.
+Am Ende zeigt das Installationsprogramm die Adresse des Dashboards, zum Beispiel `http://192.168.1.10:8099`. Ein erneuter Lauf behält Einstellungen, Benutzer, Audit-Trail, Verlauf und Backups.
 
 ### Mehr als zwei Pis und mehr als ein Ort
 
@@ -106,7 +106,7 @@ sudo dnspairwatch-setup
 3. Schalten Sie unter **Mein Konto** die Zwei-Faktor-Anmeldung ein.
 4. Wenn Sie HTTPS nutzen, vertrauen Sie der Zertifizierungsstelle jedes Pi einmal auf jedem Gerät, siehe [HTTPS](#https).
 5. Richten Sie unter **Warnungen** mindestens einen Kanal ein und senden Sie einen Test.
-6. Fügen Sie unter **Sicherungen** ein Ziel hinzu, das nicht die eigene Platte des Pi ist.
+6. Fügen Sie unter **Backups** ein Ziel hinzu, das nicht die eigene Platte des Pi ist.
 7. Führen Sie auf jedem Pi die Selbstprüfung aus: `sudo dnspairwatch-doctor`. Sie sollte ohne Fehler enden.
 
 @ Im Alltag
@@ -119,7 +119,7 @@ Oben: der Name, die Version und ihr Datum, dann jeder Pi mit seiner Laufzeit, ob
 
 ### Die obere Leiste
 
-**Bedient das Netzwerk** zeigt für jeden Standort, welcher Pi die gemeinsame Adresse hält. Es warnt, wenn mehrere Pis sie beanspruchen oder keiner sie hält. **Einstellungen auf jedem Pi** vergleicht Blocklisten, Erlauben- und Sperrregeln, Gruppen, lokale DNS-Einträge und DNS-Server aller Pis. Wenn sie sich unterscheiden, listet **zeigen** jeden Eintrag, den nur manche Pis haben. **Synchronisierung** zeigt, wann nebula-sync die Einstellungen zuletzt kopiert hat.
+**Bedient das Netzwerk** zeigt für jeden Standort, welcher Pi die gemeinsame Adresse hält. Es warnt, wenn mehrere Pis sie beanspruchen oder keiner sie hält. **Einstellungen auf jedem Pi** vergleicht Blocklists, Erlauben- und Sperrregeln, Gruppen, lokale DNS-Einträge und DNS-Server aller Pis. Wenn sie sich unterscheiden, listet **zeigen** jeden Eintrag, den nur manche Pis haben. **Synchronisierung** zeigt, wann nebula-sync die Einstellungen zuletzt kopiert hat.
 
 ### Die Karten
 
@@ -127,12 +127,12 @@ Jeder Pi hat eine Karte, und alle Karten zeigen dieselben Zeilen in derselben Re
 
 | Abschnitt | Was Sie sehen |
 |---|---|
-| Status | Ob DNS antwortet, und der Anteil beantworteter Prüfungen im Zeitraum § Die letzte Failover-Übung und der Zustand von keepalived § Abfragezeit, Laufzeit und die letzte Messung |
+| Status | Ob DNS antwortet, und der Anteil beantworteter Prüfungen im Zeitraum § Die letzte Failover-Übung und der Zustand von keepalived § Antwortzeit, Laufzeit und die letzte Messung |
 | Updates | Pi-hole-Versionen und wartende Upgrades § nebula-sync, Systempakete und Docker-Container § Das Wartungsfenster, die letzte Aufgabe und die Aufgabenschaltflächen |
 | Temperaturen, Strom und Kühlung | Prozessor- und SSD-Temperatur, Drosselung § Lüfter, Eingangsspannung und Leistungsaufnahme auf einem Pi 5, verbrauchte Energie |
 | Netzwerk, DNS-Server | Ethernet-Verbindung und Stromquelle § Wohin Pi-hole seine Fragen sendet § dnscrypt-proxy mit jedem verschlüsselten Server, seiner Antwortzeit und dem schnellsten |
-| Blocklisten, Abfragen | Gesperrte Domains und die letzte Gravity-Aktualisierung § Abfragen und der gesperrte Anteil im Zeitraum, alle 15 Sekunden live gezählt § Meistgesperrte Domains und aktivste Geräte |
-| Speicherzustand, Sicherungen | Schreibvorgänge und Fehler der SD-Karte, Verschleiss und Fehler der SSD § Die letzte Konfigurationssicherung, wohin sie kopiert wurde, Herunterladen und Jetzt sichern |
+| Blocklists, Queries | Gesperrte Domains und die letzte Gravity-Aktualisierung § Queries und der gesperrte Anteil im Zeitraum, alle 15 Sekunden live gezählt § Meistgesperrte Domains und aktivste Geräte |
+| Speicherzustand, Backups | Schreibvorgänge und Fehler der SD-Karte, Verschleiss und Fehler der SSD § Das letzte Konfigurations-Backup, wohin es kopiert wurde, Herunterladen und Jetzt sichern |
 | Hardware, Peripheriegeräte | Modell, Platine, Prozessor, Speicher, Firmware, Datenträger und Betriebssystem § USB- und PCIe-Geräte, HAT, Bildschirme, Kameras, WLAN, Bluetooth und Netzwerkanschlüsse |
 
 ### Auf dem Telefon
@@ -143,10 +143,10 @@ Auf einem schmalen Bildschirm beginnt die Seite mit einer Zeile pro Pi: der Punk
 
 Wählen Sie oben einen Zeitraum von 6 Stunden bis zu einem Jahr, oder wählen Sie eigene Daten. Zeiträume über 8 Tage zeigen Stundenmittel, und der höchste Wert in jeder Legende ist trotzdem der echte Spitzenwert. Fahren Sie mit dem Zeiger über ein Diagramm, um genaue Werte zu lesen.
 
-- **Abfragen im Zeitverlauf** zeigt die Abfragen aller Pis zusammen pro Stunde, bei längeren Zeiträumen pro Tag, mit dem gesperrten Anteil.
+- **Queries im Zeitverlauf** zeigt die Queries aller Pis zusammen pro Stunde, bei längeren Zeiträumen pro Tag, mit dem gesperrten Anteil.
 - **Temperatur** zeigt jeden Pi mit der Warn- und der Alarmlinie.
 - **DNS-Antworten** zeigt pro Pi einen grünen, roten oder grauen Streifen. Grau heisst keine Daten, meist weil der Pi aus war oder neu startete.
-- **Abfragezeit** zeigt für jeden Pi, wie lange er für einen Namen braucht, den er noch nie gesehen hat.
+- **Antwortzeit** zeigt für jeden Pi, wie lange er für einen Namen braucht, den er noch nie gesehen hat.
 - **Öffentliche DNS-Dienste** zeigt Quad9, Google und Cloudflare von Ihrer Leitung aus getestet, verschlüsselt und über den normalen Port 53. Rote Markierungen unten sind Tests ohne Antwort. Antworten die verschlüsselten Tests und scheitern die Tests auf Port 53, sperrt etwas auf Ihrer Leitung normales DNS.
 
 ### Laute Geräte, Ereignisse und das Tab-Symbol
@@ -155,14 +155,14 @@ Wählen Sie oben einen Zeitraum von 6 Stunden bis zu einem Jahr, oder wählen Si
 
 Die Tabelle unten listet Ausfälle, Lücken, Neustarts und Failovers im Zeitraum. Der Browser-Tab zeigt einen Punkt pro Pi in den Farben der Karten, und sein Titel zählt die Pis, die Aufmerksamkeit brauchen.
 
-## Aufgaben und ihre Sicherungen {#tasks}
+## Aufgaben und ihre Schutzmechanismen {#tasks}
 
 Jede Aufgabe, die DNS unterbrechen kann, startet nur, wenn ein anderer Pi desselben Standorts DNS beantwortet, und an einem Standort läuft immer nur eine Aufgabe. Die einspringenden Pis werden den Einstellungen auf dem Pi selbst entnommen, so kann eine Webseite die Prüfung nicht anderswohin lenken. Bediener und admins dürfen Aufgaben starten, Betrachter nicht.
 
-| Schaltfläche | Was passiert | Sicherungen |
+| Schaltfläche | Was passiert | Schutzmechanismen |
 |---|---|---|
 | Aktualisieren | Eine frische Messung dieses Pi. | Keine Anmeldung nötig § Höchstens alle 15 Sekunden |
-| Gravity jetzt aktualisieren | Lädt die Blocklisten neu. DNS arbeitet weiter. | Nicht innert 5 Minuten nach der letzten Aktualisierung § Nicht, während eine andere Aufgabe läuft |
+| Gravity jetzt aktualisieren | Lädt die Blocklists neu. DNS arbeitet weiter. | Nicht innert 5 Minuten nach der letzten Aktualisierung § Nicht, während eine andere Aufgabe läuft |
 | Pi-hole aktualisieren | Führt `pihole -up` aus. DNS auf diesem Pi stoppt für ein bis zwei Minuten. | Ein anderer Pi des Standorts beantwortet DNS § Prüft DNS danach erneut |
 | Nach Updates suchen | Aktualisiert die Paketlisten, installiert nichts. | Dieselben Prüfungen |
 | Systemupdates installieren | Ein vollständiges Systemupgrade, das Ihre Konfigurationsdateien behält. | Ein anderer Pi des Standorts beantwortet DNS § Sagt, wenn ein Neustart nötig ist |
@@ -173,28 +173,32 @@ Jede Aufgabe, die DNS unterbrechen kann, startet nur, wenn ein anderer Pi dessel
 | Dashboard aktualisieren | Installiert die neueste Version von DNS Pair Watch von GitHub und behält alles, was Sie eingestellt haben. | Installiert nur eine mit dem Versionsschlüssel signierte Version § DNS ist nicht betroffen |
 | Proxy-Server, Anwenden | Wählt, welche verschlüsselten Server dnscrypt-proxy nutzen darf. | Stellt die vorherige Liste wieder her, wenn DNS danach nicht antwortet |
 | Neu starten | Startet den Pi neu. Er ist etwa eine Minute offline. | Ein anderer Pi des Standorts beantwortet DNS |
-| Jetzt sichern, Herunterladen | Erstellt eine Teleporter-Sicherung oder lädt eine der letzten 14 herunter. | Sicherungen sind nur für das Dashboard lesbar |
+| Jetzt sichern, Herunterladen | Erstellt ein Teleporter-Backup oder lädt eines der letzten 14 herunter. | Backups sind nur für das Dashboard lesbar |
 
-Aktualisieren Sie einen Pi, warten Sie, bis seine Karte erledigt zeigt, und aktualisieren Sie erst dann den nächsten. Die Seite lehnt eine zweite Aufgabe ab, solange eine läuft. Ein Pi, der allein an seinem Standort ist, kann weiterhin Sicherungen erstellen und das Dashboard aktualisieren, Aufgaben, die DNS unterbrechen, warten aber, bis er einen Partner hat. Die Schaltfläche **Pi-hole** auf jeder Karte öffnet die Pi-hole-Weboberfläche dieses Pi. **Terminal** öffnet das Terminal Ihres Computers mit `ssh` zu diesem Pi, mit dem SSH-Benutzer aus den Einstellungen.
+Aktualisieren Sie einen Pi, warten Sie, bis seine Karte erledigt zeigt, und aktualisieren Sie erst dann den nächsten. Die Seite lehnt eine zweite Aufgabe ab, solange eine läuft. Ein Pi, der allein an seinem Standort ist, kann weiterhin Backups erstellen und das Dashboard aktualisieren, Aufgaben, die DNS unterbrechen, warten aber, bis er einen Partner hat. Die Schaltfläche **Pi-hole** auf jeder Karte öffnet die Pi-hole-Weboberfläche dieses Pi. **Terminal** öffnet das Terminal Ihres Computers mit `ssh` zu diesem Pi, mit dem SSH-Benutzer aus den Einstellungen.
 
 Sind Sie beim Drücken eines Aufgabenknopfs nicht angemeldet, öffnet sich die Anmeldung und sagt, welche Aufgabe wartet. Die Aufgabe startet, sobald Sie angemeldet sind, und eine Meldung oben auf der Seite bestätigt den Start.
 
 ## Einen Namen nachschlagen, erlauben und sperren {#lookup}
 
-Geben Sie unter **Namen nachschlagen** einen Namen wie example.com ein und drücken Sie **Nachschlagen**. Jeder Pi antwortet dann für sich: ob er den Namen sperrt oder beantwortet, wie lange das dauerte, und welche seiner Blocklisten, Erlaubnislisten und eigenen Regeln den Namen enthalten, Regex-Regeln eingeschlossen. Ein Unterschied zwischen den Pis fällt sofort auf, etwa wenn nur einer eine Regel hat.
+Geben Sie unter **Namen nachschlagen** einen Namen wie example.com ein und drücken Sie **Nachschlagen**. Jeder Pi antwortet dann für sich: ob er den Namen sperrt oder beantwortet, wie lange das dauerte, und welche seiner Blocklists, Allowlists und eigenen Regeln den Namen enthalten, Regex-Regeln eingeschlossen. Ein Unterschied zwischen den Pis fällt sofort auf, etwa wenn nur einer eine Regel hat.
 
-Ein Bediener oder admin sieht unter der Antwort Schaltflächen. **Auf jedem Pi erlauben** und **Auf jedem Pi sperren** fügen den Namen mit den eigenen Befehlen von Pi-hole, `pihole allow` und `pihole deny`, auf jedem Pi hinzu. Hat ein Pi bereits eine solche Regel, entfernt eine Schaltfläche sie wieder auf jedem Pi. Pi-hole lädt seine Listen neu, ohne DNS zu stoppen, daher klappt das auch auf einem Pi, der allein an seinem Standort ist, und jede Änderung steht im Prüfprotokoll. Unter **Laute Geräte** trägt **nachschlagen** neben einem gesperrten Namen diesen Namen für Sie ein.
+Ein Bediener oder admin sieht unter der Antwort Schaltflächen. **Auf jedem Pi erlauben** und **Auf jedem Pi sperren** fügen den Namen mit den eigenen Befehlen von Pi-hole, `pihole allow` und `pihole deny`, auf jedem Pi hinzu. Hat ein Pi bereits eine solche Regel, entfernt eine Schaltfläche sie wieder auf jedem Pi. Pi-hole lädt seine Listen neu, ohne DNS zu stoppen, daher klappt das auch auf einem Pi, der allein an seinem Standort ist, und jede Änderung steht im Audit-Trail. Unter **Laute Geräte** trägt **nachschlagen** neben einem gesperrten Namen diesen Namen für Sie ein.
 
 ## Verdächtiger Verkehr {#threats}
 
-Unter den lauten Geräten listet **Verdächtiger Verkehr in diesem Zeitraum** Geräte, deren DNS-Fragen zwei Mustern von Schadsoftware gleichen.
+Unter den lauten Geräten listet **Verdächtiger Verkehr in diesem Zeitraum** Geräte, deren DNS-Fragen einem von vier Mustern gleichen.
 
 - **Maschinell erzeugte Namen.** Schadsoftware auf der Suche nach ihrem Steuerserver probiert jeden Tag viele zufällig wirkende Namen aus, von denen die meisten nicht existieren. Ein Gerät erscheint, wenn es an einem Tag mindestens zehn solche Namen abgefragt hat und die meisten als nicht existierend zurückkamen.
 - **Mögliches DNS-Tunneling.** Daten können ein Netz versteckt in DNS-Fragen verlassen, als Strom langer, zufälliger und immer anderer Namen unter einer Domain, oft mit Fragen nach TXT-Einträgen. Ein Gerät erscheint, wenn es viele solche Namen unter einer Domain gesendet hat.
+- **Newly Registered Domain.** Eine in den letzten Wochen registrierte Domain. Siehe [Sicherheit](#security).
+- **Regelmässige Meldung.** Derselbe ungewöhnliche Name, nach strengem Takt abgefragt. Wird nur gezeigt, nie gemeldet.
 
 Virenschutz, Mailfilter, Content Delivery Networks und Rückwärtsabfragen tun Ähnliches absichtlich und sind ausgenommen. Ein Fund ist einen Blick wert, kein Urteil: Öffnen Sie das Gerät, um alles zu sehen, was es abgefragt hat, und schlagen Sie den Namen nach. Wissen Sie, dass eine Domain harmlos ist, drückt ein Admin **Ignorieren**, und jeder Pi lässt sie von da an aus. **wieder beobachten** macht das rückgängig.
 
 Eine Warnung kann kommen, wenn ein Gerät verdächtigen Verkehr zeigt, einmal pro Gerät und Muster im Monat. In Home Assistant ist die Zahl der Funde des letzten Tages ein Sensor.
+
+Jeder Befund zeigt seine MITRE-ATT&CK-Technik. **Quarantine** neben einem Befund setzt das Gerät auf jedem Pi in Quarantine.
 
 ## Sprache und Farben {#language}
 
@@ -223,13 +227,13 @@ Das Dashboard und diese Hilfe gibt es auf Englisch, Deutsch, Französisch, Itali
 
 ## Benutzer, Rollen und Zwei-Faktor-Anmeldung {#users}
 
-Wer etwas ändert, meldet sich mit eigenem Namen an, damit das Prüfprotokoll zeigt, wer was getan hat. **Anmelden** meldet Sie für 12 Stunden auf jedem Pi an. Die Sitzung liegt in diesem Browser und wird mit jeder Anfrage gesendet, nie als Cookie, so kann keine andere Website in Ihrem Namen handeln.
+Wer etwas ändert, meldet sich mit eigenem Namen an, damit der Audit-Trail zeigt, wer was getan hat. **Anmelden** meldet Sie für 12 Stunden auf jedem Pi an. Die Sitzung liegt in diesem Browser und wird mit jeder Anfrage gesendet, nie als Cookie, so kann keine andere Website in Ihrem Namen handeln.
 
 | Rolle | Darf |
 |---|---|
 | Betrachter | Das Dashboard sehen |
-| Bediener | Alles, was ein Betrachter darf § Aufgaben ausführen, einen Pi neu starten, synchronisieren, Sicherungen erstellen und herunterladen |
-| admin | Alles, was ein Bediener darf § Einstellungen und Zertifikate ändern § Benutzer, Warnungen, Sicherungen, Wartung und Integrationen verwalten § Das Prüfprotokoll lesen und exportieren |
+| Bediener | Alles, was ein Betrachter darf § Aufgaben ausführen, einen Pi neu starten, synchronisieren, Backups erstellen und herunterladen |
+| admin | Alles, was ein Bediener darf § Einstellungen und Zertifikate ändern § Benutzer, Warnungen, Backups, Wartung und Integrationen verwalten § Den Audit-Trail lesen und exportieren |
 
 Ein admin verwaltet Benutzer unter **Benutzer**. Jede Änderung wird auf jedem Pi gespeichert. Es gibt immer mindestens einen admin, und niemand kann sich selbst entfernen. Passwörter brauchen mindestens 8 Zeichen und werden nur als gesalzene PBKDF2-Hashes gespeichert. Fünf falsche Passwörter sperren diesen Benutzer für 15 Minuten, zehn von einer Adresse sperren diese Adresse. Ein admin kann eine Sperre unter **Benutzer** aufheben.
 
@@ -259,7 +263,9 @@ Ein admin richtet Warnungen unter **Warnungen** ein und speichert sie auf jedem 
 
 Ein Problem erhält eine Nachricht, alle paar Stunden eine Erinnerung, solange es dauert, und eine Entwarnung, wenn es vorbei ist. Eine Ruhezeit und eine Obergrenze pro Stunde verhindern, dass eine schlechte Stunde Ihr Telefon überflutet. **Test senden** prüft die gespeicherten Kanäle.
 
-Zwei weitere Optionen: eine Warnung, wenn die Blocklisten von Pi-hole über eine Woche nicht aktualisiert wurden, was meist heisst, dass das wöchentliche Update scheitert, und jeden Montagmorgen eine Zusammenfassung, in der jeder Pi sagt, wie seine Woche verlief: beantwortetes DNS, Abfragen und gesperrter Anteil, der wärmste Moment, wartende Updates, seine letzte Sicherung, sein Prüfprotokoll und ob die anderen Pis antworten.
+Zwei weitere Optionen: eine Warnung, wenn die Blocklists von Pi-hole über eine Woche nicht aktualisiert wurden, was meist heisst, dass das wöchentliche Update scheitert, und jeden Montagmorgen eine Zusammenfassung, in der jeder Pi sagt, wie seine Woche verlief: beantwortetes DNS, Queries und gesperrter Anteil, der wärmste Moment, wartende Updates, sein letztes Backup, seinen Audit-Trail und ob die anderen Pis antworten.
+
+Die Sicherheitsprüfungen bringen eigene Warnungen mit, jede mit eigenem Schalter: Etwas ändert sich auf einem Pi selbst, DHCP oder der Router verteilt einen anderen DNS-Server, ein neues Gerät beginnt die Pis zu nutzen, ein Gerät fragt die Pis nicht mehr, nach einem Canary-Namen wird gefragt, eine Newly Registered Domain wird genutzt (standardmässig aus) und ein Vulnerability Scan ist fertig. Siehe [Sicherheit](#security).
 
 | Kanal | So richten Sie ihn ein |
 |---|---|
@@ -268,7 +274,7 @@ Zwei weitere Optionen: eine Warnung, wenn die Blocklisten von Pi-hole über eine
 | E-Mail | Jedes Postfach mit SMTP, zum Beispiel smtp.office365.com, Port 587 mit STARTTLS § Viele Anbieter verlangen ein App-Passwort |
 | WhatsApp | Nutzt CallMeBot, ein kostenloses Gateway für den privaten Gebrauch § Fügen Sie +34 644 66 32 62 zu Ihren Kontakten hinzu und senden Sie: I allow callmebot to send me messages § Geben Sie den API-Schlüssel aus der Antwort und Ihre Nummer mit Ländervorwahl ein |
 
-Tokens, Passwörter und Schlüssel bleiben auf den Pis und erscheinen auf der Seite als Sterne. Jede gesendete Warnung und jeder Fehlschlag steht im Prüfprotokoll.
+Tokens, Passwörter und Schlüssel bleiben auf den Pis und erscheinen auf der Seite als Sterne. Jede gesendete Warnung und jeder Fehlschlag steht im Audit-Trail.
 
 ### Weitere Kanäle
 
@@ -290,26 +296,34 @@ Ein Admin richtet dies unter **Integrationen** ein und speichert es auf jedem Pi
 
 ### Home Assistant über MQTT
 
-Tragen Sie den Broker ein, meist das Mosquitto-Add-on von Home Assistant, mit Benutzer und Passwort, und drücken Sie **Broker testen**. Jeder Pi erscheint dann über MQTT Discovery von selbst als Gerät in Home Assistant, mit diesen Sensoren: DNS antwortet, hält die gemeinsame Adresse, Problem (mit den aktuellen Problemen als Attribute), Prozessortemperatur, DNS-Antwortzeit, Abfragen und Gesperrte heute, gesperrter Anteil, wartende Systemupdates, läuft seit, verdächtige Namen heute und die letzte Warnung. Jeder Pi meldet sich alle zwei Minuten, und seine Sensoren werden zehn Minuten nach der letzten Meldung unverfügbar, so zeigt sich dort ein ausgefallener Pi.
+Tragen Sie den Broker ein, meist das Mosquitto-Add-on von Home Assistant, mit Benutzer und Passwort, und drücken Sie **Broker testen**. Jeder Pi erscheint dann über MQTT Discovery von selbst als Gerät in Home Assistant, mit diesen Sensoren: DNS antwortet, hält die gemeinsame Adresse, Problem (mit den aktuellen Problemen als Attribute), Prozessortemperatur, DNS-Antwortzeit, Queries und Gesperrte heute, gesperrter Anteil, wartende Systemupdates, läuft seit, verdächtige Namen heute und die letzte Warnung. Jeder Pi meldet sich alle zwei Minuten, und seine Sensoren werden zehn Minuten nach der letzten Meldung unverfügbar, so zeigt sich dort ein ausgefallener Pi.
 
 Haken Sie unter **Warnungen** die Option **Warnungen auch über MQTT senden** an, und jede Warnung kommt zusätzlich auf dem Topic `dnspairwatch/<Pi>/alert` als JSON an, bereit für eine Automation, etwa um eine Lampe blinken oder einen Lautsprecher sprechen zu lassen.
 
-### Lebenszeichen
+### Heartbeat
 
-Ein Pi ohne Strom oder Leitung kann keine Warnung senden. Das **Lebenszeichen** deckt das ab: Alle zwei Minuten ruft jeder Pi, solange DNS antwortet, eine Adresse auf, die Sie ihm geben, zum Beispiel eine Prüfung bei healthchecks.io oder einen Push-Monitor in Uptime Kuma. Bleiben die Aufrufe aus, warnt Sie dieser Dienst. Geben Sie jedem Pi eine eigene Prüfung, damit Sie wissen, welcher ausgefallen ist.
+Ein Pi ohne Strom oder Leitung kann keine Warnung senden. Der **Heartbeat** deckt das ab: Alle zwei Minuten ruft jeder Pi, solange DNS antwortet, eine Adresse auf, die Sie ihm geben, zum Beispiel eine Prüfung bei healthchecks.io oder einen Push-Monitor in Uptime Kuma. Bleiben die Aufrufe aus, warnt Sie dieser Dienst. Geben Sie jedem Pi eine eigene Prüfung, damit Sie wissen, welcher ausgefallen ist.
 
 ### Verfügbarkeitsüberwachung, Prometheus und Grafana
 
-`/api/health` antwortet auf jedem Pi mit 200, solange er DNS beantwortet und seine letzte Messung frisch ist, sonst mit 503, ohne Anmeldung. `/metrics` liefert die Messwerte im Prometheus-Format. Im Repository liegen ein fertiges Dashboard für Grafana, `contrib/grafana-dashboard.json`, und Warnregeln für Prometheus, `contrib/prometheus-rules.yml`. Syslog an ein SIEM steht unter [Das Prüfprotokoll](#audit).
+`/api/health` antwortet auf jedem Pi mit 200, solange er DNS beantwortet und seine letzte Messung frisch ist, sonst mit 503, ohne Anmeldung. `/metrics` liefert die Messwerte im Prometheus-Format. Im Repository liegen ein fertiges Dashboard für Grafana, `contrib/grafana-dashboard.json`, und Warnregeln für Prometheus, `contrib/prometheus-rules.yml`. Syslog an ein SIEM steht unter [Der Audit-Trail](#audit).
 
-## Sicherungen an mehreren Orten {#backups}
+### Warnungen und Befunde an ein SIEM
 
-Jeder Pi bewahrt seine letzten 14 Konfigurationssicherungen auf der eigenen Platte auf. Diese Kopie geht mit der Platte verloren, daher kann ein admin unter **Sicherungen** bis zu sechs Ziele hinzufügen. Jede Sicherung, die nächtliche und **Jetzt sichern**, wird an jedes eingeschaltete Ziel kopiert, und jede Kopie wird nach dem Eintreffen geprüft. **Test** sendet eine kleine Datei, prüft sie und entfernt sie. Jedes Ziel behält die neuesten Kopien jedes Pi, 30, wenn Sie nichts anderes wählen, so können alle Pis einen Ordner teilen.
+Syslog unter **Integrationen** sendet jeden Audit-Eintrag. Kreuzen Sie **Auch jede Warnung und jeden Befund senden** an, dann folgen Warnungen, Entwarnungen und Befunde, jeweils als ein JSON-Objekt mit der Art, einem Schweregrad von 0 bis 10, dem Text und seinen MITRE-ATT&CK-Techniken. Wählen Sie das Format JSON oder CEF, das ArcSight, QRadar und Microsoft Sentinel lesen. Splunk nimmt dieselben Ereignisse über seinen HTTP Event Collector (HEC) an: Geben Sie Adresse und Token an und drücken Sie **Testereignis senden**. Für einen Wazuh- oder Elastic-Agent auf den Pis kreuzen Sie die JSON-Lines-Datei an, die nach `/var/lib/dnspairwatch/events/events.jsonl` geht und bei 10 MB rotiert wird. Das Repository enthält einen Wazuh-Decoder, Regeln und die Schritte in `contrib/wazuh`.
+
+### Domain-Reputation
+
+Mit einem kostenlosen abuse.ch Auth-Key (von auth.abuse.ch) oder einem kostenlosen VirusTotal-API-Schlüssel fragt **Reputation prüfen** unter einem nachgeschlagenen Namen URLhaus, ThreatFox und VirusTotal, was sie darüber wissen. Gesendet wird nur der nachgeschlagene Name.
+
+## Backups an mehreren Orten {#backups}
+
+Jeder Pi bewahrt seine letzten 14 Konfigurations-Backups auf der eigenen Platte auf. Diese Kopie geht mit der Platte verloren, daher kann ein admin unter **Backups** bis zu sechs Ziele hinzufügen. Jedes Backup, das nächtliche und **Jetzt sichern**, wird an jedes eingeschaltete Ziel kopiert, und jede Kopie wird nach dem Eintreffen geprüft. **Test** sendet eine kleine Datei, prüft sie und entfernt sie. Jedes Ziel behält die neuesten Kopien jedes Pi, 30, wenn Sie nichts anderes wählen, so können alle Pis einen Ordner teilen.
 
 | Ziel | So richten Sie es ein |
 |---|---|
 | NAS-Freigabe (SMB) | Legen Sie auf dem NAS einen freigegebenen Ordner und einen Benutzer mit Schreibrecht an § Geben Sie NAS-Adresse, Freigabe, Ordner, Benutzer und Passwort ein |
-| Anderer Rechner (rsync über ssh) | Speichern Sie das Ziel einmal und öffnen Sie Sicherungen erneut: Es zeigt den Schlüssel jedes Pi § Fügen Sie diese Zeile in `~/.ssh/authorized_keys` des Benutzers auf diesem Rechner ein und drücken Sie Test |
+| Anderer Rechner (rsync über ssh) | Speichern Sie das Ziel einmal und öffnen Sie Backups erneut: Es zeigt den Schlüssel jedes Pi § Fügen Sie diese Zeile in `~/.ssh/authorized_keys` des Benutzers auf diesem Rechner ein und drücken Sie Test |
 | Cloud (rclone) | Auf dem Pi: `sudo apt install rclone`, dann `sudo rclone config` und ein Remote anlegen § Für SharePoint oder OneDrive onedrive wählen, die automatische Konfiguration mit Nein beantworten, `rclone authorize "onedrive"` auf Ihrem Computer ausführen und das Ergebnis zurückkopieren § Google Drive, Dropbox, S3, Backblaze und viele mehr funktionieren genauso |
 | Ein Ordner auf diesem Pi | Ein USB-Stick oder eine zweite Platte unter /mnt oder /media § Schützt vor einer beschädigten Datei, nicht vor dem Verlust des Pi |
 
@@ -323,17 +337,17 @@ Bewahren Sie die Passphrase nicht auf den Pis auf.
 
 ## Wartungsfenster {#maint}
 
-Unter **Wartung** wählt ein admin einen Tag, eine Uhrzeit und welche Updates dann laufen: Systemupdates, Pi-hole, Docker-Container, Boot-Firmware und DNS Pair Watch selbst. Jeder Lauf beginnt mit einer Konfigurationssicherung und endet mit einem Neustart, wenn die Updates einen brauchen.
+Unter **Wartung** wählt ein admin einen Tag, eine Uhrzeit und welche Updates dann laufen: Systemupdates, Pi-hole, Docker-Container, Boot-Firmware und DNS Pair Watch selbst. Jeder Lauf beginnt mit einem Konfigurations-Backup und endet mit einem Neustart, wenn die Updates einen brauchen.
 
-An jedem Standort sind die Pis nacheinander an der Reihe. Die Pis, die das Netzwerk nicht bedienen, kommen zuerst, der Pi mit der gemeinsamen Adresse zuletzt. Jeder nächste Pi beginnt nach der eingestellten Wartezeit, standardmässig 45 Minuten, und nur, wenn jeder Pi vor ihm gesund fertig ist und DNS beantwortet. Sonst überspringt er dieses Fenster, und eine Warnung sagt warum. Ein fehlgeschlagener Schritt beendet den Lauf dieses Pi. Standorte warten nicht aufeinander. Jede Karte zeigt, wie ihr letztes Fenster verlief, und jeder Schritt steht im Prüfprotokoll.
+An jedem Standort sind die Pis nacheinander an der Reihe. Die Pis, die das Netzwerk nicht bedienen, kommen zuerst, der Pi mit der gemeinsamen Adresse zuletzt. Jeder nächste Pi beginnt nach der eingestellten Wartezeit, standardmässig 45 Minuten, und nur, wenn jeder Pi vor ihm gesund fertig ist und DNS beantwortet. Sonst überspringt er dieses Fenster, und eine Warnung sagt warum. Ein fehlgeschlagener Schritt beendet den Lauf dieses Pi. Standorte warten nicht aufeinander. Jede Karte zeigt, wie ihr letztes Fenster verlief, und jeder Schritt steht im Audit-Trail.
 
 ## Einstellungsverlauf {#history}
 
-Jede gespeicherte Änderung in Einstellungen, Warnungen, Sicherungen, Wartung und Integrationen behält eine Version, die letzten 60 auf jedem Pi. Unter **Einstellungsverlauf** sehen Sie, wer wann was geändert hat, vergleichen jede Version mit jetzt und stellen sie wieder her. Beim Wiederherstellen werden die aktuellen Einstellungen zuerst als Version behalten, Sie können also immer zurück. **Einstellungen exportieren** lädt sie als Datei herunter, und **Datei importieren** wendet eine solche Datei auf jeden Pi an, was auch der schnellste Weg ist, neue Pis gleich einzurichten. Passwörter, Tokens und Schlüssel verlassen die Pis nie: Eine exportierte Datei enthält stattdessen Sterne, und Wiederherstellen oder Importieren behält die aktuell gesetzten. Benutzer gehören nicht dazu.
+Jede gespeicherte Änderung in Einstellungen, Warnungen, Backups, Wartung und Integrationen behält eine Version, die letzten 60 auf jedem Pi. Unter **Einstellungsverlauf** sehen Sie, wer wann was geändert hat, vergleichen jede Version mit jetzt und stellen sie wieder her. Beim Wiederherstellen werden die aktuellen Einstellungen zuerst als Version behalten, Sie können also immer zurück. **Einstellungen exportieren** lädt sie als Datei herunter, und **Datei importieren** wendet eine solche Datei auf jeden Pi an, was auch der schnellste Weg ist, neue Pis gleich einzurichten. Passwörter, Tokens und Schlüssel verlassen die Pis nie: Eine exportierte Datei enthält stattdessen Sterne, und Wiederherstellen oder Importieren behält die aktuell gesetzten. Benutzer gehören nicht dazu.
 
 ## Zentralansicht {#central}
 
-Die **Zentralansicht** zeigt mehrere Installationen nebeneinander, etwa die Wohnungen Ihrer Familie oder die Büros, die Sie betreuen, jede mit ihren Pis, ob sie DNS beantworten, ihren Problemen, den Abfragen pro Tag und der Version.
+Die **Zentralansicht** zeigt mehrere Installationen nebeneinander, etwa die Wohnungen Ihrer Familie oder die Büros, die Sie betreuen, jede mit ihren Pis, ob sie DNS beantworten, ihren Problemen, den Queries pro Tag und der Version.
 
 1. Melden Sie sich bei jeder Installation, die Sie beobachten wollen, als Admin an, öffnen Sie **Integrationen** und drücken Sie **Token für eine Zentralansicht erstellen**. Kopieren Sie Adresse und Token, die angezeigt werden. Das Token liest nur eine Zusammenfassung und kann sonst nichts.
 2. Öffnen Sie auf Ihrer eigenen Installation die **Zentralansicht**, drücken Sie **Installation hinzufügen**, geben Sie einen Namen, die Adresse und das Token ein und drücken Sie **Auf diesem Pi speichern**.
@@ -371,21 +385,76 @@ Auf dem Pi, der die gemeinsame Adresse hält, pausiert **Failover-Übung** keepa
 
 ### Verfügbarkeitsbericht
 
-Unter **Bericht** wählt ein admin einen Monat und sieht oder lädt als PDF die DNS-Verfügbarkeit, jeden Ausfall mit seiner Dauer, die mittlere Wiederherstellungszeit, jeden Wechsel einer gemeinsamen Adresse, jede Failover-Übung und jede Wartungsaufgabe und Änderung aus allen Prüfprotokollen. Ein Standort gilt in einem 2-Minuten-Abschnitt als verfügbar, wenn mindestens einer seiner Pis seine DNS-Prüfung beantwortet hat. Bei mehreren Standorten gilt der Dienst nur als verfügbar, wenn jeder Standort, der gemeldet hat, verfügbar war, und der Bericht zeigt auch jeden Standort. Ein SHA-256-Fingerabdruck der Zahlen wird beim Erstellen des PDF ins Prüfprotokoll geschrieben, so lässt sich eine Kopie später prüfen. Für einen vollständigen Bericht muss jeder Pi erreichbar sein und Sie müssen auf jedem angemeldet sein.
+Unter **Bericht** wählt ein admin einen Monat und sieht oder lädt als PDF die DNS-Verfügbarkeit, jeden Ausfall mit seiner Dauer, die mittlere Wiederherstellungszeit, jeden Wechsel einer gemeinsamen Adresse, jede Failover-Übung und jede Wartungsaufgabe und Änderung aus allen Audit-Trails. Ein Standort gilt in einem 2-Minuten-Abschnitt als verfügbar, wenn mindestens einer seiner Pis seine DNS-Prüfung beantwortet hat. Bei mehreren Standorten gilt der Dienst nur als verfügbar, wenn jeder Standort, der gemeldet hat, verfügbar war, und der Bericht zeigt auch jeden Standort. Ein SHA-256-Fingerabdruck der Zahlen wird beim Erstellen des PDF in den Audit-Trail geschrieben, so lässt sich eine Kopie später prüfen. Für einen vollständigen Bericht muss jeder Pi erreichbar sein und Sie müssen auf jedem angemeldet sein.
 
 ### Überwachung und SIEM
 
-Jeder Pi liefert Prometheus-Metriken unter `/metrics`: DNS verfügbar, Abfragezeit, Temperatur, die gemeinsame Adresse, Abfragen der letzten 24 Stunden, Sicherungen, nebula-sync und ob das Prüfprotokoll intakt ist. Unter **Integrationen** erstellt ein admin ein Metrik-Token, das Prometheus als Bearer-Token sendet. Dort kann auch jeder Protokolleintrag per Syslog (RFC 5424, UDP oder TCP) an Wazuh, Splunk, Graylog oder ein anderes SIEM gehen, was zudem eine Kopie des Prüfprotokolls ausserhalb der Pis bewahrt.
+Jeder Pi liefert Prometheus-Metriken unter `/metrics`: DNS verfügbar, Antwortzeit, Temperatur, die gemeinsame Adresse, Queries der letzten 24 Stunden, Backups, nebula-sync und ob der Audit-Trail intakt ist. Unter **Integrationen** erstellt ein admin ein Metrik-Token, das Prometheus als Bearer-Token sendet. Dort kann auch jeder Protokolleintrag per Syslog (RFC 5424, UDP oder TCP) an Wazuh, Splunk, Graylog oder ein anderes SIEM gehen, was zudem eine Kopie des Audit-Trails ausserhalb der Pis bewahrt.
 
 Für eine Verfügbarkeitsüberwachung wie Uptime Kuma antwortet `/api/health` mit 200, solange der Pi DNS beantwortet und seine letzte Messung jünger als zehn Minuten ist, sonst mit 503. Dafür braucht es keine Anmeldung, und mehr verrät die Antwort nicht.
 
-## Das Prüfprotokoll {#audit}
+## Der Audit-Trail {#audit}
 
-Jeder Pi zeichnet jede Anmeldung, jeden Fehlversuch und jede Sperre auf, jede Aufgabe mit wer sie angefordert hat und wie sie endete, jede Änderung an Einstellungen, Benutzern und Zertifikaten, jeden Download einer Sicherung und jedes Update. Jeder Eintrag trägt den Hash des vorherigen, so unterbricht ein geänderter, entfernter oder eingefügter Eintrag die Kette ab dieser Stelle. **Prüfprotokoll** zeigt die neuesten Einträge mit dem Ergebnis dieser Prüfung und exportiert den ganzen Bestand als CSV oder JSON-Zeilen. Bewahren Sie regelmässige Exporte anderswo auf: Wer volle Rechte auf einem Pi hat, könnte dessen Kette neu schreiben, aber nicht die Kopien, die Sie bereits haben.
+Jeder Pi zeichnet jede Anmeldung, jeden Fehlversuch und jede Sperre auf, jede Aufgabe mit wer sie angefordert hat und wie sie endete, jede Änderung an Einstellungen, Benutzern und Zertifikaten, jeden Download eines Backups und jedes Update. Jeder Eintrag trägt den Hash des vorherigen, so unterbricht ein geänderter, entfernter oder eingefügter Eintrag die Kette ab dieser Stelle. **Audit-Trail** zeigt die neuesten Einträge mit dem Ergebnis dieser Prüfung und exportiert den ganzen Bestand als CSV oder JSON-Zeilen. Bewahren Sie regelmässige Exporte anderswo auf: Wer volle Rechte auf einem Pi hat, könnte dessen Kette neu schreiben, aber nicht die Kopien, die Sie bereits haben.
 
 Wird das Protokoll auf einem Pi grösser als 10 MB, wird es zu einem versiegelten Archiv daneben komprimiert, und die Kette läuft in einer neuen Datei weiter. Der Fingerabdruck jedes Archivs und das letzte Glied der Kette stehen in `anchor.json`, so bemerkt die Prüfung ein Archiv, das geändert oder entfernt wurde. Exporte und der PDF Bericht lesen die Archive weiterhin, und `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` prüft zusätzlich jedes Archiv Zeile für Zeile.
 
 @ Sicherheit
+
+## Sicherheit {#security}
+
+Ein Admin öffnet **Sicherheit** in der Seitenleiste. Die Pis sehen jeden Namen, nach dem ein Gerät fragt, und was auf den Pis selbst geschieht. Das ist kein EDR und kein SIEM: Nichts hier kann in einen Laptop oder ein Telefon hineinsehen. Es erkennt, was DNS verrät, reagiert auf DNS-Ebene und gibt alles an Ihr SIEM weiter, falls Sie eines haben. Jeder Befund nennt seine MITRE-ATT&CK-Technik, damit ein SIEM ihn richtig einordnet.
+
+### Pi-Überwachung
+
+Alle zwei Minuten prüft sich jeder Pi als root selbst und bewahrt den letzten Stand dort auf, wo nur root ihn ändern kann. Eine Warnung kommt, wenn:
+
+- sich jemand per SSH von einer Adresse anmeldet, die dieser Pi noch nie gesehen hat, oder es in zehn Minuten viele fehlgeschlagene SSH-Anmeldungen gibt (standardmässig zehn),
+- ein Benutzer in die sudo-Gruppen kommt, sich die sudo-Regeln ändern oder einem Konto ein SSH-Schlüssel hinzugefügt wird,
+- sich das Admin-Passwort, das App-Passwort oder das Zwei-Faktor-Geheimnis von Pi-hole ändert,
+- sich die Adlists oder Upstream-DNS-Server von Pi-hole ändern, ohne dass das Dashboard darum gebeten hat. Eine Änderung aus dem Dashboard wird festgehalten, aber nicht gemeldet. Eine von nebula-sync kopierte Änderung erscheint auch auf dem Backup.
+
+Der erste Lauf lernt nur, was da ist, die Installation löst also nie Warnungen aus.
+
+### Netzwerk
+
+Alle 30 Minuten fragt jeder Pi die DHCP-Server im Netzwerk, was sie verteilen würden, mit einer erfundenen Adresse, die nie eine Lease bekommt, und liest, welche DNS-Server der Router für IPv6 ankündigt. Eine Warnung kommt, wenn DHCP einen DNS-Server verteilt, der keiner der Pis ist, wenn ein zweiter DHCP-Server antwortet oder wenn IPv6-Router-Ankündigungen einen anderen DNS-Server nennen. Firmware-Updates von Routern setzen das bekanntlich ohne Hinweis zurück, und dann umgeht das ganze Haus Pi-hole. Adressen, die in Ordnung sind, etwa die IPv6-Adressen der Pis, gehören in die Einstellungen.
+
+Dieselbe Tabelle zeigt die Schutzmechanismen von Pi-hole gegen Geräte, die still auf einen anderen Resolver wechseln: die Canary-Domain von Firefox, iCloud Private Relay und Designated Resolvers. **Einschalten** setzt einen, der aus ist, auf jedem Pi.
+
+### Geräte
+
+Jeder Pi sieht alle 30 Minuten über ARP nach, welche Geräte in seinen lokalen Netzwerken vorhanden sind, so erscheint auch ein Gerät, das die Pis nie nutzt. Drei Listen folgen:
+
+- **Fragt die Pis nicht mehr**: ein seit Stunden anwesendes Gerät, das die Pis früher gefragt hat und seit 12 Stunden (Einstellung) keinen davon gefragt hat. Es nutzt sehr wahrscheinlich einen anderen DNS-Server oder DNS over HTTPS. Auch ein Fernseher im Standby kann hier erscheinen, also **Ignorieren** Sie ihn, sobald Sie es wissen.
+- **Neue Geräte**: eine MAC-Adresse, die Pi-hole noch nie gesehen hat, beginnt Fragen zu stellen.
+- **Anwesend, hat die Pis aber nie gefragt**: oft ein Switch, ein Access Point oder ein Drucker. Ein Telefon oder Laptop hier nutzt einen anderen DNS-Server.
+
+Drücken Sie einmal **Die Pis verbinden**. Die Pis teilen dann einen Schlüssel, den nur sie kennen, und vergleichen die Geräte miteinander, so wirkt ein Gerät, das nur einen Pi fragt, auf dem anderen nicht still. Die Erkennung bleibt immer unvollständig, denn die Pis sehen nie Verkehr, der an ihnen vorbeigeht.
+
+### Quarantine
+
+**Quarantine**, neben einem Gerät in diesen Listen, neben einem verdächtigen Befund oder für jede eingegebene Adresse, setzt das Gerät auf jedem Pi in eine eigene Pi-hole-Gruppe. Jeder Name, nach dem es fragt, wird dann gesperrt, ausser einer kurzen Allowlist in den Einstellungen, etwa dem Update-Server Ihres Virenschutzes. **Herauslassen** bringt es genau in die Gruppen zurück, in denen es vorher war. Quarantine hindert ein Gerät daran, seine Server über Namen zu finden. Es hindert kein Gerät, das Adressen direkt oder einen anderen DNS-Server nutzt, also ziehen Sie den Stecker oder sperren Sie es auch im Router, wenn es darauf ankommt. Die Pis, die gemeinsame Adresse und der Router können nicht in Quarantine kommen, und die Deinstallation lässt zuerst jedes Gerät heraus.
+
+### Threat-Intelligence-Blocklists
+
+Ein Druck fügt jedem Pi eine gepflegte Liste hinzu und aktualisiert Gravity. Die Threat Intelligence Feeds von HaGeZi bündeln Feeds von abuse.ch, zu Phishing, Betrug und Malware in einer Liste: mini passt zu einem Pi 3 oder Zero 2 W, medium ist die übliche Wahl, full braucht einen Pi 4 oder 5. Wählen Sie eine, sie schliessen einander ein. Die Liste der verschlüsselten DNS-Server (DoH, DoT, DoQ) hält Geräte davon ab, Pi-hole mit eigenem verschlüsseltem DNS zu umgehen. Pi-hole antwortet weiter, während Gravity neu aufgebaut wird.
+
+### Canary-Namen
+
+Erfinden Sie zwei oder drei Namen, die für einen Eindringling interessant klingen, etwa `backup-nas.home` oder `vpn-admin.home`, und tragen Sie sie in den Einstellungen ein. Nichts Legitimes fragt je danach, also löst jede Query nach einem davon oder einem Namen darunter sofort eine Warnung mit dem fragenden Gerät aus. Das kostet nichts und gibt fast nie Fehlalarm.
+
+### Newly Registered Domains und regelmässige Meldungen
+
+Unter **Verdächtiger Verkehr** erscheinen zwei weitere Muster. Ein Gerät, das eine in den letzten Wochen registrierte Domain nutzt (standardmässig 14 Tage), nach einer täglich erneuerten öffentlichen Liste, wird aufgeführt, denn Phishing und Malware leben meist auf frischen Domains. Diese Warnung ist standardmässig aus. Ein Gerät, das in sehr regelmässigen Abständen nach demselben ungewöhnlichen Namen fragt, erscheint als **Regelmässige Meldung**, so wie Malware sich bei ihrem Server meldet. Updater und Uhren tun dasselbe, deshalb wird das nur gezeigt, nie gemeldet.
+
+### Beweisexport
+
+Wählen Sie ein Gerät und bis zu 31 Tage und drücken Sie **Beweise herunterladen**. Das Zip enthält jede Query dieses Geräts von dem Pi, der die Seite bereitstellt, ein Manifest und ihren SHA-256-Fingerabdruck. Derselbe Fingerabdruck kommt in den Audit-Trail, dessen Hash-Kette später zeigt, dass der Export nicht verändert wurde. Weitere Adressen desselben Geräts (derselben MAC-Adresse) sind eingeschlossen.
+
+### Vulnerability Scan
+
+Nur für Ihre eigenen Netzwerke. Geben Sie die zu scannenden Netzwerke an oder lassen Sie das Feld leer für die Netzwerke, an denen der Pi hängt, wählen Sie die Anzahl der Ports und kreuzen Sie an, dass Ihnen diese Netzwerke und jedes Gerät darin gehören oder dass Sie die schriftliche Erlaubnis des Eigentümers haben. In einem Büro holen Sie diese Erlaubnis zuerst schriftlich ein. Netzwerke oder Geräte zu scannen, die Ihnen nicht gehören oder die Sie nicht verwalten, ist in vielen Ländern verboten. Der Scan nutzt nmap, installiert es beim ersten Mal und ist auf private Bereiche beschränkt, nichts breiter als ein /20 und 4096 Adressen auf einmal, in gemächlichem Tempo. Er listet offene Ports auf, die in einem Heim- oder Büronetz riskant sind, etwa Telnet, SMB, RDP, VNC, eine offene Docker-API oder ein Gerät, das selbst DNS beantwortet. Mit angekreuztem CVE-Feld sucht das vulners-Skript von nmap auch bekannte Schwachstellen der gefundenen Versionen, wobei Produktnamen und Versionen an vulners.com gehen.
 
 ## HTTPS und die private Zertifizierungsstelle {#https}
 
@@ -436,11 +505,12 @@ Um das Dashboard als App zu öffnen: in Safari auf dem Mac **Ablage**, **Zum Doc
 
 ## Ihre Daten {#data}
 
-- Alles bleibt auf Ihren Pis, in `/var/lib/dnspairwatch`. Nichts wird an den Autor oder einen anderen Dienst gesendet, ausser was Sie selbst einschalten: Warnungen, Sicherungskopien anderswo, Syslog, MQTT, das Lebenszeichen und die Zentralansicht.
+- Alles bleibt auf Ihren Pis, in `/var/lib/dnspairwatch`. Nichts wird an den Autor oder einen anderen Dienst gesendet, ausser was Sie selbst einschalten: Warnungen, Backup-Kopien anderswo, Syslog, MQTT, den Heartbeat und die Zentralansicht.
 - Messwerte werden etwa 13 Monate aufbewahrt, unter 20 MB pro Pi.
-- Abfragezahlen werden aus der eigenen Datenbank von Pi-hole gelesen, ohne sie zu ändern. Der Webdienst darf diese eine Datei lesen, die Blocklisten von Pi-hole für das Nachschlagen, und sonst nichts von Pi-hole.
+- Query-Zahlen werden aus der eigenen Datenbank von Pi-hole gelesen, ohne sie zu ändern. Der Webdienst darf diese eine Datei lesen, die Blocklists von Pi-hole für das Nachschlagen, und sonst nichts von Pi-hole.
 - Der einzige Verkehr, den die Pis ausserhalb Ihres Netzwerks erzeugen, ist eine Testabfrage alle 2 Minuten und die Tests von drei öffentlichen DNS-Diensten alle 5 Minuten. GitHub kontaktieren sie nur, wenn Sie das Dashboard aktualisieren.
 - Ihr Browser fragt GitHub einmal pro Seitenaufruf, ob es eine neuere Version gibt, ohne Angaben über Sie oder Ihre Pis.
+- Mit eingeschalteten Sicherheitsprüfungen lädt jeder Pi einmal am Tag die Liste der Newly Registered Domains von GitHub, etwa 60 MB für 14 Tage, und behält davon nur kurze Fingerabdrücke. Die DHCP-Prüfung und die Anwesenheitsprüfung bleiben in Ihrem eigenen Netzwerk. Domain-Reputation und die CVE-Suche des Scans senden einen Namen beziehungsweise Produktnamen und Versionen nur, wenn Sie sie nutzen.
 
 @ Nachschlagen
 
@@ -452,7 +522,7 @@ Führen Sie auf jedem Pi aus:
 sudo dnspairwatch-doctor
 ```
 
-Sie geht alles durch, worauf DNS Pair Watch angewiesen ist, und sagt für jede Prüfung ok, WARN oder FAIL, mit dem, was zu tun ist. Sie prüft die Einstellungen und ob dieser Pi darin steht, Pi-hole und lokales DNS, die Dienste des Dashboards, dass das Dashboard über IPv4 und IPv6 antwortet, die Messwerte und Details, den Zugriff auf die Abfragedatenbank, die Uhr, das Zertifikat, den Versionsschlüssel, die admins und das Prüfprotokoll, den freien Speicher, DNS und Version jedes anderen Pi, keepalived, nebula-sync und die Sicherungskopien. Sie ändert nichts. `--json` liefert dasselbe für ein Skript, und der Rückgabewert ist 1, wenn etwas defekt ist. Führen Sie sie nach der Installation, nach einem Update und immer dann aus, wenn etwas nicht stimmt.
+Sie geht alles durch, worauf DNS Pair Watch angewiesen ist, und sagt für jede Prüfung ok, WARN oder FAIL, mit dem, was zu tun ist. Sie prüft die Einstellungen und ob dieser Pi darin steht, Pi-hole und lokales DNS, die Dienste des Dashboards, dass das Dashboard über IPv4 und IPv6 antwortet, die Messwerte und Details, den Zugriff auf die Query-Datenbank, die Uhr, das Zertifikat, den Versionsschlüssel, die admins und den Audit-Trail, den freien Speicher, DNS und Version jedes anderen Pi, keepalived, nebula-sync und die Backup-Kopien. Sie ändert nichts. `--json` liefert dasselbe für ein Skript, und der Rückgabewert ist 1, wenn etwas defekt ist. Führen Sie sie nach der Installation, nach einem Update und immer dann aus, wenn etwas nicht stimmt.
 
 ## Fehlerbehebung {#trouble}
 
@@ -486,7 +556,7 @@ Schreiben Sie sie im Browser in eckige Klammern, zum Beispiel `http://[fd00::10]
 
 ## Aktualisieren und entfernen {#update}
 
-Zum Aktualisieren drücken Sie **Dashboard aktualisieren** auf jeder Karte, wenn eine neue Version erschienen ist, oder führen das neue `install.sh` auf jedem Pi nacheinander aus. Alles, was Sie eingestellt haben, bleibt. Zum Entfernen führen Sie `sudo bash install.sh --uninstall` aus. Es entfernt die Dienste und Programme und eine keepalived-Einrichtung, die es erstellt hat. Ihr Verlauf und Ihre Sicherungen bleiben in `/var/lib/dnspairwatch`, bis Sie diesen Ordner löschen.
+Zum Aktualisieren drücken Sie **Dashboard aktualisieren** auf jeder Karte, wenn eine neue Version erschienen ist, oder führen das neue `install.sh` auf jedem Pi nacheinander aus. Alles, was Sie eingestellt haben, bleibt. Zum Entfernen führen Sie `sudo bash install.sh --uninstall` aus. Es entfernt die Dienste und Programme und eine keepalived-Einrichtung, die es erstellt hat. Ihr Verlauf und Ihre Backups bleiben in `/var/lib/dnspairwatch`, bis Sie diesen Ordner löschen.
 
 Kam DNS Pair Watch aus dem apt-Repository, aktualisiert **Dashboard aktualisieren** es über apt, ebenso wie Ihr gewohntes `sudo apt upgrade`.
 
@@ -495,13 +565,13 @@ Kam DNS Pair Watch aus dem apt-Repository, aktualisiert **Dashboard aktualisiere
 Fällt ein Pi aus oder geht seine SD Karte oder SSD kaputt, beantworten die anderen Pis seines Standorts weiter DNS, und das Dashboard zeigt ihn als ausgefallen. So setzen Sie einen Ersatz an seine Stelle:
 
 1. Installieren Sie Raspberry Pi OS auf der neuen Hardware und geben Sie ihr die Adresse des alten Pi, mit einer Reservierung im Router oder einer festen Adresse. Bekommt er eine neue Adresse, ändern Sie diese danach in den **Einstellungen** auf den anderen Pis.
-2. Installieren Sie Pi-hole. Läuft nebula-sync auf dem Haupt Pi, bringt es Listen, Regeln und Einstellungen beim nächsten Lauf herüber. Sonst stellen Sie die neueste Teleporter Sicherung wieder her. Sie liegt in `/var/lib/dnspairwatch/backups` auf den anderen Pis und an jedem Ort, der unter **Sicherungen** steht.
+2. Installieren Sie Pi-hole. Läuft nebula-sync auf dem Haupt Pi, bringt es Listen, Regeln und Einstellungen beim nächsten Lauf herüber. Sonst stellen Sie das neueste Teleporter-Backup wieder her. Sie liegt in `/var/lib/dnspairwatch/backups` auf den anderen Pis und an jedem Ort, der unter **Backups** steht.
 3. Führen Sie das Installationsprogramm mit denselben Antworten und demselben Admin Passwort aus wie auf den anderen Pis. Melden Sie sich danach an, öffnen Sie **Benutzer** und drücken Sie **Die Benutzer von** einem anderen Pi **auf jeden anderen Pi kopieren**, damit der neue Pi die Benutzer, Passwörter und Zwei-Faktor-Anmeldung der anderen bekommt.
 4. Ist HTTPS eingeschaltet, hat der neue Pi eine neue Zertifizierungsstelle erstellt. Vertrauen Sie ihr auf Ihren Geräten, siehe [HTTPS](#https), und führen Sie auf jedem anderen Pi `sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem` aus, damit sie die neue bei der nächsten Messung übernehmen.
 5. Hat DNS Pair Watch keepalived eingerichtet, führen Sie das Installationsprogramm mit `DPW_FAILOVER=1` aus, damit der neue Pi seinen alten Platz in der Reihenfolge einnimmt.
 6. Führen Sie `sudo dnspairwatch-doctor` auf jedem Pi des Standorts aus und danach die **Failover-Übung**.
 
-Der Verlauf des alten Pi geht mit seiner Karte verloren, ausser Sie haben eine Kopie von `/var/lib/dnspairwatch`. Dasselbe gilt für sein Prüfprotokoll, ausser es ging per syslog an ein SIEM. Das ist ein guter Grund, syslog einzuschalten.
+Der Verlauf des alten Pi geht mit seiner Karte verloren, ausser Sie haben eine Kopie von `/var/lib/dnspairwatch`. Dasselbe gilt für seinen Audit-Trail, ausser es ging per syslog an ein SIEM. Das ist ein guter Grund, syslog einzuschalten.
 
 ## Barrierefreiheit {#a11y}
 
@@ -518,9 +588,11 @@ Eine automatische Prüfung findet nicht alles. Steht Ihnen etwas im Weg, eröffn
 | `sudo bash install.sh --uninstall` | Entfernt DNS Pair Watch |
 | `sudo /usr/local/bin/dnspairwatch-collect` | Nimmt jetzt eine Messung |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check` | Zeigt, was die Failover-Einrichtung tun würde |
-| `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` | Prüft das ganze Prüfprotokoll mit den Archiven |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` | Prüft den ganzen Audit-Trail mit den Archiven |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock` | Hebt jede Anmeldesperre auf |
 | `systemctl status dnspairwatch-web` | Zeigt, ob das Dashboard läuft |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick` | Führt die Pi-Überwachung und die Netzwerkprüfungen jetzt aus |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_guard.py nrd force` | Lädt die Liste der Newly Registered Domains jetzt |
 
 ## Begriffe {#glossary}
 
@@ -531,9 +603,14 @@ Eine automatische Prüfung findet nicht alles. Steht Ihnen etwas im Weg, eröffn
 | keepalived | Das Programm, das die gemeinsame Adresse zwischen den Pis verschiebt. |
 | Failover | Der Wechsel der gemeinsamen Adresse zu einem anderen Pi, wenn der haltende ausfällt. |
 | nebula-sync | Ein eigenständiges Werkzeug, das Pi-hole-Einstellungen von einem Pi auf die anderen kopiert. |
-| Gravity | Die Datenbank der gesperrten Domains von Pi-hole, aus den Blocklisten neu aufgebaut. |
-| Teleporter | Die eigene Sicherung der Konfiguration von Pi-hole. |
-| Prüfprotokoll | Die Aufzeichnung von allem, was auf einem Pi getan wurde, jeder Eintrag an den vorherigen gebunden. |
+| Gravity | Die Datenbank der gesperrten Domains von Pi-hole, aus den Blocklists neu aufgebaut. |
+| Teleporter | Das eigene Backup der Konfiguration von Pi-hole. |
+| Audit-Trail | Die Aufzeichnung von allem, was auf einem Pi getan wurde, jeder Eintrag an den vorherigen gebunden. |
+| Canary-Name | Ein Name, nach dem nichts Legitimes fragt, sodass jede Query danach zeigt, dass sich jemand umsieht. |
+| Quarantine | Eine Pi-hole-Gruppe, in der einem Gerät jeder Name gesperrt wird ausser einer kurzen Allowlist. |
+| Newly Registered Domains | In den letzten Wochen registrierte Domains, auf denen Phishing und Malware meist leben. |
+| MITRE ATT&CK | Ein öffentlicher Katalog von Angriffstechniken, nach dem SIEMs Befunde ordnen. |
+| SIEM | Ein System, das Sicherheitsereignisse aus vielen Quellen sammelt, etwa Wazuh, Splunk oder Sentinel. |
 
 ## Lizenz und Unterstützung {#licence}
 

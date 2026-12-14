@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "33", "2026-12-14"
+VERSION, DATE = "34", "2026-12-14"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # the translations are made from i18n/strings.py first
 import subprocess as _sp  # noqa: E402
@@ -327,6 +327,8 @@ systemctl restart dnspairwatch-web $PATHS
 echo "Taking the first readings and the first configuration backup, this takes about a minute..."
 /usr/bin/python3 /usr/local/bin/dnspairwatch-info || true
 /usr/local/bin/dnspairwatch-collect || true
+# the Pi watch learns what is on this Pi now, so the first change it reports is a real one
+/usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick >/dev/null 2>&1 || true
 /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1 || echo "Note: the first Teleporter backup failed, the nightly one will try again"
 if [ "$DPW_LOG2RAM" = 1 ]; then
   if ! command -v log2ram >/dev/null 2>&1; then

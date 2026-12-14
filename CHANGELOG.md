@@ -1,5 +1,21 @@
 # Changes
 
+## Version 34, 14 December 2026
+
+* **Security page.** A new admin page that gathers the checks below, with a note on what DNS can and cannot see.
+* **Pi watch.** Each Pi checks itself as root every two minutes and alerts on an SSH sign in from a new address, a burst of failed SSH sign ins, a new sudo user or changed sudo rules, an SSH key added to any account, a changed Pi-hole admin or app password or two factor secret, and adlists or upstream DNS servers changed without the dashboard asking. The baseline is kept where only root can change it.
+* **Rogue DHCP and IPv6 checks.** Every 30 minutes each Pi asks the DHCP servers what they hand out, with a made up address that never takes a lease, and reads the router's IPv6 DNS advertisements (rdisc6, from ndisc6, is installed for that). Pi-hole's own special domains for Firefox, iCloud Private Relay and designated resolvers are shown and can be switched on.
+* **Devices.** A presence sweep over ARP finds devices that stopped asking the Pis, devices that never asked them, and new devices. **Link the Pis** gives them a shared key so they compare what each one sees.
+* **Quarantine** of a device through a Pi-hole group of its own, with a short allow list, on every Pi, and back into exactly its old groups. Uninstalling lets every device out.
+* **Canary names**, **newly registered domains** (a daily list kept as short fingerprints) and **regular check ins** (beacons, shown only). Every finding carries its MITRE ATT&CK technique.
+* **Threat Intelligence blocklists** from HaGeZi and its encrypted DNS list, added or removed on every Pi with one press.
+* **Domain reputation** in Lookup from URLhaus, ThreatFox and VirusTotal, with your own free keys.
+* **Evidence export** of one device's queries as a zip whose SHA-256 is written into the audit trail.
+* **Vulnerability scan** of your own private networks with nmap, after you confirm you own them or have written permission, with an optional CVE lookup through nmap's vulners script.
+* **SIEM feeds.** Alerts and findings as well as audit entries, as JSON or CEF over syslog, to Splunk HEC, or to a JSON lines file for a Wazuh or Elastic agent. Wazuh decoder, rules and steps in `contrib/wazuh`. The audit entries sent by syslog now use the same JSON shape as every other event.
+* **Technical terms stay in English** in every language of the dashboard and the help, and a test keeps it that way.
+* The install test now runs the quarantine, the threat list, canary names, the evidence export and a scan against a real Pi-hole.
+
 ## Version 33, 14 December 2026
 
 * Fixed: pressing a task button such as **Install system updates** while not signed in opened the sign in, then the password panel, and gave no sign that the task had started. Sign in now says which task waits, the task starts right after it, and a message at the top confirms it.

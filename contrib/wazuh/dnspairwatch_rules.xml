@@ -1,0 +1,112 @@
+<!--
+  DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+  Rules for DNS Pair Watch events, whether they come from the JSON lines file or by syslog. Put this file in
+  /var/ossec/etc/rules/ on the Wazuh manager and restart it. Rule ids 100700 to 100729 are used, change them if
+  they clash with rules of your own.
+-->
+<group name="dnspairwatch,">
+
+  <rule id="100700" level="0">
+    <decoded_as>json</decoded_as>
+    <field name="source">^dnspairwatch$</field>
+    <description>DNS Pair Watch event</description>
+  </rule>
+
+  <rule id="100701" level="0">
+    <decoded_as>dnspairwatch</decoded_as>
+    <field name="source">^dnspairwatch$</field>
+    <description>DNS Pair Watch event by syslog</description>
+  </rule>
+
+  <rule id="100702" level="3">
+    <if_sid>100700, 100701</if_sid>
+    <field name="type">^audit$</field>
+    <description>DNS Pair Watch audit: $(text)</description>
+    <group>audit,</group>
+  </rule>
+
+  <rule id="100703" level="8">
+    <if_sid>100702</if_sid>
+    <field name="result">^failed$|^locked$|^refused$</field>
+    <field name="event">^login|^mfa</field>
+    <description>DNS Pair Watch: failed dashboard sign in by $(user) from $(ip)</description>
+    <mitre><id>T1110</id></mitre>
+    <group>authentication_failed,</group>
+  </rule>
+
+  <rule id="100704" level="3">
+    <if_sid>100700, 100701</if_sid>
+    <field name="type">^resolved$</field>
+    <description>DNS Pair Watch back to normal: $(text)</description>
+  </rule>
+
+  <rule id="100705" level="7">
+    <if_sid>100700, 100701</if_sid>
+    <field name="type">^alert$</field>
+    <description>DNS Pair Watch: $(text)</description>
+  </rule>
+
+  <rule id="100710" level="12">
+    <if_sid>100705</if_sid>
+    <field name="kind">^canary$</field>
+    <description>DNS Pair Watch canary name asked for: $(text)</description>
+    <mitre><id>T1018</id></mitre>
+    <group>recon,</group>
+  </rule>
+
+  <rule id="100711" level="10">
+    <if_sid>100705</if_sid>
+    <field name="kind">^threat$</field>
+    <description>DNS Pair Watch suspicious DNS traffic: $(text)</description>
+    <group>malware,</group>
+  </rule>
+
+  <rule id="100712" level="10">
+    <if_sid>100705</if_sid>
+    <field name="kind">^host$</field>
+    <description>DNS Pair Watch change on a Pi: $(text)</description>
+    <group>system_change,</group>
+  </rule>
+
+  <rule id="100713" level="10">
+    <if_sid>100705</if_sid>
+    <field name="kind">^dhcp$</field>
+    <description>DNS Pair Watch rogue DNS server handed out: $(text)</description>
+    <mitre><id>T1557.003</id></mitre>
+  </rule>
+
+  <rule id="100714" level="7">
+    <if_sid>100705</if_sid>
+    <field name="kind">^bypass$</field>
+    <description>DNS Pair Watch devices going around the Pis: $(text)</description>
+    <mitre><id>T1572</id></mitre>
+  </rule>
+
+  <rule id="100715" level="5">
+    <if_sid>100705</if_sid>
+    <field name="kind">^device$</field>
+    <description>DNS Pair Watch new device: $(text)</description>
+    <mitre><id>T1200</id></mitre>
+  </rule>
+
+  <rule id="100716" level="6">
+    <if_sid>100705</if_sid>
+    <field name="kind">^nrd$</field>
+    <description>DNS Pair Watch newly registered domain: $(text)</description>
+    <mitre><id>T1583.001</id></mitre>
+  </rule>
+
+  <rule id="100717" level="5">
+    <if_sid>100705</if_sid>
+    <field name="kind">^scan$</field>
+    <description>DNS Pair Watch vulnerability scan: $(text)</description>
+  </rule>
+
+  <rule id="100718" level="10">
+    <if_sid>100705</if_sid>
+    <field name="kind">^dns$|^peer$</field>
+    <description>DNS Pair Watch DNS outage: $(text)</description>
+    <group>service_availability,</group>
+  </rule>
+
+</group>

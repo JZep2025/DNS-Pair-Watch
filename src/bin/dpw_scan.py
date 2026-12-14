@@ -186,7 +186,7 @@ def run():
     findings = sum(h["findings"] for h in hosts)
     save(RESULT, {"started": start, "finished": int(time.time()), "targets": [str(n) for n in nets], "vulners": bool(conf.get("vulners")),
                   "hosts": hosts, "findings": findings, "by": conf["consent"]["user"]})
-    state(state="done", finished=int(time.time()), note=f"{len(hosts)} devices answered, {findings} findings", findings=findings)
+    state(state="done", finished=int(time.time()), note=f"{len(hosts)} device{'' if len(hosts) == 1 else 's'} answered, {findings} finding{'' if findings == 1 else 's'}", findings=findings)
     return 0
 
 

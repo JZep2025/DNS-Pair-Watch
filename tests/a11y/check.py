@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SRC = os.path.join(os.path.dirname(os.path.dirname(HERE)), "src")
 AXE = os.path.join(os.environ.get("AXE", "node_modules/axe-core"), "axe.min.js")
 TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
-PANELS = ["setopen", "usersopen", "alertsopen", "bkopen", "mtopen", "hiopen", "repopen", "auditopen", "intopen", "fleetopen", "pwopen"]
+PANELS = ["setopen", "usersopen", "alertsopen", "bkopen", "mtopen", "hiopen", "repopen", "auditopen", "intopen", "secopen", "fleetopen", "pwopen"]
 
 
 def free_port():
@@ -27,6 +27,33 @@ def free_port():
     p = s.getsockname()[1]
     s.close()
     return p
+
+
+def seed_security(base, now):
+    """Enough for the Security page to show every kind of table."""
+    json.dump({"ts": now - 60, "seq": 3, "baseline": now - 9 * 86400, "ssh_sources": 2,
+               "events": [{"id": 1, "ts": now - 3600, "kind": "host", "sub": "key", "text": "A new SSH key now opens the account john: SHA256:abc john@mac (ED25519)",
+                           "key": "k", "mitre": ["T1098.004"], "alert": True, "detail": {}},
+                          {"id": 2, "ts": now - 600, "kind": "host", "sub": "adlists", "text": "Pi-hole's adlists changed: added https://example.com/list.txt",
+                           "key": "a", "mitre": ["T1562.001"], "alert": False, "detail": {"by": "dashboard"}}],
+               "net": {"ts": now - 300, "gateway": "192.168.2.1", "dhcp": {"ok": True, "offers": [{"server": "192.168.2.1", "dns": ["192.168.2.1"]}]},
+                       "ra": {"ok": True, "seen": True, "dns": ["fe80::1"]}},
+               "present": {"aa:bb:cc:00:00:02": {"first": now - 3 * 86400, "last": now - 300, "sweeps": 40, "ip": "192.168.2.11"},
+                           "aa:bb:cc:00:00:03": {"first": now - 3 * 86400, "last": now - 300, "sweeps": 40, "ip": "192.168.2.12"}},
+               "devices": {"aa:bb:cc:00:00:02": {"first": now - 9e5, "last_query": now - 20 * 3600, "queries": 900, "ips": ["192.168.2.11"], "name": "living-room-tv", "vendor": "Samsung"}},
+               "pihole": {"dhcp_active": False, "special": {"mozillaCanary": True, "iCloudPrivateRelay": True, "designatedResolver": False}}},
+              open(os.path.join(base, "guard.json"), "w"))
+    json.dump({"aa:bb:cc:00:00:09": {"label": "old-laptop (192.168.2.40)", "since": now - 7200, "by": "john", "allow": []}},
+              open(os.path.join(base, "quarantine.json"), "w"))
+    json.dump({"canaries": ["backup-nas.home"]}, open(os.path.join(base, "conf", "guard.json"), "w"))
+    os.makedirs(os.path.join(base, "scan"))
+    json.dump({"state": "done", "started": now - 900, "finished": now - 300, "note": "12 devices answered, 2 findings", "findings": 2},
+              open(os.path.join(base, "scan", "state.json"), "w"))
+    json.dump({"started": now - 900, "finished": now - 300, "findings": 2, "targets": ["192.168.2.0/24"], "hosts": [
+        {"ip": "192.168.2.30", "mac": "aa:bb:cc:00:00:30", "vendor": "Hikvision", "name": "camera.home", "findings": 2,
+         "ports": [{"port": 23, "proto": "tcp", "service": "telnet", "product": "BusyBox telnetd", "risk": "Telnet sends passwords in clear text", "cves": []},
+                   {"port": 80, "proto": "tcp", "service": "http", "product": "lighttpd 1.4.35", "risk": "", "cves": [{"id": "CVE-2018-19052", "cvss": 7.5, "exploit": False}]}]}]},
+              open(os.path.join(base, "scan", "result.json"), "w"))
 
 
 def start():
@@ -43,6 +70,7 @@ def start():
     with open(os.path.join(base, "www", "data.csv"), "w") as f:
         for i in range(60):
             f.write(f"{now - (60 - i) * 120},{45 + i % 5},1,{5 + i % 3},0x0,0,2,350000,3000,5.1,4.2,,1\n")
+    seed_security(base, now)
     env = dict(os.environ, DPW_WWW=os.path.join(base, "www"), DPW_BASE=base, DPW_LIB=os.path.join(SRC, "bin"))
     subprocess.run([sys.executable, os.path.join(SRC, "bin", "dpw_sec.py"), "set-user", "john", "admin"], env=dict(env, DPW_PASSWORD="John-Admin-2026"), check=True)
     proc = subprocess.Popen([sys.executable, os.path.join(SRC, "bin", "server.py")], env=env, stderr=subprocess.DEVNULL)
@@ -72,6 +100,7 @@ async def main():
                 for lang in sys.argv[1:] or ["en"]:
                     ctx = await br.new_context(bypass_csp=True)
                     pg = await ctx.new_page()
+                    pg.on("pageerror", lambda e, lang=lang: found.setdefault(("pageerror", (str(e)[:200],)), (f"script, {lang}", {"impact": "critical", "help": "JavaScript error: " + str(e)[:300], "nodes": []})))
                     await pg.set_viewport_size({"width": 1366, "height": 900})
                     await pg.add_init_script(f"localStorage.setItem('dpw-theme','{theme}'); localStorage.setItem('dpw-lang','{lang}')")
                     await pg.route(f"http://127.0.0.2:{port}/**", lambda r: r.abort())

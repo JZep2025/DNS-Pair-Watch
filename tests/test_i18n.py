@@ -49,6 +49,21 @@ class Texts(unittest.TestCase):
             if en.rstrip().endswith("?") and len(en) > 3:
                 self.assertTrue(el.rstrip().endswith("\u037e"), el)
 
+    def test_terminology_stays_english(self):
+        """Technical terms are never translated: Dashboard, Failover, Backup, Query, Blocklist, Allowlist, Token, Heartbeat,
+        Audit trail, Quarantine and the rest stay in English in every language (CONTRIBUTING.md has the list)."""
+        banned = {
+            "de": r"Übersicht|Abfrage|Sicherungen|Sicherungsziel|Konfigurationssicherung|Blockliste|Erlaubnisliste|Lebenszeichen|Prüfprotokoll|Quarantäne",
+            "fr": r"(?i)tableau de bord|requête|basculement|sauvegardes?\b(?! maintenant)|liste de blocage|listes de blocage|liste d'autorisation|battement de cœur|journal d'audit|\bjeton|quarantaine",
+            "it": r"(?i)panoramica|pannello|liste? di blocco|lista di consenso|\bbattito\b|registro di audit|quarantena",
+            "es": r"(?i)\bpanel\b|\bconsultas\b|conmutación|copias de seguridad|listas? de bloqueo|lista de permitidos|\blatido\b|registro de auditoría|cuarentena",
+            "el": r"Πίνακας ελέγχου|πίνακα ελέγχου|[Εε]ρωτημ|[Εε]ρωτήματ|[Εε]ναλλαγ|[Αα]ντίγραφα ασφαλείας|λίστ\w* αποκλεισμού|λίστα άδειας|[Σσ]ήμα ζωής|[Αα]ρχεί\w* ελέγχου|καραντίν",
+        }
+        got = {"de": {r[0]: r[1] for r in S}, "fr": {r[0]: r[2] for r in S}, "it": {r[0]: r[3] for r in S}, "es": ES, "el": EL}
+        for lang, pat in banned.items():
+            for en, t in got[lang].items():
+                self.assertIsNone(re.search(pat, t), f"{lang}: {t}")
+
     def test_placeholders_kept(self):
         for row in S:
             want = sorted(PH.findall(row[0]))
@@ -95,12 +110,12 @@ console.log(JSON.stringify(out));
         o = json.loads(r.stdout)
         self.assertEqual(o["de"][0], "Anmelden")
         self.assertEqual(o["fr"][1], "Redémarrer pi-hole maintenant ?")
-        self.assertEqual(o["it"][2], "liste di blocco, gruppi coincidono")
-        self.assertEqual(o["de"][3], "Abfragen, letzte 24 Stunden")
+        self.assertEqual(o["it"][2], "blocklist, gruppi coincidono")
+        self.assertEqual(o["de"][3], "Queries, letzte 24 Stunden")
         self.assertTrue(o["de"][4].startswith("Pi-hole auf pi-hole jetzt aktualisieren?\n\nSein DNS stoppt"))
         self.assertEqual(o["fr"][5], "a sentence nobody wrote down")
         self.assertEqual(o["es"][1], "¿Reiniciar pi-hole ahora?")
-        self.assertEqual(o["es"][2], "listas de bloqueo, grupos coinciden")
+        self.assertEqual(o["es"][2], "blocklists, grupos coinciden")
         self.assertEqual(o["en"][0], "Sign in")
         self.assertEqual((o["de_loc"], o["fr_loc"], o["it_loc"], o["en_loc"]), ("de-DE", "fr-FR", "it-IT", "en-GB"))
         self.assertEqual(o["es_loc"], "es-ES")

@@ -144,7 +144,7 @@ def quarantine_add(client, label, allow, user):
             _entry(con, gid, 3, ".*", undo["entries"])                     # block every name (a regex)
             for d in allow:
                 _entry(con, gid, 0, d, undo["entries"])                   # an exact allow wins over a regex block
-            r = con.execute("select id from client where ip = ?", (client,)).fetchone()
+            r = con.execute("select id from client where lower(ip) = ?", (client,)).fetchone()
             if r:
                 cid = r[0]
                 undo["groups"] = [g for (g,) in con.execute("select group_id from client_by_group where client_id = ?", (cid,))]
@@ -223,6 +223,11 @@ def blocklist(op, lid):
                 else:
                     con.execute("insert into adlist (address, enabled, comment) values (?, 1, ?)", (url, LIST_TAG + name))
             elif have:
+                # gravity's own tables point at the list without cascading, so their rows go first, as Pi-hole does
+                tables = {r[0] for r in con.execute("select name from sqlite_master where type = 'table'")}
+                for t in ("adlist_by_group", "gravity", "antigravity"):
+                    if t in tables:
+                        con.execute(f"delete from {t} where adlist_id = ?", (have[0],))
                 con.execute("delete from adlist where id = ?", (have[0],))
     finally:
         con.close()

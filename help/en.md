@@ -187,14 +187,18 @@ An operator or admin sees buttons under the answer. **Allow on every Pi** and **
 
 ## Suspicious traffic {#threats}
 
-Below the noisy devices, **Suspicious traffic in this period** lists devices whose DNS questions look like two patterns of malicious software.
+Below the noisy devices, **Suspicious traffic in this period** lists devices whose DNS questions look like one of four patterns.
 
 - **Machine generated names.** Malware that searches for its control server tries many random looking names a day, most of which do not exist. A device is listed when it asked for at least ten such names in a day and most of them came back as not existing.
 - **Possible DNS tunnelling.** Data can leave a network hidden in DNS questions, as a stream of long, random and ever different names under one domain, often asking for TXT records. A device is listed when it sent many such names under one domain.
+- **Newly Registered Domain.** A domain registered in the last few weeks. See [Security](#security).
+- **Regular check in.** The same unusual name asked for on a strict timer. Only shown, never alerted on.
 
 Antivirus products, mail filters, content delivery networks and reverse lookups do similar things on purpose and are left out. A finding is worth a look, not a verdict: open the device to see everything it asked for, and look the name up. When you know a domain is harmless, an admin presses **Ignore** and every Pi leaves it out from then on. **watch again** undoes that.
 
 An alert can be sent when a device shows suspicious traffic, once per device and pattern a month. In Home Assistant the number of findings of the last day is a sensor.
+
+Each finding shows its MITRE ATT&CK technique. **Quarantine** next to a finding puts that device in quarantine on every Pi.
 
 ## Language and colours {#language}
 
@@ -261,6 +265,8 @@ A problem gets one message, a reminder every few hours while it lasts, and a bac
 
 Two further options: an alert when Pi-hole's blocklists were not updated for over a week, which usually means its weekly update fails, and a summary every Monday morning in which each Pi says how its week went: DNS answered, queries and the share blocked, the warmest moment, waiting updates, its last backup, its audit trail and whether the other Pis answer.
 
+The Security checks add their own alerts, each with its own switch: something changes on a Pi itself, DHCP or the router hands out another DNS server, a new device starts using the Pis, a device stops asking the Pis, a canary name is asked for, a newly registered domain is used (off by default) and a vulnerability scan finished. See [Security](#security).
+
 | Channel | How to set it up |
 |---|---|
 | ntfy | Install the ntfy app and subscribe to a topic that is hard to guess § Enter the same topic here, the server stays https://ntfy.sh unless you run your own |
@@ -301,6 +307,14 @@ A Pi that lost its power or its line cannot send an alert. **Heartbeat** covers 
 ### Uptime monitors, Prometheus and Grafana
 
 `/api/health` on each Pi answers 200 while the Pi answers DNS and its last reading is fresh, and 503 otherwise, with no sign in needed. `/metrics` gives the readings in Prometheus format. The repository holds a ready dashboard for Grafana, `contrib/grafana-dashboard.json`, and alert rules for Prometheus, `contrib/prometheus-rules.yml`. Syslog to a SIEM is described under [The audit trail](#audit).
+
+### Alerts and findings to a SIEM
+
+Syslog under **Integrations** sends every audit entry. Tick **Send every alert and finding too** and alerts, back to normal messages and findings follow, each as one JSON object with the kind, a severity from 0 to 10, the text and its MITRE ATT&CK techniques. Choose the format JSON or CEF, which ArcSight, QRadar and Microsoft Sentinel read. Splunk takes the same events from its HTTP Event Collector (HEC): give its address and token and press **Send a test event**. For a Wazuh or Elastic agent installed on the Pis, tick the JSON lines file, which goes to `/var/lib/dnspairwatch/events/events.jsonl` and is rotated at 10 MB. The repository holds a Wazuh decoder, rules and the steps in `contrib/wazuh`.
+
+### Domain reputation
+
+With a free abuse.ch Auth-Key (from auth.abuse.ch) or a free VirusTotal API key, **Check its reputation** under a looked up name asks URLhaus, ThreatFox and VirusTotal what they know about it. Only the name you look up is sent.
 
 ## Backups in more than one place {#backups}
 
@@ -387,6 +401,61 @@ When the trail on a Pi passes 10 MB, it is compressed into a sealed archive besi
 
 @ Security
 
+## Security {#security}
+
+An admin opens **Security** in the sidebar. The Pis see every name a device asks for and what happens on the Pis themselves. That is not an EDR or a SIEM: nothing here can look inside a laptop or a phone. It catches what DNS gives away, answers at the DNS level, and hands everything to your SIEM if you have one. Every finding names its MITRE ATT&CK technique, so a SIEM files it under the right heading.
+
+### Pi watch
+
+Every two minutes each Pi checks itself as root and keeps what it knew last time where only root can change it. An alert comes when:
+
+- someone signs in over SSH from an address this Pi has not seen before, or there are many failed SSH sign ins in ten minutes (ten by default),
+- a user is added to the sudo groups, the sudo rules change, or an SSH key is added to any account,
+- Pi-hole's admin password, app password or two factor secret changes,
+- Pi-hole's adlists or upstream DNS servers change without the dashboard asking for it. A change made from the dashboard is recorded but not alerted. A change copied by nebula-sync shows on the backup too.
+
+The first run only learns what is there, so installing never raises alerts.
+
+### Network
+
+Every 30 minutes each Pi asks the DHCP servers on the network what they would hand out, with a made up address that never takes a lease, and reads which DNS servers the router advertises for IPv6. An alert comes when DHCP hands out a DNS server that is not one of the Pis, when a second DHCP server answers, or when IPv6 router advertisements name another DNS server. Router firmware updates are known to reset this without telling you, and the whole house then skips Pi-hole. Addresses that are fine, such as the IPv6 addresses of the Pis, go into the settings.
+
+The same table shows Pi-hole's own protections against devices that quietly switch to another resolver: Firefox's canary domain, iCloud Private Relay and designated resolvers. **Switch on** sets one that is off on every Pi.
+
+### Devices
+
+Each Pi looks every 30 minutes which devices are present on its local networks, through ARP, so a device that never uses the Pis shows too. Three lists follow:
+
+- **Stopped asking the Pis**: a device present for hours that used to ask the Pis and has asked none of them for 12 hours (the setting). It most likely uses another DNS server or DNS over HTTPS now. A TV in standby can show here too, so **Ignore** it once you know.
+- **New devices**: a MAC address Pi-hole has not seen before starts asking questions.
+- **Present but never asked the Pis**: often a switch, an access point or a printer. A phone or laptop here uses another DNS server.
+
+Press **Link the Pis** once. The Pis then share a key that only they know and compare devices with each other, so a device that asks only one Pi does not look quiet on the other. The detection can only ever be partial, because the Pis never see traffic that goes around them.
+
+### Quarantine
+
+**Quarantine**, next to a device in these lists, next to a suspicious finding, or for any address you type, puts the device into a Pi-hole group of its own on every Pi. Every name it asks for is then blocked, except a short allow list in the settings, for example the update server of your antivirus. **Let out** puts it back into exactly the groups it was in before. Quarantine stops a device finding its servers by name. It does not stop a device that uses addresses directly or another DNS server, so pull its plug or block it on the router too when it matters. The Pis, the shared address and the router cannot be put in quarantine, and uninstalling lets every device out first.
+
+### Threat Intelligence blocklists
+
+One press adds a maintained list to every Pi and updates gravity. HaGeZi's Threat Intelligence Feeds gather abuse.ch, phishing, scam and malware feeds into one list: mini suits a Pi 3 or Zero 2 W, medium is the usual choice, full needs a Pi 4 or 5. Pick one, they include each other. The list of encrypted DNS servers (DoH, DoT, DoQ) stops devices going around Pi-hole with their own encrypted DNS. Pi-hole keeps answering while gravity is rebuilt.
+
+### Canary names
+
+Make up two or three names that sound worth a look to an intruder, such as `backup-nas.home` or `vpn-admin.home`, and add them in the settings. Nothing legitimate ever asks for them, so any query for one of them, or a name under it, raises an alert at once with the device that asked. It costs nothing and almost never gives a false alarm.
+
+### Newly Registered Domains and regular check ins
+
+Under **Suspicious traffic** two more patterns show. A device that uses a domain registered in the last few weeks (14 days by default), from a public list renewed every day, is listed, because phishing and malware live mostly on fresh domains. That alert is off by default. A device that asks for the same unusual name at very regular intervals is shown as a **Regular check in**, the way malware checks in with its server. Updaters and clocks do the same, so it is only ever shown, never alerted on.
+
+### Evidence export
+
+Choose a device and up to 31 days and press **Download the evidence**. The zip holds every query of that device from the Pi holding the page, a manifest and their SHA-256 fingerprint. The same fingerprint goes into the audit trail, whose hash chain shows later that the export was not changed. Other addresses of the same device (the same MAC address) are included.
+
+### Vulnerability scan
+
+For your own networks only. Give the networks to scan, or leave them empty for the networks the Pi sits on, choose how many ports, and tick the box that you own these networks and every device on them, or have the owner's written permission. In an office, get that permission in writing first. Scanning networks or devices you do not own or manage is against the law in many countries. The scan uses nmap, installs it the first time, and is limited to private ranges, nothing wider than a /20 and 4096 addresses at a time, at a gentle pace. It lists open ports that are risky on a home or office network, such as Telnet, SMB, RDP, VNC, an open Docker API or a device that answers DNS itself. With the CVE box ticked, nmap's vulners script also looks up known vulnerabilities of the versions found, which sends product names and versions to vulners.com.
+
 ## HTTPS and the private certificate authority {#https}
 
 Without HTTPS the dashboard and your password travel unencrypted across your network. That is acceptable on a private network you trust, and HTTPS is better as soon as other people or guest devices share it.
@@ -441,6 +510,7 @@ To open the dashboard as an app: in Safari on a Mac **File**, **Add to Dock**, i
 - Query counts are read from Pi-hole's own database without changing it. The web service may read that one file, Pi-hole's blocklists for the lookups, and nothing else of Pi-hole.
 - The only traffic the Pis create outside your network is a test lookup every 2 minutes and the tests of three public DNS services every 5 minutes. They contact GitHub only when you update the dashboard.
 - Your browser asks GitHub once per page load whether a newer release exists, with no information about you or your Pis.
+- With the Security checks on, each Pi downloads the list of newly registered domains from GitHub once a day, about 60 MB for 14 days, and keeps only short fingerprints of it. The DHCP check and the presence sweep stay on your own network. Domain reputation and the CVE lookup of the scan send a name, or product names and versions, only when you use them.
 
 @ Reference
 
@@ -521,6 +591,8 @@ An automatic check does not find everything. If something stands in your way, pl
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full` | Checks the whole audit trail, archives included |
 | `sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock` | Lifts every sign in lock |
 | `systemctl status dnspairwatch-web` | Shows whether the dashboard runs |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick` | Runs the Pi watch and the network checks now |
+| `sudo python3 /usr/local/lib/dnspairwatch/dpw_guard.py nrd force` | Downloads the list of newly registered domains now |
 
 ## Glossary {#glossary}
 
@@ -534,6 +606,11 @@ An automatic check does not find everything. If something stands in your way, pl
 | Gravity | Pi-hole's database of blocked domains, rebuilt from the blocklists. |
 | Teleporter | Pi-hole's own backup of its configuration. |
 | Audit trail | The record of everything done on a Pi, each entry tied to the one before it. |
+| Canary name | A name nothing legitimate asks for, so any query for it shows someone looking around. |
+| Quarantine | A Pi-hole group where a device gets every name blocked except a short allow list. |
+| Newly Registered Domains | Domains registered in the last few weeks, where phishing and malware mostly live. |
+| MITRE ATT&CK | A public catalogue of attack techniques, used by SIEMs to sort findings. |
+| SIEM | A system that collects security events from many sources, such as Wazuh, Splunk or Sentinel. |
 
 ## Licence and support {#licence}
 

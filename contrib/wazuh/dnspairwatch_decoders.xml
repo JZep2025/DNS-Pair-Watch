@@ -1,0 +1,14 @@
+<!--
+  DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+  Decoder for events sent by syslog (Integrations, format JSON). Put this file in /var/ossec/etc/decoders/ on the
+  Wazuh manager. Events collected from the JSON lines file by an agent need no decoder: Wazuh reads JSON by itself.
+-->
+<decoder name="dnspairwatch">
+  <program_name>^dnspairwatch$</program_name>
+</decoder>
+
+<decoder name="dnspairwatch-json">
+  <parent>dnspairwatch</parent>
+  <prematch type="pcre2">^- \S+ - </prematch>
+  <plugin_decoder offset="after_prematch">JSON_Decoder</plugin_decoder>
+</decoder>

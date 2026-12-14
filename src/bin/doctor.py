@@ -115,6 +115,10 @@ def check():
     a = time.time() - (info.get("generated") or 0)
     add(OK if a < 900 else WARN, "Details every 5 minutes", f"last {age(a)} ago" if info else "none yet",
         "" if a < 900 else "sudo python3 /usr/local/bin/dnspairwatch-info shows the error")
+    guard = load(os.path.join(BASE, "guard.json"), {}) or {}
+    a = time.time() - (guard.get("ts") or 0)
+    add(OK if a < 600 else WARN, "Pi watch every 2 minutes", f"last {age(a)} ago" if guard else "not run yet",
+        "" if a < 600 else "sudo python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick shows the error")
     db = open(os.path.join(BASE, "ftl_db")).read().strip() if os.path.exists(os.path.join(BASE, "ftl_db")) else ""
     if db:
         code, _ = run(["sudo", "-u", "nobody", "test", "-r", db])

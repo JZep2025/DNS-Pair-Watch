@@ -32,7 +32,22 @@ The full user guide is built in: open **Help** at the top of the dashboard, or r
 * **Alerts** to ntfy, Telegram, email, WhatsApp, Viber, Slack, Microsoft Teams, Discord, Gotify, Pushover, PagerDuty, any webhook or Home Assistant, when DNS stops answering on a Pi, the shared address moves, nebula-sync fails, a Pi runs hot, storage shows wear or a device shows suspicious traffic. Each Pi also watches the others, every problem gets a back to normal message, and a quiet period stops floods.
 * **Home Assistant over MQTT.** Every Pi appears in Home Assistant by itself, with DNS, the shared address, problems, temperature, queries, updates, suspicious names and the last alert as sensors.
 * **Heartbeat** to healthchecks.io or an Uptime Kuma push monitor every two minutes while DNS answers, so a power cut or a dead line is noticed too.
-* **Suspicious traffic.** Flags devices that ask for many random names that do not exist, as malware does when it hunts for its control server, and long streams of random names under one domain, which is how data leaves through DNS tunnelling.
+* **Suspicious traffic.** Flags devices that ask for many random names that do not exist, as malware does when it hunts for its control server, long streams of random names under one domain, which is how data leaves through DNS tunnelling, domains registered in the last few weeks, and unusual names asked for on a strict timer. Each finding names its MITRE ATT&CK technique.
+
+## Security checks at the DNS level
+
+DNS Pair Watch is not an EDR or a SIEM: it cannot look inside a device. It catches what DNS and the Pis themselves give away, answers at the DNS level, and hands everything to your SIEM.
+
+* **Pi watch.** Alerts on an SSH sign in from a new address, bursts of failed sign ins, a new sudo user or SSH key, a changed Pi-hole password, and adlists or upstream DNS servers changed behind the dashboard's back.
+* **Rogue DHCP and IPv6 checks.** Warns when DHCP or the router's IPv6 advertisements hand out a DNS server that is not one of the Pis, which a router firmware update can do without telling you.
+* **Devices.** New devices, devices that stopped asking the Pis (most likely DNS over HTTPS or a hardcoded resolver), and devices that never asked, with the Pis comparing notes through a shared key.
+* **Quarantine.** One button puts a device into a Pi-hole group where every name is blocked except a short allow list, on every Pi, and lets it out again into exactly its old groups.
+* **Canary names.** Made up names nothing legitimate asks for. Any query for one is an alert.
+* **Threat Intelligence blocklists** and the encrypted DNS blocklist from HaGeZi, one press to add or remove on every Pi.
+* **Domain reputation** from URLhaus, ThreatFox and VirusTotal in Lookup, with your own free keys.
+* **Evidence export.** Every query of one device over up to 31 days, as a zip whose SHA-256 is written into the audit trail.
+* **Vulnerability scan** of your own networks with nmap, private ranges only and only after you confirm you own them or have written permission, with optional CVE lookup.
+* **SIEM feeds.** Every audit entry, alert and finding as JSON or CEF over syslog, to Splunk's HTTP Event Collector, or to a JSON lines file for a Wazuh or Elastic agent. A Wazuh decoder and rules are in `contrib/wazuh`.
 * **Central view.** Watch several homes or offices from one dashboard with read only tokens, with an alert when one cannot be reached.
 * **The same users on every Pi**, compared by fingerprint, with one button to copy users, passwords and two factor sign in to a new or replaced Pi.
 * **Noisy device finder.** Spots a device asking for the same blocked name hundreds of times a day, or scanning every address, names the likely cause in plain words and says what to do. Click any device to see what it asks for.
@@ -157,7 +172,7 @@ DNS Pair Watch is built for a private home network.
 * **Let's Encrypt** for Pis reached under a name of your own, proven through Cloudflare DNS so no port is opened, and renewed by certbot.
 * **Accessible.** The dashboard and help aim at WCAG 2.1 and 2.2 level AA and are checked with axe-core on every change, in light and dark and in every language.
 * **HTTPS from a private certificate authority.** Switch HTTPS on in Settings and each Pi creates its own authority, limited by name constraints to your home networks and its own names, so a stolen authority cannot fake other websites. Trust each Pi's authority once on each device and the browser never warns again. The Pi renews its certificate by itself.
-* Nothing is sent to the author or any other service. The Pis create outside traffic only for a test lookup every 2 minutes, the tests of three public DNS services every 5 minutes, and the updates you start. Your browser asks GitHub whether a newer release exists.
+* Nothing is sent to the author or any other service. The Pis create outside traffic only for a test lookup every 2 minutes, the tests of three public DNS services every 5 minutes, the daily list of newly registered domains when that check is on, the integrations you switch on, and the updates you start. Your browser asks GitHub whether a newer release exists.
 
 ## Opening it as an app
 
@@ -177,7 +192,7 @@ python3 build.py
 | `src/systemd` | The web service and the services that carry out the tasks |
 | `src/www` | The dashboard, the help page and the icons |
 | `i18n` | The German, French, Italian (`strings.py`), Spanish (`es.py`) and Greek (`el.py`) texts of the dashboard, turned into `src/www/i18n.js` by the build |
-| `help` | The manual in five languages (`en.md`, `de.md`, `fr.md`, `it.md`, `es.md`), turned into the help pages by the build |
+| `help` | The manual in six languages (`en.md`, `de.md`, `fr.md`, `it.md`, `es.md`, `el.md`), turned into the help pages by the build |
 
 ## Contributing
 
