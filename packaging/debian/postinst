@@ -1,0 +1,14 @@
+#!/bin/sh
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+# After apt installs or upgrades the package: an installation that is already set up is updated in place,
+# a new one waits for "sudo dnspairwatch-setup", which asks for the names, addresses and admin password.
+set -e
+if [ "$1" = configure ]; then
+  mkdir -p /var/lib/dnspairwatch/conf
+  if [ -s /var/lib/dnspairwatch/conf/config.json ] && [ -s /var/lib/dnspairwatch/auth/users.json ]; then
+    DPW_FROM_APT=1 bash /usr/share/dnspairwatch/install.sh < /dev/null || echo "DNS Pair Watch: the update did not finish, run sudo dnspairwatch-setup to see why" >&2
+  else
+    echo "DNS Pair Watch is installed. Run  sudo dnspairwatch-setup  to set it up."
+  fi
+fi
+exit 0

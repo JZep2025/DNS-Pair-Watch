@@ -125,6 +125,29 @@ check "the keepalived setup it wrote is gone" test ! -f /etc/keepalived/keepaliv
 check "the history stays" test -s /var/lib/dnspairwatch/www/data.csv
 check "Pi-hole still answers" sh -c "dig +time=3 @127.0.0.1 pi.hole | grep -q 'status: NOERROR'"
 
+step "The Debian package from a signed apt repository"
+# a throwaway key stands in for the real repository key, which only the release workflow holds
+export GNUPGHOME=$(mktemp -d)
+printf '%%no-protection\nKey-Type: eddsa\nKey-Curve: ed25519\nName-Real: e2e\nExpire-Date: 0\n%%commit\n' | gpg --batch --gen-key 2>/dev/null
+FP=$(gpg --list-keys --with-colons | awk -F: '/^fpr/{print $10; exit}')
+REPO=$(mktemp -d); chmod 755 "$REPO"
+python3 tools/build_deb.py install.sh > /tmp/deb.out 2>&1 && cp dist/dnspairwatch_*_all.deb "$REPO/" && ok "the package builds" || { bad "the package builds"; cat /tmp/deb.out; }
+python3 tools/apt_repo.py "$REPO" "$FP" > /dev/null 2>&1 && ok "the repository is signed" || bad "the repository is signed"
+gpg --export "$FP" > /usr/share/keyrings/dnspairwatch-e2e.gpg
+echo "deb [signed-by=/usr/share/keyrings/dnspairwatch-e2e.gpg] file://$REPO ./" > /etc/apt/sources.list.d/dnspairwatch-e2e.list
+apt-get update > /tmp/apt-update.log 2>&1
+check "apt trusts the repository" sh -c "grep -q 'file:$REPO' /tmp/apt-update.log && ! grep -qE 'NO_PUBKEY|not signed|is not signed|Err:.*file:' /tmp/apt-update.log"
+DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y dnspairwatch > /tmp/apt.log 2>&1 && ok "apt installs the package, which updates the existing setup" || { bad "apt installs the package, which updates the existing setup"; tail -20 /tmp/apt.log; }
+sleep 5
+check "the web service runs again" systemctl is-active --quiet dnspairwatch-web
+check "updates now come through apt" sh -c "[ \"\$(cat /var/lib/dnspairwatch/conf/installed_by)\" = apt ]"
+check "users were kept" sh -c "[ \"\$(md5sum < /var/lib/dnspairwatch/auth/users.json)\" = '$users_before' ]"
+check "dnspairwatch-setup is there" test -x /usr/sbin/dnspairwatch-setup
+DEBIAN_FRONTEND=noninteractive timeout 300 apt-get remove -y dnspairwatch > /tmp/apt-rm.log 2>&1 && ok "apt removes it" || bad "apt removes it"
+check "the web service is gone again" sh -c "! systemctl is-active --quiet dnspairwatch-web"
+check "the history stays after removing" test -s /var/lib/dnspairwatch/www/data.csv
+rm -f /etc/apt/sources.list.d/dnspairwatch-e2e.list
+
 echo
 echo "$PASS passed, $FAIL failed"
 [ $FAIL -eq 0 ]

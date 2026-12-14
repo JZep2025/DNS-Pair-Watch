@@ -1,0 +1,6 @@
+#!/bin/bash
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+# Sets up DNS Pair Watch after "apt install dnspairwatch", or runs the installer again with your answers.
+# Takes the same options as install.sh, for example DPW_PASSWORD, DPW_PI1_IP or DPW_FAILOVER=1.
+if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
+DPW_FROM_APT=1 exec bash /usr/share/dnspairwatch/install.sh "$@"

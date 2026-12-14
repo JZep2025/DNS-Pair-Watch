@@ -1,0 +1,8 @@
+#!/bin/sh
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+# Purging also deletes the history, users, audit trail and backups kept in /var/lib/dnspairwatch.
+set -e
+if [ "$1" = purge ]; then
+  rm -rf /var/lib/dnspairwatch
+fi
+exit 0

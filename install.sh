@@ -6136,6 +6136,30 @@ if [ "$action" = reboot ]; then
   systemctl reboot
   exit 0
 fi
+if [ "$action" = dpw-update ] && [ "$(cat "$D/conf/installed_by" 2>/dev/null)" = apt ]; then
+  # installed from the apt repository: apt checks the repository signature, and the package's own script
+  # runs the installer. Handed over to a runner, because the update replaces this file.
+  state action=$action state=running started=$start
+  old=$(python3 -c 'import json; print(json.load(open("/var/lib/dnspairwatch/www/version.json"))["version"])' 2>/dev/null)
+  cat > "$D/update-run.sh" <<RUN
+#!/bin/bash
+export DEBIAN_FRONTEND=noninteractive
+if timeout 600 apt-get update > "$LOG" 2>&1 && timeout 900 apt-get install -y --only-upgrade dnspairwatch >> "$LOG" 2>&1; then
+  new=\$(python3 -c 'import json; print(json.load(open("/var/lib/dnspairwatch/www/version.json"))["version"])' 2>/dev/null)
+  st=done; note="updated through apt from version $old to \$new"
+else st=failed; note="apt could not update the package, see $LOG"; fi
+python3 /usr/local/lib/dnspairwatch/dpw_sec.py audit task.result "\$st" "$user" "\$note" dpw-update || true
+python3 - "$S" "\$st" "\$note" <<'PY'
+import json, os, sys, time
+json.dump({"action": "dpw-update", "state": sys.argv[2], "started": $start, "finished": int(time.time()), "note": sys.argv[3]}, open(sys.argv[1] + ".tmp", "w"))
+os.chmod(sys.argv[1] + ".tmp", 0o644)
+os.replace(sys.argv[1] + ".tmp", sys.argv[1])
+PY
+rm -f "$D/update-run.sh"
+RUN
+  trap - EXIT
+  exec bash "$D/update-run.sh"
+fi
 if [ "$action" = dpw-update ]; then
   # download the latest release, check that it is our installer, then hand over to a runner so this file can be replaced
   state action=$action state=running started=$start
@@ -15062,6 +15086,8 @@ c = json.load(open(sys.argv[1]))
 h = sys.argv[2]
 print(("https" if c["https"] else "http") + "://" + ("[" + h + "]" if ":" in h else h) + ":" + str(c["port"]) + "/")' "$D/conf/config.json" "${ME:-this-pi}")
 echo
+# how updates arrive: through apt for the Debian package, otherwise through the signed release on GitHub
+if [ "$DPW_FROM_APT" = 1 ]; then echo apt > "$D/conf/installed_by"; else rm -f "$D/conf/installed_by"; fi
 echo "DNS Pair Watch version $VERSION is installed."
 echo "Latest reading: $(tail -1 "$D/www/data.csv" 2>/dev/null)"
 echo "Open the dashboard at $url"

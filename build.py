@@ -339,6 +339,8 @@ c = json.load(open(sys.argv[1]))
 h = sys.argv[2]
 print(("https" if c["https"] else "http") + "://" + ("[" + h + "]" if ":" in h else h) + ":" + str(c["port"]) + "/")' "$D/conf/config.json" "${ME:-this-pi}")
 echo
+# how updates arrive: through apt for the Debian package, otherwise through the signed release on GitHub
+if [ "$DPW_FROM_APT" = 1 ]; then echo apt > "$D/conf/installed_by"; else rm -f "$D/conf/installed_by"; fi
 echo "DNS Pair Watch version $VERSION is installed."
 echo "Latest reading: $(tail -1 "$D/www/data.csv" 2>/dev/null)"
 echo "Open the dashboard at $url"

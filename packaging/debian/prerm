@@ -1,0 +1,9 @@
+#!/bin/sh
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+# Removing the package removes the dashboard and its services. History stays in /var/lib/dnspairwatch
+# until the package is purged. An upgrade leaves everything running for postinst to update.
+set -e
+if [ "$1" = remove ] && [ -f /usr/share/dnspairwatch/install.sh ]; then
+  bash /usr/share/dnspairwatch/install.sh --uninstall < /dev/null || true
+fi
+exit 0
