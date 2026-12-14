@@ -87,6 +87,51 @@ check "the audit chain is intact" sh -c "curl -fsS -H '$A' '$URL/api/audit?limit
 check "health for uptime monitors" sh -c "curl -fsS $URL/api/health | python3 -c 'import json,sys; assert json.load(sys.stdin)[\"ok\"]'"
 check "Prometheus metrics" sh -c "curl -fsS $URL/metrics | grep -q '^dpw_dns_up'"
 
+step "Security checks"
+G=/var/lib/dnspairwatch/guard.json
+check "the Pi watch runs as root" python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick
+check "it writes its findings for the web service" python3 -c "import json; d=json.load(open('$G')); assert 'net' in d and 'devices' in d and 'events' in d, d.keys()"
+check "its baseline can be read by root only" sh -c "[ \"\$(stat -c %a /var/lib/dnspairwatch/guard_state.json)\" = 600 ]"
+check "the DHCP check ran" python3 -c "import json; d=json.load(open('$G')); print(d['net'].get('dhcp')); assert 'dhcp' in d['net']"
+check "Pi-hole's special domains are read" python3 -c "import json; d=json.load(open('$G')); assert d['pihole']['special'].get('mozillaCanary') is True, d['pihole']"
+mkdir -p /root/.ssh; touch /root/.ssh/authorized_keys; cp /root/.ssh/authorized_keys /tmp/ak.bak
+ssh-keygen -q -t ed25519 -N '' -C e2e-test-key -f /tmp/e2ekey && cat /tmp/e2ekey.pub >> /root/.ssh/authorized_keys
+python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick > /dev/null
+check "an SSH key added to root is noticed" sh -c "grep -q 'e2e-test-key' $G && grep -q T1098.004 $G"
+cp /tmp/ak.bak /root/.ssh/authorized_keys
+check "the Security page answers" sh -c "curl -fsS -H '$A' $URL/api/security | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"guard\"][\"ts\"] and \"devices\" in d, d'"
+gsnap() { pihole-FTL sqlite3 /etc/pihole/gravity.db "select count(*) from client; select count(*) from domainlist; select count(*) from \"group\"; select count(*) from client_by_group; select count(*) from domainlist_by_group" | tr '\n' ' '; }
+before=$(gsnap)
+# this runner (127.0.0.1) stands in for a device on the network
+check "quarantine a device" python3 /usr/local/lib/dnspairwatch/dpw_respond.py '{"op": "q-add", "client": "127.0.0.1", "label": "e2e", "allow": ["example.com"]}'
+sleep 4
+check "in quarantine every name is blocked" sh -c "dig +time=3 @127.0.0.1 www.wikipedia.org | tee /dev/stderr | grep -q '0\.0\.0\.0'"
+check "except the names on its allow list" sh -c "dig +short +time=3 @127.0.0.1 example.com | tee /dev/stderr | grep -qvE '^0\.0\.0\.0$'"
+check "out of quarantine" python3 /usr/local/lib/dnspairwatch/dpw_respond.py '{"op": "q-remove", "client": "127.0.0.1"}'
+sleep 4
+check "names are answered again" sh -c "dig +short +time=3 @127.0.0.1 en.wikipedia.org | tee /dev/stderr | grep -qvE '^0\.0\.0\.0$'"
+after=$(gsnap)
+check "Pi-hole's groups, clients and rules are exactly as before" test "$before" = "$after"
+TIF=https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.mini.txt
+check "add the threat intelligence list from the dashboard" task '{"action":"blocklists","op":"add","list":"tif-mini"}'
+check "Pi-hole downloaded it" sh -c "[ \"\$(pihole-FTL sqlite3 /etc/pihole/gravity.db \"select number from adlist where address = '$TIF'\")\" -gt 1000 ]"
+check "the change is not reported as made behind the dashboard's back" sh -c "python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick > /dev/null; python3 -c \"import json; e=[x for x in json.load(open('$G'))['events'] if x['sub']=='adlists']; assert e and not e[-1]['alert'], e\""
+check "remove it again" task '{"action":"blocklists","op":"remove","list":"tif-mini"}'
+check "switch on a special domain" task '{"action":"special-domains","name":"designatedResolver"}'
+curl -fsS -X POST -H 'Content-Type: application/json' -H "$A" -d '{"op":"settings","settings":{"canaries":["e2e-canary.home"]}}' "$URL/api/security" > /dev/null
+dig +time=2 @127.0.0.1 e2e-canary.home > /dev/null 2>&1
+for _ in $(seq 1 18); do sleep 10; curl -fsS -H "$A" "$URL/api/security" | grep -q 'e2e-canary.home",' && break; done
+check "a canary name asked for is found" sh -c "curl -fsS -H '$A' $URL/api/security | python3 -c 'import json,sys; d=json.load(sys.stdin); assert any(h[\"domain\"] == \"e2e-canary.home\" for h in d[\"canary_hits\"]), d[\"canary_hits\"]'"
+now=$(date +%s)
+curl -fsS -X POST -H 'Content-Type: application/json' -H "$A" -d "{\"ip\":\"127.0.0.1\",\"from\":$((now - 3600)),\"to\":$((now + 60))}" -o /tmp/evidence.zip "$URL/api/evidence"
+check "an evidence export with its fingerprint" python3 -c "import zipfile, json, hashlib; z=zipfile.ZipFile('/tmp/evidence.zip'); m=json.loads(z.read('manifest.json')); assert m['rows'] > 0 and hashlib.sha256(z.read('queries.csv')).hexdigest() == m['sha256'], m"
+check "the scan refuses without the ownership box" sh -c "curl -sS -o /dev/null -w '%{http_code}' -X POST -H 'Content-Type: application/json' -H '$A' -d '{\"targets\":[\"$ME/32\"]}' $URL/api/scan | grep -q 400"
+curl -fsS -X POST -H 'Content-Type: application/json' -H "$A" -d "{\"targets\":[\"$ME/32\"],\"consent\":true,\"ports\":100}" "$URL/api/scan" > /dev/null
+check "start a vulnerability scan of this runner" task '{"action":"lan-scan"}'
+for _ in $(seq 1 90); do sleep 10; grep -qE '"state": "(done|failed|refused)"' /var/lib/dnspairwatch/scan/state.json 2>/dev/null && break; done
+cat /var/lib/dnspairwatch/scan/state.json; echo
+check "the scan finds Pi-hole's own ports" python3 -c "import json; r=json.load(open('/var/lib/dnspairwatch/scan/result.json')); h=[x for x in r['hosts'] if x['ip']=='$ME']; ports={p['port'] for p in h[0]['ports']}; print(ports); assert 53 in ports or 80 in ports, r"
+
 step "Install again: everything stays"
 users_before=$(md5sum < /var/lib/dnspairwatch/auth/users.json)
 DPW_PI1_IP="$ME" timeout 900 bash install.sh > /tmp/install2.log 2>&1; code=$?

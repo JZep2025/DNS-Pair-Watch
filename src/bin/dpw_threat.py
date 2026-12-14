@@ -3,18 +3,27 @@
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 """Suspicious DNS traffic, read from Pi-hole's own query database.
 
-Two patterns are looked for, both per device:
+Four patterns are looked for, all per device:
 
 * machine generated names: malware that cannot hard code its control server tries many random looking
   names a day (a domain generation algorithm), most of which do not exist, so they come back NXDOMAIN;
 * tunnelling: data carried out inside DNS questions, seen as a stream of long, random, ever different
   names under one domain, often asking for TXT records.
 
-Both can be innocent: antivirus products and mail filters look things up with hashes in the name, CDNs use
+* newly registered domains: names under a domain registered in the last few weeks, from a public list, because
+  phishing and malware live mostly on fresh domains;
+* beacons: the same unusual name asked for at very regular intervals, the way malware checks in with its server.
+  Updaters and clocks do the same, so beacons are only ever shown, never alerted on.
+
+Canary names, picked by the owner, are checked separately: nothing legitimate asks for them, so any query counts.
+
+All of these can be innocent: antivirus products and mail filters look things up with hashes in the name, CDNs use
 random looking host names. Those known cases are left out, and anything else can be ignored from the page.
 The aim is a short list worth a look, never a verdict."""
+import hashlib
 import json
 import math
+import mmap
 import os
 import re
 import sqlite3
@@ -22,6 +31,15 @@ from collections import Counter, defaultdict
 
 BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
 IGNORE = os.path.join(BASE, "conf", "threat_ignore.json")
+NRD_KEYS = os.path.join(BASE, "nrd", "keys")
+NRD_LINE = 17
+LOCAL = ("127.0.0.1", "::1")
+# MITRE ATT&CK techniques each finding points to, so a SIEM files it under the right heading
+MITRE = {"generated": ["T1568.002"], "tunnel": ["T1071.004", "T1048"], "nrd": ["T1583.001"], "beacon": ["T1071.004"], "canary": ["T1018"]}
+# asked for on a timer by design: clocks, connectivity checks, push services
+BEACON_KNOWN = ("ntp.org", "time.windows.com", "time.apple.com", "time.google.com", "time.cloudflare.com", "gstatic.com", "msftconnecttest.com",
+                "msftncsi.com", "captive.apple.com", "push.apple.com", "mtalk.google.com", "detectportal.firefox.com", "pi.hole",
+                "connectivitycheck.android.com", "nmcheck.gnome.org", "connectivity-check.ubuntu.com", "networkcheck.kde.org")
 
 # second level labels under these suffixes, so example.co.uk counts as one domain
 TWO_PART = {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "com.br", "com.cn", "com.gr",
@@ -77,6 +95,64 @@ def randomness(label):
     return round(min(score, 1.0), 2)
 
 
+def nrd_key(domain):
+    return hashlib.blake2b(domain.strip().lower().encode(), digest_size=8).hexdigest()
+
+
+class NRD:
+    """The sorted fingerprint file made by dpw_guard.py nrd. A lookup is a binary search over fixed width lines."""
+    def __init__(self, path=NRD_KEYS):
+        self.f = open(path, "rb")
+        try:
+            self.mm = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
+        except ValueError:
+            self.f.close()
+            raise OSError("empty list")
+        self.n = len(self.mm) // NRD_LINE
+
+    def __contains__(self, domain):
+        k = nrd_key(domain).encode()
+        lo, hi = 0, self.n
+        while lo < hi:
+            mid = (lo + hi) // 2
+            v = self.mm[mid * NRD_LINE: mid * NRD_LINE + 16]
+            if v == k:
+                return True
+            if v < k:
+                lo = mid + 1
+            else:
+                hi = mid
+        return False
+
+    def close(self):
+        self.mm.close()
+        self.f.close()
+
+
+def open_nrd():
+    try:
+        return NRD()
+    except OSError:
+        return None
+
+
+def beacon_of(stamps):
+    """How regular a series of query times is. Returns (median gap in seconds, share of gaps within 15% of it) or None.
+    Queries within two seconds of each other count once, since a device asks for A and AAAA together."""
+    t = []
+    for x in sorted(stamps):
+        if not t or x - t[-1] > 2:
+            t.append(x)
+    if len(t) < 25 or t[-1] - t[0] < 4 * 3600:
+        return None
+    gaps = sorted(b - a for a, b in zip(t, t[1:]))
+    med = gaps[len(gaps) // 2]
+    if not 20 <= med <= 7200:
+        return None
+    share = sum(1 for g in gaps if abs(g - med) <= 0.15 * med) / len(gaps)
+    return med, share, len(t)
+
+
 def load_ignore():
     try:
         with open(IGNORE) as f:
@@ -105,9 +181,9 @@ def _open(path):
     return con
 
 
-def analyse(path, frm, to, ignore=None):
+def analyse(path, frm, to, ignore=None, nrd=None, beacons=True):
     """Returns {"items": [...], "checked": number of distinct names}. Each item names the device, the pattern,
-    the domain, how many names and a few examples."""
+    the domain, how many names and a few examples. nrd is an open NRD list or None."""
     ignore = load_ignore() if ignore is None else ignore
     days = max((to - frm) / 86400, 1 / 24)
     con = _open(path)
@@ -125,14 +201,42 @@ def analyse(path, frm, to, ignore=None):
             have_nx = False
             rows = [(c, d, n, 0, 0) for c, d, n in con.execute(
                 "select client, domain, count(*) from queries where timestamp >= ? and timestamp < ? group by client, domain", (frm, to))]
+        stamps = {}
+        if beacons:
+            per_dom = defaultdict(set)
+            for client, domain, n, _t, _x in rows:
+                if domain:
+                    per_dom[domain].add(client)
+            cand = sorted(((n, c, d) for c, d, n, _t, _x in rows
+                           if d and c not in LOCAL and 25 <= n <= 20000 and len(per_dom[d]) <= 2
+                           and not known(d, tuple(ignore) + BEACON_KNOWN)), reverse=True)[:200]
+            want = {(c, d) for _, c, d in cand}
+            doms = sorted({d for _, _, d in cand})
+            for i in range(0, len(doms), 200):
+                part = doms[i:i + 200]
+                # blocked names are left out: a device retrying blocked telemetry on a timer is a noisy device, shown there
+                q = ("select client, domain, timestamp from queries where timestamp >= ? and timestamp < ? and status not in "
+                     "(1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18) and domain in (" + ",".join("?" * len(part)) + ")")
+                for c, d, ts in con.execute(q, (frm, to, *part)):
+                    if (c, d) in want:
+                        stamps.setdefault((c, d), []).append(ts)
     finally:
         con.close()
     gen = defaultdict(list)        # client -> [(domain, score, nx)]
+    fresh = defaultdict(lambda: {"n": 0, "names": set()})   # (client, registrable domain) -> queries
     tun = defaultdict(lambda: {"subs": set(), "len": 0, "txt": 0, "n": 0, "longest": 0, "ent": 0.0})
     for client, domain, n, txt, nx in rows:
         if not domain or known(domain, ignore):
             continue
         base = registrable(domain)
+        if nrd is not None and client not in LOCAL and "." in base:
+            f = fresh[(client, base)]
+            if f["n"] or base in nrd:
+                f["n"] += n
+                if len(f["names"]) < 5:
+                    f["names"].add(domain)
+            else:
+                del fresh[(client, base)]
         sld = base.split(".")[0]
         sub = domain[: -len(base)].rstrip(".") if domain.endswith(base) and domain != base else ""
         sc = randomness(sld)
@@ -174,5 +278,37 @@ def analyse(path, frm, to, ignore=None):
                       "examples": [f"{e}.{base}" for e in ex], "per_day": round(k / days),
                       "why": f"{k} different names under {base}, {mean_len:.0f} characters on average"
                              + (f", {round(100 * txt_share)}% asking for TXT records" if txt_share >= 0.2 else "")})
+    nrd_items = [{"kind": "nrd", "ip": c, "name": names.get(c, c), "domain": b, "count": f["n"], "examples": sorted(f["names"]),
+                  "per_day": round(f["n"] / days), "why": f"{f['n']} queries under {b}, a domain registered in the last few weeks"}
+                 for (c, b), f in fresh.items() if f["n"]]
+    nrd_items.sort(key=lambda x: -x["count"])
+    beacon_items = []
+    for (c, d), ts in stamps.items():
+        b = beacon_of(ts)
+        if b and b[1] >= 0.75:
+            med, share, n = b
+            every = f"{med / 60:.0f} minutes" if med >= 120 else f"{med:.0f} seconds"
+            beacon_items.append({"kind": "beacon", "ip": c, "name": names.get(c, c), "domain": d, "count": n, "examples": [d],
+                                 "per_day": round(n / days), "every": round(med),
+                                 "why": f"asks for {d} every {every}, {n} times, {round(100 * share)}% of the gaps within 15% of that"})
+    beacon_items.sort(key=lambda x: -x["count"])
     items.sort(key=lambda x: -x["count"])
-    return {"items": items[:30], "checked": len(rows)}
+    items = items[:30] + nrd_items[:30] + beacon_items[:20]
+    for it in items:
+        it["mitre"] = MITRE.get(it["kind"], [])
+    return {"items": items, "checked": len(rows)}
+
+
+def canary_hits(path, canaries, frm, to):
+    """Every query for a canary name or a name under it, as [(timestamp, client, domain)]."""
+    names = [c.strip().lower().rstrip(".") for c in canaries if isinstance(c, str) and c.strip()]
+    if not names:
+        return []
+    con = _open(path)
+    try:
+        where = " or ".join(["domain = ? or domain like ?"] * len(names))
+        args = [x for n in names for x in (n, "%." + n)]
+        return [tuple(r) for r in con.execute(f"select timestamp, client, domain from queries where timestamp >= ? and timestamp < ? and ({where}) "
+                                              "order by timestamp limit 200", (frm, to, *args))]
+    finally:
+        con.close()

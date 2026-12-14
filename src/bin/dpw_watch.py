@@ -40,7 +40,8 @@ DEFAULT_ALERTS = {
         "webhook": {"on": False, "url": "", "token": ""},
         "mqtt": {"on": False},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True, "threat": True, "fleet": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True, "threat": True, "fleet": True,
+               "host": True, "dhcp": True, "device": True, "bypass": True, "canary": True, "nrd": False, "scan": True},
     "summary": False,
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey"), ("viber", "token"), ("slack", "url"), ("teams", "url"),
@@ -137,7 +138,7 @@ def clean_alerts(new):
             except (TypeError, ValueError):
                 raise ValueError("the email port must be a whole number") from None
     for k in DEFAULT_ALERTS["events"]:
-        out["events"][k] = bool((new.get("events") or {}).get(k, True))
+        out["events"][k] = bool((new.get("events") or {}).get(k, DEFAULT_ALERTS["events"][k]))
     need = {"ntfy": ("topic",), "telegram": ("token", "chat"), "email": ("host", "from", "to"), "whatsapp": ("phone", "apikey"),
             "viber": ("token", "receiver"), "slack": ("url",), "teams": ("url",), "discord": ("url",), "gotify": ("url", "token"), "pushover": ("user", "token"),
             "pagerduty": ("key",), "webhook": ("url",)}
@@ -366,10 +367,21 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         for k, v in dpw_fleet.problems(info["fleet"]).items():
             cond[k] = v
     for t in info.get("threats") or []:
-        what = ("asks for many random looking names, as malware does when it searches for its control server" if t.get("kind") == "generated"
-                else f"sends a stream of long, random names to {t.get('domain')}, which looks like data leaving through DNS")
-        events.append(("threat", f"{name}: the device {t.get('name')} ({t.get('ip')}) {what}. {t.get('why', '')}. "
-                                 f"Examples: {', '.join((t.get('examples') or [])[:2])}", f"{t.get('kind')}:{t.get('ip')}:{t.get('domain')}"))
+        mitre = t.get("mitre") or []
+        tag = f" (MITRE ATT&CK {', '.join(mitre)})" if mitre else ""
+        meta = {"mitre": mitre, "ip": t.get("ip"), "domain": t.get("domain") or ""}
+        if t.get("kind") in ("generated", "tunnel"):
+            what = ("asks for many random looking names, as malware does when it searches for its control server" if t.get("kind") == "generated"
+                    else f"sends a stream of long, random names to {t.get('domain')}, which looks like data leaving through DNS")
+            events.append(("threat", f"{name}: the device {t.get('name')} ({t.get('ip')}) {what}. {t.get('why', '')}. "
+                                     f"Examples: {', '.join((t.get('examples') or [])[:2])}{tag}", f"{t.get('kind')}:{t.get('ip')}:{t.get('domain')}", meta))
+        elif t.get("kind") == "nrd":
+            events.append(("nrd", f"{name}: the device {t.get('name')} ({t.get('ip')}) uses {t.get('domain')}, a domain registered in the last "
+                                  f"few weeks. Phishing and malware live mostly on fresh domains, so look it up{tag}", f"nrd:{t.get('ip')}:{t.get('domain')}", meta))
+    # the Pi watch, rogue DHCP, new devices, bypass and canary names, worked out by the web service
+    for k, v in (info.get("sec_cond") or {}).items():
+        cond[k] = v
+    events.extend(info.get("sec_events") or [])
     sd = info.get("sd_health") or {}
     if isinstance(sd.get("errors"), int) and sd["errors"] > 0:
         events.append(("storage", f"{name}: the SD card logged {sd['errors']} errors since the last restart", f"sd{sd['errors']}"))

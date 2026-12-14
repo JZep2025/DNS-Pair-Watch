@@ -53,6 +53,9 @@ if [ "$1" = "--uninstall" ]; then
     certbot delete -n --cert-name dnspairwatch >/dev/null 2>&1 || true
   fi
   rm -f /etc/letsencrypt/dnspairwatch-cloudflare.ini
+  # devices left in quarantine would stay blocked with nothing to let them out, so they all come out first
+  [ -f "$D/quarantine.json" ] && python3 /usr/local/lib/dnspairwatch/dpw_respond.py '{"op": "q-release-all"}' >/dev/null 2>&1 || true
+  systemctl stop dnspairwatch-scan >/dev/null 2>&1 || true
   for u in $PATHS dnspairwatch-web.service; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
@@ -77,6 +80,8 @@ command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 ||
 command -v setfacl >/dev/null 2>&1 || apt-get install -y acl >/dev/null 2>&1 || echo "Note: could not install acl, the live query counts may stay empty"
 # backups to a NAS or another machine
 for t in smbclient rsync; do command -v $t >/dev/null 2>&1 || apt-get install -y $t >/dev/null 2>&1 || echo "Note: could not install $t"; done
+# the IPv6 part of the rogue DNS check reads router advertisements with rdisc6
+command -v rdisc6 >/dev/null 2>&1 || apt-get install -y ndisc6 >/dev/null 2>&1 || echo "Note: could not install ndisc6, the IPv6 router advertisement check stays off"
 # where Pi-hole runs: installed directly, or in a Docker container
 PHC=${DPW_PIHOLE_CONTAINER:-}
 if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
@@ -592,23 +597,12 @@ def integrations():
 
 
 def forward(e):
-    """RFC 5424 syslog to a SIEM such as Wazuh, Splunk or Graylog. A slow or missing receiver never holds up the dashboard."""
-    sl = integrations().get("syslog") or {}
-    if not sl.get("on") or not sl.get("host"):
-        return
-    sev = 4 if e.get("result") in ("failed", "locked", "refused", "held") else 6
-    ts = datetime.datetime.fromtimestamp(e["ts"]).astimezone().isoformat()
-    msg = f"<{16 * 8 + sev}>1 {ts} {e['host']} dnspairwatch - {e['event']} - " + json.dumps(e, sort_keys=True, ensure_ascii=False)
+    """Every audit entry to a SIEM, by syslog (JSON or CEF), Splunk HEC or a JSON lines file, as set under Integrations.
+    A slow or missing receiver never holds up the dashboard."""
     try:
-        if sl.get("proto") == "tcp":
-            with socket.create_connection((sl["host"], int(sl.get("port", 514))), timeout=3) as s:
-                data = msg.encode()
-                s.sendall(str(len(data)).encode() + b" " + data)
-        else:
-            fam, _, _, _, addr = socket.getaddrinfo(sl["host"], int(sl.get("port", 514)), type=socket.SOCK_DGRAM)[0]
-            with socket.socket(fam, socket.SOCK_DGRAM) as s:
-                s.sendto(msg.encode()[:8000], addr)
-    except (OSError, ValueError):
+        import dpw_siem
+        dpw_siem.emit(integrations(), dpw_siem.from_audit(e))
+    except Exception:
         pass
 
 
@@ -922,7 +916,8 @@ DEFAULT_ALERTS = {
         "webhook": {"on": False, "url": "", "token": ""},
         "mqtt": {"on": False},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True, "threat": True, "fleet": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True, "threat": True, "fleet": True,
+               "host": True, "dhcp": True, "device": True, "bypass": True, "canary": True, "nrd": False, "scan": True},
     "summary": False,
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey"), ("viber", "token"), ("slack", "url"), ("teams", "url"),
@@ -1019,7 +1014,7 @@ def clean_alerts(new):
             except (TypeError, ValueError):
                 raise ValueError("the email port must be a whole number") from None
     for k in DEFAULT_ALERTS["events"]:
-        out["events"][k] = bool((new.get("events") or {}).get(k, True))
+        out["events"][k] = bool((new.get("events") or {}).get(k, DEFAULT_ALERTS["events"][k]))
     need = {"ntfy": ("topic",), "telegram": ("token", "chat"), "email": ("host", "from", "to"), "whatsapp": ("phone", "apikey"),
             "viber": ("token", "receiver"), "slack": ("url",), "teams": ("url",), "discord": ("url",), "gotify": ("url", "token"), "pushover": ("user", "token"),
             "pagerduty": ("key",), "webhook": ("url",)}
@@ -1248,10 +1243,21 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         for k, v in dpw_fleet.problems(info["fleet"]).items():
             cond[k] = v
     for t in info.get("threats") or []:
-        what = ("asks for many random looking names, as malware does when it searches for its control server" if t.get("kind") == "generated"
-                else f"sends a stream of long, random names to {t.get('domain')}, which looks like data leaving through DNS")
-        events.append(("threat", f"{name}: the device {t.get('name')} ({t.get('ip')}) {what}. {t.get('why', '')}. "
-                                 f"Examples: {', '.join((t.get('examples') or [])[:2])}", f"{t.get('kind')}:{t.get('ip')}:{t.get('domain')}"))
+        mitre = t.get("mitre") or []
+        tag = f" (MITRE ATT&CK {', '.join(mitre)})" if mitre else ""
+        meta = {"mitre": mitre, "ip": t.get("ip"), "domain": t.get("domain") or ""}
+        if t.get("kind") in ("generated", "tunnel"):
+            what = ("asks for many random looking names, as malware does when it searches for its control server" if t.get("kind") == "generated"
+                    else f"sends a stream of long, random names to {t.get('domain')}, which looks like data leaving through DNS")
+            events.append(("threat", f"{name}: the device {t.get('name')} ({t.get('ip')}) {what}. {t.get('why', '')}. "
+                                     f"Examples: {', '.join((t.get('examples') or [])[:2])}{tag}", f"{t.get('kind')}:{t.get('ip')}:{t.get('domain')}", meta))
+        elif t.get("kind") == "nrd":
+            events.append(("nrd", f"{name}: the device {t.get('name')} ({t.get('ip')}) uses {t.get('domain')}, a domain registered in the last "
+                                  f"few weeks. Phishing and malware live mostly on fresh domains, so look it up{tag}", f"nrd:{t.get('ip')}:{t.get('domain')}", meta))
+    # the Pi watch, rogue DHCP, new devices, bypass and canary names, worked out by the web service
+    for k, v in (info.get("sec_cond") or {}).items():
+        cond[k] = v
+    events.extend(info.get("sec_events") or [])
     sd = info.get("sd_health") or {}
     if isinstance(sd.get("errors"), int) and sd["errors"] > 0:
         events.append(("storage", f"{name}: the SD card logged {sd['errors']} errors since the last restart", f"sd{sd['errors']}"))
@@ -2965,18 +2971,27 @@ cat > /usr/local/lib/dnspairwatch/dpw_threat.py <<'DPW_THREAT_PY_EOF'
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
 """Suspicious DNS traffic, read from Pi-hole's own query database.
 
-Two patterns are looked for, both per device:
+Four patterns are looked for, all per device:
 
 * machine generated names: malware that cannot hard code its control server tries many random looking
   names a day (a domain generation algorithm), most of which do not exist, so they come back NXDOMAIN;
 * tunnelling: data carried out inside DNS questions, seen as a stream of long, random, ever different
   names under one domain, often asking for TXT records.
 
-Both can be innocent: antivirus products and mail filters look things up with hashes in the name, CDNs use
+* newly registered domains: names under a domain registered in the last few weeks, from a public list, because
+  phishing and malware live mostly on fresh domains;
+* beacons: the same unusual name asked for at very regular intervals, the way malware checks in with its server.
+  Updaters and clocks do the same, so beacons are only ever shown, never alerted on.
+
+Canary names, picked by the owner, are checked separately: nothing legitimate asks for them, so any query counts.
+
+All of these can be innocent: antivirus products and mail filters look things up with hashes in the name, CDNs use
 random looking host names. Those known cases are left out, and anything else can be ignored from the page.
 The aim is a short list worth a look, never a verdict."""
+import hashlib
 import json
 import math
+import mmap
 import os
 import re
 import sqlite3
@@ -2984,6 +2999,15 @@ from collections import Counter, defaultdict
 
 BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
 IGNORE = os.path.join(BASE, "conf", "threat_ignore.json")
+NRD_KEYS = os.path.join(BASE, "nrd", "keys")
+NRD_LINE = 17
+LOCAL = ("127.0.0.1", "::1")
+# MITRE ATT&CK techniques each finding points to, so a SIEM files it under the right heading
+MITRE = {"generated": ["T1568.002"], "tunnel": ["T1071.004", "T1048"], "nrd": ["T1583.001"], "beacon": ["T1071.004"], "canary": ["T1018"]}
+# asked for on a timer by design: clocks, connectivity checks, push services
+BEACON_KNOWN = ("ntp.org", "time.windows.com", "time.apple.com", "time.google.com", "time.cloudflare.com", "gstatic.com", "msftconnecttest.com",
+                "msftncsi.com", "captive.apple.com", "push.apple.com", "mtalk.google.com", "detectportal.firefox.com", "pi.hole",
+                "connectivitycheck.android.com", "nmcheck.gnome.org", "connectivity-check.ubuntu.com", "networkcheck.kde.org")
 
 # second level labels under these suffixes, so example.co.uk counts as one domain
 TWO_PART = {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "com.br", "com.cn", "com.gr",
@@ -3039,6 +3063,64 @@ def randomness(label):
     return round(min(score, 1.0), 2)
 
 
+def nrd_key(domain):
+    return hashlib.blake2b(domain.strip().lower().encode(), digest_size=8).hexdigest()
+
+
+class NRD:
+    """The sorted fingerprint file made by dpw_guard.py nrd. A lookup is a binary search over fixed width lines."""
+    def __init__(self, path=NRD_KEYS):
+        self.f = open(path, "rb")
+        try:
+            self.mm = mmap.mmap(self.f.fileno(), 0, access=mmap.ACCESS_READ)
+        except ValueError:
+            self.f.close()
+            raise OSError("empty list")
+        self.n = len(self.mm) // NRD_LINE
+
+    def __contains__(self, domain):
+        k = nrd_key(domain).encode()
+        lo, hi = 0, self.n
+        while lo < hi:
+            mid = (lo + hi) // 2
+            v = self.mm[mid * NRD_LINE: mid * NRD_LINE + 16]
+            if v == k:
+                return True
+            if v < k:
+                lo = mid + 1
+            else:
+                hi = mid
+        return False
+
+    def close(self):
+        self.mm.close()
+        self.f.close()
+
+
+def open_nrd():
+    try:
+        return NRD()
+    except OSError:
+        return None
+
+
+def beacon_of(stamps):
+    """How regular a series of query times is. Returns (median gap in seconds, share of gaps within 15% of it) or None.
+    Queries within two seconds of each other count once, since a device asks for A and AAAA together."""
+    t = []
+    for x in sorted(stamps):
+        if not t or x - t[-1] > 2:
+            t.append(x)
+    if len(t) < 25 or t[-1] - t[0] < 4 * 3600:
+        return None
+    gaps = sorted(b - a for a, b in zip(t, t[1:]))
+    med = gaps[len(gaps) // 2]
+    if not 20 <= med <= 7200:
+        return None
+    share = sum(1 for g in gaps if abs(g - med) <= 0.15 * med) / len(gaps)
+    return med, share, len(t)
+
+
 def load_ignore():
     try:
         with open(IGNORE) as f:
@@ -3067,9 +3149,9 @@ def _open(path):
     return con
 
 
-def analyse(path, frm, to, ignore=None):
+def analyse(path, frm, to, ignore=None, nrd=None, beacons=True):
     """Returns {"items": [...], "checked": number of distinct names}. Each item names the device, the pattern,
-    the domain, how many names and a few examples."""
+    the domain, how many names and a few examples. nrd is an open NRD list or None."""
     ignore = load_ignore() if ignore is None else ignore
     days = max((to - frm) / 86400, 1 / 24)
     con = _open(path)
@@ -3087,14 +3169,42 @@ def analyse(path, frm, to, ignore=None):
             have_nx = False
             rows = [(c, d, n, 0, 0) for c, d, n in con.execute(
                 "select client, domain, count(*) from queries where timestamp >= ? and timestamp < ? group by client, domain", (frm, to))]
+        stamps = {}
+        if beacons:
+            per_dom = defaultdict(set)
+            for client, domain, n, _t, _x in rows:
+                if domain:
+                    per_dom[domain].add(client)
+            cand = sorted(((n, c, d) for c, d, n, _t, _x in rows
+                           if d and c not in LOCAL and 25 <= n <= 20000 and len(per_dom[d]) <= 2
+                           and not known(d, tuple(ignore) + BEACON_KNOWN)), reverse=True)[:200]
+            want = {(c, d) for _, c, d in cand}
+            doms = sorted({d for _, _, d in cand})
+            for i in range(0, len(doms), 200):
+                part = doms[i:i + 200]
+                # blocked names are left out: a device retrying blocked telemetry on a timer is a noisy device, shown there
+                q = ("select client, domain, timestamp from queries where timestamp >= ? and timestamp < ? and status not in "
+                     "(1, 4, 5, 6, 7, 8, 9, 10, 11, 15, 16, 18) and domain in (" + ",".join("?" * len(part)) + ")")
+                for c, d, ts in con.execute(q, (frm, to, *part)):
+                    if (c, d) in want:
+                        stamps.setdefault((c, d), []).append(ts)
     finally:
         con.close()
     gen = defaultdict(list)        # client -> [(domain, score, nx)]
+    fresh = defaultdict(lambda: {"n": 0, "names": set()})   # (client, registrable domain) -> queries
     tun = defaultdict(lambda: {"subs": set(), "len": 0, "txt": 0, "n": 0, "longest": 0, "ent": 0.0})
     for client, domain, n, txt, nx in rows:
         if not domain or known(domain, ignore):
             continue
         base = registrable(domain)
+        if nrd is not None and client not in LOCAL and "." in base:
+            f = fresh[(client, base)]
+            if f["n"] or base in nrd:
+                f["n"] += n
+                if len(f["names"]) < 5:
+                    f["names"].add(domain)
+            else:
+                del fresh[(client, base)]
         sld = base.split(".")[0]
         sub = domain[: -len(base)].rstrip(".") if domain.endswith(base) and domain != base else ""
         sc = randomness(sld)
@@ -3136,8 +3246,40 @@ def analyse(path, frm, to, ignore=None):
                       "examples": [f"{e}.{base}" for e in ex], "per_day": round(k / days),
                       "why": f"{k} different names under {base}, {mean_len:.0f} characters on average"
                              + (f", {round(100 * txt_share)}% asking for TXT records" if txt_share >= 0.2 else "")})
+    nrd_items = [{"kind": "nrd", "ip": c, "name": names.get(c, c), "domain": b, "count": f["n"], "examples": sorted(f["names"]),
+                  "per_day": round(f["n"] / days), "why": f"{f['n']} queries under {b}, a domain registered in the last few weeks"}
+                 for (c, b), f in fresh.items() if f["n"]]
+    nrd_items.sort(key=lambda x: -x["count"])
+    beacon_items = []
+    for (c, d), ts in stamps.items():
+        b = beacon_of(ts)
+        if b and b[1] >= 0.75:
+            med, share, n = b
+            every = f"{med / 60:.0f} minutes" if med >= 120 else f"{med:.0f} seconds"
+            beacon_items.append({"kind": "beacon", "ip": c, "name": names.get(c, c), "domain": d, "count": n, "examples": [d],
+                                 "per_day": round(n / days), "every": round(med),
+                                 "why": f"asks for {d} every {every}, {n} times, {round(100 * share)}% of the gaps within 15% of that"})
+    beacon_items.sort(key=lambda x: -x["count"])
     items.sort(key=lambda x: -x["count"])
-    return {"items": items[:30], "checked": len(rows)}
+    items = items[:30] + nrd_items[:30] + beacon_items[:20]
+    for it in items:
+        it["mitre"] = MITRE.get(it["kind"], [])
+    return {"items": items, "checked": len(rows)}
+
+
+def canary_hits(path, canaries, frm, to):
+    """Every query for a canary name or a name under it, as [(timestamp, client, domain)]."""
+    names = [c.strip().lower().rstrip(".") for c in canaries if isinstance(c, str) and c.strip()]
+    if not names:
+        return []
+    con = _open(path)
+    try:
+        where = " or ".join(["domain = ? or domain like ?"] * len(names))
+        args = [x for n in names for x in (n, "%." + n)]
+        return [tuple(r) for r in con.execute(f"select timestamp, client, domain from queries where timestamp >= ? and timestamp < ? and ({where}) "
+                                              "order by timestamp limit 200", (frm, to, *args))]
+    finally:
+        con.close()
 DPW_THREAT_PY_EOF
 cat > /usr/local/lib/dnspairwatch/dpw_fleet.py <<'DPW_FLEET_PY_EOF'
 #!/usr/bin/env python3
@@ -3291,6 +3433,1703 @@ def problems(items):
         cond["fleet:" + r["name"]] = (bool(down), f"Central view: {r['name']}: " + (", ".join(down) + " not answering DNS" if down else "every Pi answers DNS"))
     return cond
 DPW_FLEET_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_guard.py <<'DPW_GUARD_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""Watches this Pi itself and the network around it. Runs as root from cron every two minutes.
+
+What it looks at on the Pi: SSH sign ins from addresses never seen before, bursts of failed sign ins, new members of
+the sudo groups or a changed sudoers file, SSH keys added to any account, a changed Pi-hole admin or app password, and
+adlists or upstream servers that changed without the dashboard asking for it.
+What it looks at around the Pi, every 30 minutes: which DHCP servers answer and which DNS servers they hand out, which
+DNS servers the router advertises for IPv6, and which devices are present on the local networks.
+
+The baseline lives in guard_state.json, readable by root only, so the web service cannot rewrite what counts as
+known. The findings go to guard.json, which the web service reads and turns into alerts."""
+import glob
+import grp
+import hashlib
+import ipaddress
+import json
+import os
+import pwd
+import random
+import re
+import shutil
+import socket
+import sqlite3
+import struct
+import subprocess
+import sys
+import time
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+OUT = os.path.join(BASE, "guard.json")
+STATE = os.path.join(BASE, "guard_state.json")
+SETTINGS = os.path.join(BASE, "conf", "guard.json")
+NRD_DIR = os.path.join(BASE, "nrd")
+KEEP_EVENTS = 300
+NET_EVERY = 1800            # DHCP, router advertisements and the presence sweep, every half hour
+FAIL_WINDOW = 600
+
+DEFAULT_SETTINGS = {"dhcp": True, "sweep": True, "nrd": True, "nrd_days": 14, "trusted_dns": [], "fail_limit": 10,
+                    "canaries": [], "quarantine_allow": [], "bypass_hours": 12}
+
+MITRE = {
+    "ssh-new": ["T1021.004", "T1078"], "ssh-fail": ["T1110"], "sudo": ["T1098"], "sudoers": ["T1548.003"],
+    "key": ["T1098.004"], "pihole-pw": ["T1098"], "adlists": ["T1562.001"], "upstreams": ["T1557"],
+}
+
+
+def sh(cmd, timeout=30):
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout, shell=isinstance(cmd, str)).stdout
+    except (OSError, subprocess.SubprocessError):
+        return ""
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            v = json.load(f)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, obj, mode=0o600):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def settings():
+    s = dict(DEFAULT_SETTINGS)
+    s.update({k: v for k, v in load(SETTINGS, {}).items() if k in DEFAULT_SETTINGS and isinstance(v, type(DEFAULT_SETTINGS[k]))})
+    return s
+
+
+def fp(obj):
+    return hashlib.sha256(json.dumps(obj, sort_keys=True).encode()).hexdigest()[:16]
+
+
+def pihole_dir():
+    try:
+        phc = json.load(open(os.path.join(BASE, "local.json"))).get("pihole_container") or ""
+    except (OSError, ValueError):
+        phc = ""
+    if phc and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", phc):
+        d = sh(["docker", "inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/etc/pihole"}}{{.Source}}{{end}}{{end}}', phc]).strip()
+        if d:
+            return d
+    return "/etc/pihole"
+
+
+# ---- SSH sign ins, from the journal (or auth.log where there is no journal)
+
+ACCEPT = re.compile(r"Accepted (\S+) for (\S+) from (\S+) port \d+")
+FAIL = re.compile(r"Failed (?:password|publickey|keyboard-interactive/pam|none) for (invalid user )?(\S*) from (\S+) port \d+")
+INVALID = re.compile(r"Invalid user (\S*) from (\S+) port \d+")
+
+
+def ssh_lines(st, now):
+    """New sshd log lines since the last run, as (timestamp, message)."""
+    out = []
+    if shutil.which("journalctl"):
+        cmd = ["journalctl", "-o", "json", "--no-pager", "-q", "SYSLOG_IDENTIFIER=sshd", "+", "SYSLOG_IDENTIFIER=sshd-session"]
+        cmd += ["--after-cursor", st["cursor"]] if st.get("cursor") else ["--since", "@%d" % int(now - 30 * 86400)]
+        for line in sh(cmd, timeout=60).splitlines():
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            msg = e.get("MESSAGE")
+            if isinstance(msg, list):
+                msg = bytes(x & 255 for x in msg).decode("utf-8", "replace")
+            try:
+                ts = int(e.get("__REALTIME_TIMESTAMP", 0)) / 1e6
+            except ValueError:
+                ts = now
+            if isinstance(msg, str):
+                out.append((ts, msg))
+            if e.get("__CURSOR"):
+                st["cursor"] = e["__CURSOR"]
+        if out or st.get("cursor"):
+            return out
+    path = "/var/log/auth.log"
+    try:
+        ino, size = os.stat(path).st_ino, os.path.getsize(path)
+    except OSError:
+        return out
+    pos = st.get("auth_pos", 0) if st.get("auth_ino") == ino and st.get("auth_pos", 0) <= size else 0
+    with open(path, "rb") as f:
+        f.seek(pos)
+        for raw in f:
+            line = raw.decode("utf-8", "replace")
+            if "sshd" in line:
+                out.append((now, line))
+        st["auth_pos"], st["auth_ino"] = f.tell(), ino
+    return out
+
+
+def check_ssh(st, events, now, limit, first):
+    known = set(st.get("ssh_known", []))
+    fails = [f for f in st.get("ssh_fails", []) if now - f[0] < 3600]
+    for ts, msg in ssh_lines(st, now):
+        m = ACCEPT.search(msg)
+        if m:
+            how, user, addr = m.groups()
+            if addr not in known:
+                known.add(addr)
+                if not first and now - ts < 3 * 86400:
+                    events.append(ev("host", "ssh-new", f"{user} signed in over SSH from {addr}, an address this Pi has not seen before "
+                                     f"({'a key' if how == 'publickey' else how})", key=f"ssh-new:{addr}", ts=ts,
+                                     detail={"user": user, "from": addr, "method": how}))
+            continue
+        m = FAIL.search(msg)
+        if m and not m.group(1):
+            fails.append([ts, m.group(3), m.group(2)])
+            continue
+        m = INVALID.search(msg)
+        if m:
+            fails.append([ts, m.group(2), "invalid:" + m.group(1)])
+    recent = [f for f in fails if now - f[0] < FAIL_WINDOW]
+    if not first and len(recent) >= limit and now - st.get("ssh_fail_said", 0) > 1800:
+        st["ssh_fail_said"] = now
+        by = {}
+        for _, a, _u in recent:
+            by[a] = by.get(a, 0) + 1
+        top = sorted(by.items(), key=lambda x: -x[1])[:3]
+        users = sorted({u.replace("invalid:", "") or "(empty)" for _, _, u in recent})[:6]
+        events.append(ev("host", "ssh-fail", f"{len(recent)} failed SSH sign ins in the last 10 minutes, from "
+                         + ", ".join(f"{a} ({n})" for a, n in top) + ". User names tried: " + ", ".join(users),
+                         key=f"ssh-fail:{int(now // 1800)}", detail={"count": len(recent), "from": dict(top), "users": users}))
+    st["ssh_known"] = sorted(known)[-2000:]
+    st["ssh_fails"] = fails[-500:]
+
+
+# ---- accounts: who may use sudo, and which SSH keys open which account
+
+def sudo_members():
+    members = set()
+    for g in ("sudo", "admin", "wheel"):
+        try:
+            members.update(grp.getgrnam(g).gr_mem)
+        except KeyError:
+            pass
+    for p in pwd.getpwall():
+        if p.pw_uid == 0 and p.pw_name != "root":
+            members.add(p.pw_name + " (uid 0)")
+    return sorted(members)
+
+
+def sudoers_fp():
+    h = hashlib.sha256()
+    for path in ["/etc/sudoers"] + sorted(glob.glob("/etc/sudoers.d/*")):
+        try:
+            with open(path, "rb") as f:
+                h.update(path.encode() + b"\0" + f.read())
+        except OSError:
+            pass
+    return h.hexdigest()[:16]
+
+
+def ssh_keys():
+    keys = {}
+    for p in pwd.getpwall():
+        if p.pw_uid != 0 and (p.pw_uid < 1000 or p.pw_shell.endswith(("nologin", "false"))):
+            continue
+        for name in ("authorized_keys", "authorized_keys2"):
+            path = os.path.join(p.pw_dir, ".ssh", name)
+            if not os.path.isfile(path):
+                continue
+            found = []
+            out = sh(["ssh-keygen", "-lf", path]) if shutil.which("ssh-keygen") else ""
+            for line in out.splitlines():
+                parts = line.split()
+                if len(parts) >= 2 and parts[1].startswith("SHA256:"):
+                    found.append(" ".join(parts[1:]))
+            if not found:
+                try:
+                    found = ["line " + hashlib.sha256(l.strip().encode()).hexdigest()[:12] for l in open(path, errors="replace")
+                             if l.strip() and not l.startswith("#")]
+                except OSError:
+                    pass
+            keys.setdefault(p.pw_name, []).extend(found)
+    return {u: sorted(set(v)) for u, v in keys.items()}
+
+
+# ---- Pi-hole: its passwords, adlists and upstream servers
+
+def pihole_state(phdir):
+    s = {"pw": None, "app_pw": None, "totp": None, "upstreams": None, "adlists": None, "dhcp_active": None, "special": {}}
+    toml = os.path.join(phdir, "pihole.toml")
+    try:
+        with open(toml, "rb") as f:
+            raw = f.read()
+    except OSError:
+        raw = b""
+    data = None
+    if raw:
+        try:
+            import tomllib
+            data = tomllib.loads(raw.decode("utf-8", "replace"))
+        except (ImportError, ValueError):
+            data = None
+    if data is not None:
+        api = data.get("webserver", {}).get("api", {})
+        s["pw"] = hashlib.sha256(str(api.get("pwhash", "")).encode()).hexdigest()[:16]
+        s["app_pw"] = hashlib.sha256(str(api.get("app_pwhash", "")).encode()).hexdigest()[:16]
+        s["totp"] = hashlib.sha256(str(api.get("totp_secret", "")).encode()).hexdigest()[:16]
+        s["upstreams"] = [str(u) for u in data.get("dns", {}).get("upstreams", [])]
+        s["dhcp_active"] = bool(data.get("dhcp", {}).get("active"))
+        s["special"] = {k: bool(v) for k, v in (data.get("dns", {}).get("specialDomains", {}) or {}).items() if isinstance(v, bool)}
+    elif raw:
+        txt = raw.decode("utf-8", "replace")
+        for k, name in (("pw", "pwhash"), ("app_pw", "app_pwhash"), ("totp", "totp_secret")):
+            m = re.search(rf'^\s*{name}\s*=\s*"([^"]*)"', txt, re.M)
+            s[k] = hashlib.sha256((m.group(1) if m else "").encode()).hexdigest()[:16]
+        m = re.search(r"^\s*upstreams\s*=\s*\[(.*?)\]", txt, re.M | re.S)
+        s["upstreams"] = re.findall(r'"([^"]+)"', m.group(1)) if m else []
+        m = re.search(r"^\[dhcp\][^\[]*?^\s*active\s*=\s*(true|false)", txt, re.M | re.S)
+        s["dhcp_active"] = bool(m and m.group(1) == "true")
+        for name in ("mozillaCanary", "iCloudPrivateRelay", "designatedResolver"):
+            m = re.search(rf"^\s*{name}\s*=\s*(true|false)", txt, re.M)
+            if m:
+                s["special"][name] = m.group(1) == "true"
+    try:
+        con = sqlite3.connect(f"file:{os.path.join(phdir, 'gravity.db')}?mode=ro", uri=True, timeout=10)
+        try:
+            s["adlists"] = [f"{a}{'' if e else ' (off)'}" for a, e in con.execute("select address, enabled from adlist order by address")]
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return s
+
+
+def dashboard_did(actions, within, now):
+    """True when the audit trail shows the dashboard asking for one of these tasks in the last `within` seconds."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+        import dpw_sec
+        for e in dpw_sec.audit_read(now - within, now + 60):
+            if e.get("event") == "task.request" and e.get("target") in actions:
+                return True
+    except Exception:
+        pass
+    return False
+
+
+def check_accounts(st, events, now, first, phdir):
+    prev = st.get("acct", {})
+    cur = {"sudo": sudo_members(), "sudoers": sudoers_fp(), "keys": ssh_keys()}
+    ph = pihole_state(phdir)
+    cur.update({"pw": ph["pw"], "app_pw": ph["app_pw"], "totp": ph["totp"], "upstreams": ph["upstreams"], "adlists": ph["adlists"]})
+    if not first and prev:
+        added = sorted(set(cur["sudo"]) - set(prev.get("sudo", [])))
+        for u in added:
+            events.append(ev("host", "sudo", f"{u} can now use sudo, which gives full control of this Pi", key=f"sudo:{u}", detail={"user": u}))
+        removed = sorted(set(prev.get("sudo", [])) - set(cur["sudo"]))
+        for u in removed:
+            events.append(ev("host", "sudo", f"{u} can no longer use sudo", key=f"sudo-off:{u}:{int(now)}", alert=False, detail={"user": u}))
+        if cur["sudoers"] != prev.get("sudoers") and not added and not removed:
+            events.append(ev("host", "sudoers", "The sudo rules in /etc/sudoers or /etc/sudoers.d changed", key=f"sudoers:{cur['sudoers']}"))
+        for user, ks in cur["keys"].items():
+            for k in sorted(set(ks) - set(prev.get("keys", {}).get(user, []))):
+                events.append(ev("host", "key", f"A new SSH key now opens the account {user}: {k}", key=f"key:{user}:{k[:60]}",
+                                 detail={"user": user, "key": k}))
+        for user, ks in prev.get("keys", {}).items():
+            for k in sorted(set(ks) - set(cur["keys"].get(user, []))):
+                events.append(ev("host", "key", f"An SSH key was taken off the account {user}: {k}", key=f"key-off:{user}:{k[:60]}:{int(now)}",
+                                 alert=False, detail={"user": user, "key": k}))
+        for k, what in (("pw", "Pi-hole's admin password"), ("app_pw", "Pi-hole's app password"), ("totp", "Pi-hole's two factor secret")):
+            if cur[k] and prev.get(k) and cur[k] != prev[k]:
+                events.append(ev("host", "pihole-pw", f"{what} changed. If nobody here changed it, someone else can now sign in to Pi-hole",
+                                 key=f"{k}:{cur[k]}"))
+        for k, tasks, what in (("adlists", {"blocklists"}, "adlists"), ("upstreams", {"proxy-servers", "failover-drill"}, "upstream DNS servers")):
+            if cur[k] is None or prev.get(k) is None or cur[k] == prev[k]:
+                continue
+            plus = sorted(set(cur[k]) - set(prev[k]))[:6]
+            minus = sorted(set(prev[k]) - set(cur[k]))[:6]
+            by = "dashboard" if dashboard_did(tasks, 1800, now) else ""
+            text = (f"Pi-hole's {what} changed" + (": added " + ", ".join(plus) if plus else "")
+                    + ("; " if plus and minus else ": " if minus else "") + ("removed " + ", ".join(minus) if minus else ""))
+            events.append(ev("host", k, text.replace(";", ","), key=f"{k}:{fp(cur[k])}", alert=not by,
+                             detail={"added": plus, "removed": minus, "by": by, "fp": fp(cur[k])}))
+    st["acct"] = cur
+    return ph
+
+
+# ---- DHCP: ask every DHCP server on the network what it would hand out
+
+def _dhcp_packet(xid, mac):
+    pkt = struct.pack("!BBBBIHHIIII", 1, 1, 6, 0, xid, 0, 0x8000, 0, 0, 0, 0) + mac + b"\0" * 10 + b"\0" * 192
+    pkt += struct.pack("!I", 0x63825363) + b"\x35\x01\x01" + b"\x37\x05\x01\x03\x06\x0f\x36" + b"\x3d\x07\x01" + mac + b"\xff"
+    return pkt
+
+
+def _dhcp_parse(data, xid):
+    if len(data) < 240 or data[0] != 2 or struct.unpack("!I", data[4:8])[0] != xid or data[236:240] != b"\x63\x82\x53\x63":
+        return None
+    opts, i = {}, 240
+    while i < len(data):
+        t = data[i]
+        if t == 255:
+            break
+        if t == 0:
+            i += 1
+            continue
+        if i + 1 >= len(data):
+            break
+        n = data[i + 1]
+        opts[t] = data[i + 2:i + 2 + n]
+        i += 2 + n
+
+    def addrs(b):
+        return [socket.inet_ntoa(b[j:j + 4]) for j in range(0, len(b) - 3, 4)]
+    return {"offered": socket.inet_ntoa(data[16:20]), "server": addrs(opts.get(54, b""))[0] if opts.get(54) else socket.inet_ntoa(data[20:24]),
+            "router": addrs(opts.get(3, b"")), "dns": addrs(opts.get(6, b"")),
+            "domain": opts.get(15, b"").decode("ascii", "replace").strip("\0"), "type": opts.get(53, b"\0")[0]}
+
+
+def dhcp_probe(iface=None, timeout=4.0, server=("255.255.255.255", 67), bind=("", 68)):
+    """Sends one DHCPDISCOVER from a made up MAC address and lists every offer. No address is ever taken, because
+    the probe never asks for the offer it gets."""
+    xid = random.getrandbits(32)
+    mac = bytes([0x02] + [random.getrandbits(8) for _ in range(5)])
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        if hasattr(socket, "SO_REUSEPORT"):
+            try:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEPORT, 1)
+            except OSError:
+                pass
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        if iface:
+            s.setsockopt(socket.SOL_SOCKET, 25, iface.encode() + b"\0")    # SO_BINDTODEVICE
+        s.bind(bind)
+        s.settimeout(0.5)
+        s.sendto(_dhcp_packet(xid, mac), server)
+        offers, end = {}, time.time() + timeout
+        while time.time() < end:
+            try:
+                data, frm = s.recvfrom(2048)
+            except socket.timeout:
+                continue
+            o = _dhcp_parse(data, xid)
+            if o and o["type"] == 2:
+                o["from"] = frm[0]
+                offers[o["server"]] = o
+        return {"ok": True, "method": "probe", "offers": list(offers.values())}
+    except OSError as e:
+        return {"ok": False, "method": "probe", "error": str(e)[:120], "offers": []}
+    finally:
+        s.close()
+
+
+def dhcp_via_ftl():
+    """Pi-hole's own scanner, when port 68 is taken by something else on this Pi."""
+    try:
+        phc = json.load(open(os.path.join(BASE, "local.json"))).get("pihole_container") or ""
+    except (OSError, ValueError):
+        phc = ""
+    cmd = (["docker", "exec", phc] if phc else []) + ["pihole-FTL", "dhcp-discover"]
+    out = sh(cmd, timeout=40)
+    offers, cur = [], None
+    for line in out.splitlines():
+        m = re.search(r"Received \d+ bytes from ([0-9.]+)", line)
+        if m:
+            cur = {"server": m.group(1), "from": m.group(1), "router": [], "dns": [], "offered": "", "domain": "", "type": 2}
+            offers.append(cur)
+            continue
+        if cur is None:
+            continue
+        m = re.search(r"(dns-server|router|server-identifier|Offered IP address|domain-name)\s*:\s*(\S+)", line, re.I)
+        if m:
+            k, v = m.group(1).lower(), m.group(2)
+            if k == "dns-server":
+                cur["dns"].append(v)
+            elif k == "router":
+                cur["router"].append(v)
+            elif k == "server-identifier":
+                cur["server"] = v
+            elif k.startswith("offered"):
+                cur["offered"] = v
+            else:
+                cur["domain"] = v
+    return {"ok": bool(out), "method": "pihole-FTL dhcp-discover", "offers": offers, "error": "" if out else "pihole-FTL gave no answer"}
+
+
+def default_route():
+    try:
+        r = json.loads(sh(["ip", "-j", "-4", "route", "show", "default"]) or "[]")
+        if r:
+            return r[0].get("dev"), r[0].get("gateway")
+    except ValueError:
+        pass
+    return None, None
+
+
+def router_adverts(iface):
+    """The DNS servers the router advertises for IPv6 (RDNSS), when rdisc6 is installed."""
+    if not iface or not shutil.which("rdisc6"):
+        return {"ok": False, "why": "rdisc6 is not installed" if iface else "no default route", "dns": [], "routers": []}
+    out = sh(["rdisc6", "-1", "-r", "2", "-w", "1500", iface], timeout=15)
+    dns = re.findall(r"Recursive DNS server\s*:\s*(\S+)", out)
+    routers = re.findall(r"from\s+(\S+)", out)
+    return {"ok": True, "dns": sorted(set(dns)), "routers": sorted(set(routers)), "seen": bool(out.strip())}
+
+
+# ---- which devices are present on the local networks, found through ARP so a device that never uses the Pis shows too
+
+def local_nets():
+    nets = []
+    try:
+        for a in json.loads(sh(["ip", "-j", "-4", "addr", "show", "up"]) or "[]"):
+            name = a.get("ifname", "")
+            if name == "lo" or name.startswith(("docker", "br-", "veth", "virbr", "tun", "wg", "tailscale", "zt")):
+                continue
+            for info in a.get("addr_info", []):
+                try:
+                    n = ipaddress.ip_interface(f"{info['local']}/{info['prefixlen']}")
+                except (KeyError, ValueError):
+                    continue
+                if n.network.is_private and n.network.prefixlen >= 22:
+                    nets.append((name, n))
+    except ValueError:
+        pass
+    return nets
+
+
+def sweep(nets, wait=3.0):
+    """Touches every address once (a UDP packet to the discard port), which makes this Pi ask over ARP who has it,
+    then reads the neighbour table. Devices that drop every packet still answer ARP."""
+    mine = {str(n.ip) for _, n in nets}
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        count = 0
+        for _, n in nets:
+            for h in n.network.hosts():
+                if count >= 2048:
+                    break
+                if str(h) in mine:
+                    continue
+                try:
+                    s.sendto(b"", (str(h), 9))
+                except OSError:
+                    pass
+                count += 1
+    finally:
+        s.close()
+    time.sleep(wait)
+    present = {}
+    try:
+        for e in json.loads(sh(["ip", "-j", "-4", "neigh", "show"]) or "[]"):
+            mac = (e.get("lladdr") or "").lower()
+            states = e.get("state") or []
+            if mac and not set(states) & {"FAILED", "INCOMPLETE"} and mac != "00:00:00:00:00:00":
+                present[mac] = e.get("dst")
+    except ValueError:
+        pass
+    return present
+
+
+def pihole_devices(phdir):
+    """Pi-hole's own network table: every device it has seen, with its first sighting and its last query here."""
+    out = {}
+    try:
+        con = sqlite3.connect(f"file:{os.path.join(phdir, 'pihole-FTL.db')}?mode=ro", uri=True, timeout=10)
+        try:
+            for nid, hw, first, lastq, numq, vendor in con.execute(
+                    "select id, hwaddr, firstSeen, lastQuery, numQueries, macVendor from network"):
+                addrs = con.execute("select ip, name from network_addresses where network_id = ? order by lastSeen desc limit 4", (nid,)).fetchall()
+                out[(hw or "").lower()] = {"first": first, "last_query": lastq, "queries": numq, "vendor": vendor or "",
+                                           "ips": [a for a, _ in addrs], "name": next((n for _, n in addrs if n), "")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        pass
+    return out
+
+
+def ev(kind, sub, text, key="", ts=None, alert=True, detail=None):
+    return {"kind": kind, "sub": sub, "text": text, "key": key or f"{sub}:{text[:60]}", "ts": int(ts or time.time()),
+            "mitre": MITRE.get(sub, []), "alert": alert, "detail": detail or {}}
+
+
+def tick(now=None):
+    now = now or time.time()
+    s = settings()
+    st = load(STATE, {})
+    first = not st
+    out = load(OUT, {"events": [], "seq": 0})
+    events = []
+    phdir = pihole_dir()
+    check_ssh(st, events, now, max(3, int(s["fail_limit"])), first)
+    ph = check_accounts(st, events, now, first, phdir)
+    net = out.get("net", {})
+    if now - st.get("net_ts", 0) >= NET_EVERY:
+        st["net_ts"] = now
+        iface, gw = default_route()
+        net = {"ts": int(now), "iface": iface, "gateway": gw}
+        if s["dhcp"]:
+            d = dhcp_probe(iface)
+            if not d["ok"] and "in use" in d.get("error", ""):
+                d = dhcp_via_ftl()
+            net["dhcp"] = d
+            net["ra"] = router_adverts(iface)
+        if s["sweep"]:
+            nets = local_nets()
+            net["nets"] = [str(n.network) for _, n in nets]
+            pres = sweep(nets)
+            seen = st.get("present", {})
+            for mac, ip in pres.items():
+                p = seen.get(mac) or {"first": int(now), "sweeps": 0}
+                p.update(ip=ip, last=int(now), sweeps=p["sweeps"] + 1)
+                seen[mac] = p
+            st["present"] = {m: p for m, p in seen.items() if now - p["last"] < 30 * 86400}
+    seq = out.get("seq", 0)
+    for e in events:
+        seq += 1
+        e["id"] = seq
+    keep = (out.get("events", []) + events)[-KEEP_EVENTS:]
+    res = {"ts": int(now), "seq": seq, "events": keep, "net": net, "baseline": st.get("baseline", int(now)),
+           "present": st.get("present", {}), "devices": pihole_devices(phdir),
+           "pihole": {"dhcp_active": ph["dhcp_active"], "special": ph["special"], "upstreams": ph["upstreams"],
+                      "adlists_fp": fp(ph["adlists"]) if ph["adlists"] is not None else None},
+           "ssh_sources": len(st.get("ssh_known", []))}
+    st.setdefault("baseline", int(now))
+    save(STATE, st, 0o600)
+    save(OUT, res, 0o644)
+    return res
+
+
+# ---- newly registered domains: a sorted file of short fingerprints, so one lookup reads a few bytes only
+
+NRD_SOURCES = {7: ["nrd7"], 14: ["nrd7", "nrd14-8"], 21: ["nrd7", "nrd14-8", "nrd21-15"], 28: ["nrd7", "nrd14-8", "nrd21-15", "nrd28-22"]}
+NRD_URL = "https://raw.githubusercontent.com/hagezi/nrd/main/domains/{}.txt"
+NRD_LINE = 17
+
+
+def nrd_key(domain):
+    return hashlib.blake2b(domain.strip().lower().encode(), digest_size=8).hexdigest()
+
+
+def nrd_refresh(days=14, fetch=None):
+    """Downloads the lists, keeps one 16 character fingerprint per domain, sorts them with the system's sort (which
+    works in small pieces, so memory stays low) and swaps the result in. About 60 MB for 14 days."""
+    import urllib.request
+    os.makedirs(NRD_DIR, mode=0o755, exist_ok=True)
+    raw = os.path.join(NRD_DIR, "keys.tmp")
+    count = 0
+    with open(raw, "w") as out:
+        for name in NRD_SOURCES.get(days, NRD_SOURCES[14]):
+            src = fetch(name) if fetch else urllib.request.urlopen(urllib.request.Request(NRD_URL.format(name), headers={"User-Agent": "DNS Pair Watch"}), timeout=120)
+            for line in src:
+                d = (line.decode("utf-8", "replace") if isinstance(line, bytes) else line).strip()
+                if d and not d.startswith(("#", "!")):
+                    out.write(nrd_key(d) + "\n")
+                    count += 1
+    if count < 1000:
+        os.remove(raw)
+        raise RuntimeError(f"only {count} domains came in, the old list stays")
+    srt = os.path.join(NRD_DIR, "keys.sorted.tmp")
+    r = subprocess.run(["sort", "-u", "-S", "32M", "-T", NRD_DIR, "-o", srt, raw], env=dict(os.environ, LC_ALL="C"), capture_output=True, timeout=1800)
+    os.remove(raw)
+    if r.returncode:
+        raise RuntimeError("sort failed: " + r.stderr.decode()[:200])
+    os.chmod(srt, 0o644)
+    os.replace(srt, os.path.join(NRD_DIR, "keys"))
+    meta = {"updated": int(time.time()), "days": days, "count": os.path.getsize(os.path.join(NRD_DIR, "keys")) // NRD_LINE,
+            "source": "hagezi/nrd, based on Stamus Labs data"}
+    save(os.path.join(NRD_DIR, "meta.json"), meta, 0o644)
+    return meta
+
+
+def main(argv):
+    cmd = argv[1] if len(argv) > 1 else "tick"
+    if cmd == "tick":
+        import fcntl
+        with open(os.path.join(BASE, "guard.lock"), "w") as lk:
+            fcntl.flock(lk, fcntl.LOCK_EX)
+            r = tick()
+        print(f"{len(r['events'])} events kept, last id {r['seq']}")
+    elif cmd == "nrd":
+        s = settings()
+        if not s["nrd"]:
+            return 0
+        meta = load(os.path.join(NRD_DIR, "meta.json"), {})
+        if len(argv) < 3 and time.time() - meta.get("updated", 0) < 20 * 3600 and meta.get("days") == s["nrd_days"]:
+            return 0
+        print(nrd_refresh(int(s["nrd_days"])))
+    elif cmd == "dhcp":
+        print(json.dumps(dhcp_probe(default_route()[0]), indent=1))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+DPW_GUARD_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_secview.py <<'DPW_SECVIEW_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""The web service's side of the security checks: reads what dpw_guard.py found as root, combines the view of every
+Pi of the installation, and decides what is worth an alert.
+
+* rogue DHCP: an answer that hands out a DNS server that is not one of the Pis, or a second DHCP server;
+* IPv6 router advertisements naming a DNS server that is not one of the Pis;
+* new devices: a MAC address Pi-hole has not seen before starts asking questions;
+* bypass: a device that is present on the network and used to ask the Pis, but has asked none of them for hours;
+* canary names: any question for a name nothing legitimate asks for.
+
+The Pis compare devices with each other through a shared pair key, set once from the Security page, so a device that
+asks only the other Pi does not look quiet."""
+import hashlib
+import hmac
+import ipaddress
+import json
+import os
+import re
+import secrets
+import time
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+GUARD = os.path.join(BASE, "guard.json")
+SETTINGS = os.path.join(BASE, "conf", "guard.json")
+KNOWN = os.path.join(BASE, "conf", "known_devices.json")
+PAIR = os.path.join(BASE, "conf", "pair.json")
+DEFAULT = {"dhcp": True, "sweep": True, "nrd": True, "nrd_days": 14, "trusted_dns": [], "fail_limit": 10, "canaries": [],
+           "quarantine_allow": [], "bypass_hours": 12, "bypass_ignore": []}
+NAME_RE = re.compile(r"(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?")
+MAC_RE = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}")
+
+
+def _load(path, default):
+    try:
+        with open(path) as f:
+            v = json.load(f)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def _save(path, obj, mode=0o600):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.chmod(tmp, mode)
+    os.replace(tmp, path)
+
+
+def guard():
+    return _load(GUARD, {})
+
+
+def settings():
+    s = json.loads(json.dumps(DEFAULT))
+    s.update({k: v for k, v in _load(SETTINGS, {}).items() if k in DEFAULT and isinstance(v, type(DEFAULT[k]))})
+    return s
+
+
+def _addrs(items, what):
+    out = []
+    for a in items or []:
+        a = str(a).strip()
+        if not a:
+            continue
+        try:
+            out.append(str(ipaddress.ip_address(a)))
+        except ValueError:
+            raise ValueError(f"{a} is not an address, in {what}")
+    return sorted(set(out))[:20]
+
+
+def _names(items, what, most=20):
+    out = []
+    for d in items or []:
+        d = str(d).strip().lower().rstrip(".")
+        if not d:
+            continue
+        if not NAME_RE.fullmatch(d) or "." not in d and what == "canary names":
+            raise ValueError(f"{d} is not a name like backup-nas.home, in {what}")
+        out.append(d)
+    return sorted(set(out))[:most]
+
+
+def clean_settings(new):
+    s = settings()
+    for k in ("dhcp", "sweep", "nrd"):
+        if k in new:
+            s[k] = bool(new[k])
+    if "nrd_days" in new:
+        s["nrd_days"] = int(new["nrd_days"]) if int(new["nrd_days"]) in (7, 14, 21, 28) else 14
+    if "fail_limit" in new:
+        s["fail_limit"] = max(3, min(100, int(new["fail_limit"])))
+    if "bypass_hours" in new:
+        s["bypass_hours"] = max(2, min(72, int(new["bypass_hours"])))
+    if "trusted_dns" in new:
+        s["trusted_dns"] = _addrs(new["trusted_dns"], "other DNS servers that are fine")
+    if "canaries" in new:
+        s["canaries"] = _names(new["canaries"], "canary names")
+    if "quarantine_allow" in new:
+        s["quarantine_allow"] = _names(new["quarantine_allow"], "the quarantine allow list")
+    if "bypass_ignore" in new:
+        s["bypass_ignore"] = sorted({m.lower() for m in new["bypass_ignore"] if isinstance(m, str) and MAC_RE.fullmatch(m.lower())})[:200]
+    return s
+
+
+def save_settings(s):
+    _save(SETTINGS, s, 0o644)     # the root side reads it too
+
+
+# ---- the pair key: lets the Pis of one installation compare devices without a person signed in
+
+def pair_key(create=False):
+    k = _load(PAIR, {}).get("key", "")
+    if not k and create:
+        k = secrets.token_hex(32)
+        _save(PAIR, {"key": k, "set": int(time.time())})
+    return k
+
+
+def set_pair_key(k):
+    if not re.fullmatch(r"[0-9a-f]{64}", k or ""):
+        raise ValueError("that is not a pair key")
+    _save(PAIR, {"key": k, "set": int(time.time())})
+
+
+def pair_fp():
+    k = pair_key()
+    return hashlib.sha256(k.encode()).hexdigest()[:8] if k else ""
+
+
+def pair_ok(given):
+    k = pair_key()
+    return bool(k) and bool(given) and hmac.compare_digest(k, given)
+
+
+def view():
+    """What this Pi shares with the other Pis: Pi-hole's device table and what the presence sweep found."""
+    g = guard()
+    return {"ts": g.get("ts"), "devices": g.get("devices", {}), "present": g.get("present", {}), "net": g.get("net", {})}
+
+
+# ---- verdicts
+
+def allowed_dns(c, s):
+    a = set(s.get("trusted_dns", []))
+    for p in c.get("pis", []):
+        if p.get("ip"):
+            a.add(p["ip"])
+    for site in c.get("sites", []):
+        if site.get("shared_ip"):
+            a.add(site["shared_ip"])
+    return a
+
+
+def dhcp_verdict(net, allowed, pihole_dhcp=False):
+    d = (net or {}).get("dhcp") or {}
+    offers = d.get("offers") or []
+    if not d.get("ok") and not offers:
+        return None
+    if not offers:
+        return (False, "No DHCP server answered the check", {"offers": 0})
+    problems = []
+    servers = sorted({o.get("server") or o.get("from") for o in offers})
+    if len(servers) > 1:
+        problems.append(f"{len(servers)} DHCP servers answer on this network ({', '.join(servers)}), so devices get their settings from "
+                        "whichever answers first")
+    for o in offers:
+        foreign = [x for x in o.get("dns") or [] if x not in allowed]
+        if foreign:
+            problems.append(f"the DHCP server {o.get('server')} hands out {', '.join(foreign)} as DNS server, which is not one of your Pis, "
+                            "so devices that use it skip Pi-hole")
+        if not o.get("dns"):
+            problems.append(f"the DHCP server {o.get('server')} hands out no DNS server at all")
+    if problems:
+        return (True, "DHCP: " + ", and ".join(problems), {"offers": len(offers), "mitre": ["T1557.003"]})
+    return (False, "DHCP hands out only your Pis as DNS servers", {"offers": len(offers)})
+
+
+def ra_verdict(net, allowed):
+    ra = (net or {}).get("ra") or {}
+    if not ra.get("ok") or not ra.get("seen"):
+        return None
+    foreign = [x for x in ra.get("dns") or [] if x not in allowed]
+    if foreign:
+        return (True, f"IPv6: the router advertises {', '.join(foreign)} as DNS server, so devices with IPv6 can skip Pi-hole. "
+                      "Switch off the DNS server option (RDNSS) for IPv6 on the router, or add the Pis' IPv6 addresses to the trusted list",
+                {"mitre": ["T1557"]})
+    return (False, "IPv6 router advertisements name no other DNS server", {})
+
+
+def merge(views):
+    """One entry per MAC address across every Pi."""
+    out = {}
+    for v in views:
+        if not v:
+            continue
+        for mac, d in (v.get("devices") or {}).items():
+            if not MAC_RE.fullmatch(mac or ""):
+                continue
+            m = out.setdefault(mac, {"mac": mac, "name": "", "vendor": "", "ips": [], "queries": 0, "last_query": 0, "first": None,
+                                     "present_last": 0, "present_first": None, "sweeps": 0})
+            m["queries"] += d.get("queries") or 0
+            m["last_query"] = max(m["last_query"], d.get("last_query") or 0)
+            if d.get("first"):
+                m["first"] = min(m["first"] or d["first"], d["first"])
+            m["name"] = m["name"] or d.get("name") or ""
+            m["vendor"] = m["vendor"] or d.get("vendor") or ""
+            m["ips"] = sorted(set(m["ips"]) | set(d.get("ips") or []))[:4]
+        for mac, p in (v.get("present") or {}).items():
+            if not MAC_RE.fullmatch(mac or ""):
+                continue
+            m = out.setdefault(mac, {"mac": mac, "name": "", "vendor": "", "ips": [], "queries": 0, "last_query": 0, "first": None,
+                                     "present_last": 0, "present_first": None, "sweeps": 0})
+            m["present_last"] = max(m["present_last"], p.get("last") or 0)
+            pf = p.get("first")
+            if pf:
+                m["present_first"] = min(m["present_first"], pf) if m["present_first"] else pf
+            m["sweeps"] = max(m["sweeps"], p.get("sweeps") or 0)
+            if p.get("ip") and p["ip"] not in m["ips"]:
+                m["ips"] = (m["ips"] + [p["ip"]])[:4]
+    return out
+
+
+def new_devices(merged, now, path=KNOWN):
+    """Devices that started asking the Pis since the last look. The first look only learns what is there."""
+    st = _load(path, {})
+    first = not st.get("macs")
+    known = st.get("macs", {})
+    found = []
+    for mac, d in merged.items():
+        if d["queries"] <= 0 or mac in known:
+            continue
+        known[mac] = int(now)
+        if not first:
+            found.append(d)
+    _save(path, {"since": st.get("since", int(now)), "macs": known}, 0o600)
+    return found
+
+
+def bypass(merged, s, exclude_ips, now):
+    """(suspects, never): devices present now that used to ask the Pis and have stopped, and devices present for a while
+    that never asked them at all."""
+    hours = s.get("bypass_hours", 12)
+    ignore = set(s.get("bypass_ignore", []))
+    suspects, never = [], []
+    for mac, d in merged.items():
+        if mac in ignore or set(d["ips"]) & exclude_ips:
+            continue
+        here = d["present_last"] and now - d["present_last"] < 45 * 60
+        settled = d["sweeps"] >= 4 and d["present_first"] and now - d["present_first"] >= hours * 3600
+        if not (here and settled):
+            continue
+        if d["queries"] >= 50 and d["last_query"] and hours * 3600 <= now - d["last_query"] <= 30 * 86400:
+            suspects.append(d)
+        elif d["queries"] == 0:
+            never.append(d)
+    return sorted(suspects, key=lambda d: d["last_query"]), sorted(never, key=lambda d: d["ips"])
+
+
+def label(d):
+    n = d.get("name") or d.get("vendor") or "a device"
+    ip = (d.get("ips") or [""])[0]
+    return f"{n} ({ip}, {d['mac']})" if ip else f"{n} ({d['mac']})"
+
+
+def conditions(c, me_name, views, s, now, reporter, guard_events):
+    """The alert engine's extra conditions and events. reporter is True on the one Pi that reports network wide
+    findings, so one problem gives one message."""
+    cond, events = {}, []
+    g = views[0] if views else {}
+    allowed = allowed_dns(c, s)
+    pihole_dhcp = bool(((guard().get("pihole") or {}).get("dhcp_active")))
+    if reporter:
+        v = dhcp_verdict((g or {}).get("net"), allowed, pihole_dhcp)
+        if v:
+            cond["dhcp"] = (v[0], v[1], False, v[2])
+        v = ra_verdict((g or {}).get("net"), allowed)
+        if v:
+            cond["dhcp:ra"] = (v[0], v[1], False, v[2])
+        merged = merge(views)
+        for d in new_devices(merged, now):
+            events.append(("device", f"A device not seen here before started using the Pis: {label(d)}"
+                                     + (f", made by {d['vendor']}" if d.get("vendor") and d["vendor"] != d.get("name") else ""),
+                           d["mac"], {"mitre": ["T1200"], "mac": d["mac"], "ip": (d["ips"] or [""])[0]}))
+        exclude = set(allowed)
+        gw = ((g or {}).get("net") or {}).get("gateway")
+        if gw:
+            exclude.add(gw)
+        sus, _never = bypass(merged, s, exclude, now)
+        if sus:
+            text = (f"{len(sus)} device{'s' if len(sus) > 1 else ''} on the network stopped asking the Pis: "
+                    + ", ".join(f"{label(d)}, last question {int((now - d['last_query']) // 3600)} hours ago" for d in sus[:5])
+                    + ". They probably use another DNS server or DNS over HTTPS now")
+            if cond.get("dhcp", (False,))[0]:
+                text += ", and DHCP hands out another DNS server, see the DHCP alert"
+            cond["bypass"] = (True, text, False, {"mitre": ["T1572"]})
+        else:
+            cond["bypass"] = (False, "Every device present asks the Pis again", False, {})
+    for e in guard_events:
+        if not e.get("alert") or now - e.get("ts", 0) > 86400:
+            continue
+        mit = e.get("mitre") or []
+        events.append(("host", f"{me_name}: {e['text']}" + (f" (MITRE ATT&CK {', '.join(mit)})" if mit else ""), e.get("key") or e.get("id"),
+                       {"mitre": mit}))
+    return cond, events
+
+
+def canary_events(me_name, hits):
+    out = []
+    for ts, client, domain in hits:
+        out.append(("canary", f"{me_name}: the device {client} asked for the canary name {domain} at "
+                              f"{time.strftime('%H:%M', time.localtime(ts))}. Nothing legitimate asks for it, so something on that "
+                              "device is looking around your network (MITRE ATT&CK T1018)",
+                    f"{client}:{domain}:{int(ts) // 3600}", {"mitre": ["T1018"], "ip": client, "domain": domain}))
+    return out
+DPW_SECVIEW_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_siem.py <<'DPW_SIEM_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""Feeds a SIEM: every audit entry, every alert and every finding, as one JSON shape.
+
+Three ways out, any combination:
+* syslog (RFC 5424) to Wazuh, Splunk, Graylog or Elastic, with the message as JSON or as CEF;
+* Splunk's HTTP Event Collector (HEC);
+* a JSON lines file on the Pi, for a Wazuh or Elastic agent installed there to collect.
+
+Nothing here ever holds up the dashboard: HEC goes through a small queue in the background, syslog has a short
+timeout, and a full queue drops the oldest events rather than waiting."""
+import collections
+import datetime
+import json
+import os
+import socket
+import ssl
+import threading
+import time
+import urllib.request
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+EVENTS_DIR = os.path.join(BASE, "events")
+EVENTS_FILE = os.path.join(EVENTS_DIR, "events.jsonl")
+STATE = os.path.join(BASE, "conf", "siem_state.json")
+MAX_FILE = 10 * 1024 * 1024
+VERSION = "?"
+
+# severity (0 to 10, as CEF counts) and MITRE ATT&CK techniques for every kind of alert
+KINDS = {
+    "dns": (8, []), "peer": (7, []), "vip": (4, []), "hot": (6, []), "sync": (5, []), "storage": (6, []), "maint": (3, []),
+    "cert": (5, []), "gravity": (4, []), "fleet": (6, []),
+    "threat": (8, []), "nrd": (5, ["T1583.001"]), "canary": (9, ["T1018"]), "host": (8, []), "dhcp": (8, ["T1557.003"]),
+    "ra": (6, ["T1557"]), "device": (4, ["T1200"]), "bypass": (6, ["T1572"]), "scan": (5, ["T1595"]),
+}
+DEFAULT = {"format": "json", "findings": True, "jsonfile": False,
+           "hec": {"on": False, "url": "", "token": "", "verify": True}}
+
+
+def settings(integ):
+    s = json.loads(json.dumps(DEFAULT))
+    got = (integ or {}).get("siem") or {}
+    if got.get("format") in ("json", "cef"):
+        s["format"] = got["format"]
+    for k in ("findings", "jsonfile"):
+        if k in got:
+            s[k] = bool(got[k])
+    h = got.get("hec") or {}
+    s["hec"].update({k: h[k] for k in ("on", "url", "token", "verify") if k in h})
+    return s
+
+
+def event(kind, text, host, ts=None, typ="alert", key="", mitre=None, severity=None, extra=None):
+    sev, mit = KINDS.get(kind, (5, []))
+    e = {"ts": int(ts or time.time()), "host": host, "source": "dnspairwatch", "type": typ, "kind": kind,
+         "severity": sev if severity is None else severity, "text": text, "key": key or kind,
+         "mitre": sorted(set((mitre or []) + mit)), "version": VERSION}
+    if extra:
+        e.update({k: v for k, v in extra.items() if k not in e})
+    return e
+
+
+# ---- CEF: https://www.microfocus.com/documentation/arcsight/ (Common Event Format, version 0)
+
+def _cef_h(v):
+    return str(v).replace("\\", "\\\\").replace("|", "\\|").replace("\r", " ").replace("\n", " ")
+
+
+def _cef_x(v):
+    return str(v).replace("\\", "\\\\").replace("=", "\\=").replace("\r", "\\r").replace("\n", "\\n")
+
+
+def cef(e):
+    sig = f"{e['type']}.{e['kind']}"
+    ext = {"rt": e["ts"] * 1000, "dvchost": e["host"], "cat": e["kind"], "msg": e["text"][:1000]}
+    if e.get("ip"):
+        ext["src"] = e["ip"]
+    if e.get("user"):
+        ext["suser"] = e["user"]
+    if e.get("result"):
+        ext["outcome"] = e["result"]
+    if e.get("mitre"):
+        ext["cs1Label"], ext["cs1"] = "mitreAttack", ",".join(e["mitre"])
+    if e.get("domain"):
+        ext["cs2Label"], ext["cs2"] = "domain", e["domain"]
+    if e.get("key"):
+        ext["cs3Label"], ext["cs3"] = "key", e["key"]
+    head = "|".join(_cef_h(x) for x in ("CEF:0", "John Zeppos", "DNS Pair Watch", e.get("version", "?"), sig, e["text"][:120], e["severity"]))
+    return head + "|" + " ".join(f"{k}={_cef_x(v)}" for k, v in ext.items())
+
+
+def syslog_line(e, fmt):
+    pri = 16 * 8 + (4 if e["severity"] >= 7 else 5 if e["severity"] >= 5 else 6)
+    ts = datetime.datetime.fromtimestamp(e["ts"]).astimezone().isoformat()
+    body = cef(e) if fmt == "cef" else json.dumps(e, sort_keys=True, ensure_ascii=False)
+    return f"<{pri}>1 {ts} {e['host']} dnspairwatch - {e['type']}.{e['kind']} - {body}"
+
+
+def send_syslog(sl, line):
+    try:
+        if sl.get("proto") == "tcp":
+            with socket.create_connection((sl["host"], int(sl.get("port", 514))), timeout=3) as s:
+                data = line.encode()
+                s.sendall(str(len(data)).encode() + b" " + data)
+        else:
+            fam, _, _, _, addr = socket.getaddrinfo(sl["host"], int(sl.get("port", 514)), type=socket.SOCK_DGRAM)[0]
+            with socket.socket(fam, socket.SOCK_DGRAM) as s:
+                s.sendto(line.encode()[:8000], addr)
+        return None
+    except (OSError, ValueError) as e:
+        return str(e)[:200]
+
+
+def write_file(e):
+    try:
+        os.makedirs(EVENTS_DIR, mode=0o755, exist_ok=True)
+        if os.path.exists(EVENTS_FILE) and os.path.getsize(EVENTS_FILE) > MAX_FILE:
+            if os.path.exists(EVENTS_FILE + ".1"):
+                os.replace(EVENTS_FILE + ".1", EVENTS_FILE + ".2")
+            os.replace(EVENTS_FILE, EVENTS_FILE + ".1")
+        with open(EVENTS_FILE, "a") as f:
+            f.write(json.dumps(e, sort_keys=True, ensure_ascii=False) + "\n")
+        os.chmod(EVENTS_FILE, 0o644)
+    except OSError:
+        pass
+
+
+# ---- Splunk HTTP Event Collector, sent in batches from a background thread
+
+_q = collections.deque(maxlen=2000)
+_cv = threading.Condition()
+_hec_state = {"error": None, "sent": 0, "thread": None, "conf": None}
+
+
+def _hec_post(conf, batch):
+    url = conf["url"].rstrip("/")
+    if not url.endswith("/services/collector/event") and not url.endswith("/services/collector"):
+        url += "/services/collector/event"
+    body = "\n".join(json.dumps({"time": e["ts"], "host": e["host"], "source": "dnspairwatch", "sourcetype": "dnspairwatch:json",
+                                 "event": e}, ensure_ascii=False) for e in batch).encode()
+    req = urllib.request.Request(url, data=body, method="POST", headers={"Authorization": "Splunk " + conf["token"],
+                                                                          "Content-Type": "application/json"})
+    ctx = ssl.create_default_context()
+    if not conf.get("verify", True):
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+    with urllib.request.urlopen(req, timeout=10, context=ctx if url.startswith("https") else None) as r:
+        r.read(500)
+
+
+def _hec_loop():
+    while True:
+        with _cv:
+            while not _q:
+                _cv.wait()
+            batch = [_q.popleft() for _ in range(min(len(_q), 100))]
+            conf = _hec_state["conf"]
+        if not conf or not conf.get("on") or not conf.get("url") or not conf.get("token"):
+            continue
+        for attempt in range(3):
+            try:
+                _hec_post(conf, batch)
+                _hec_state["error"], _hec_state["sent"] = None, _hec_state["sent"] + len(batch)
+                break
+            except Exception as ex:
+                _hec_state["error"] = str(ex)[:200]
+                time.sleep(2 * (attempt + 1))
+
+
+def hec_queue(conf, e):
+    with _cv:
+        _hec_state["conf"] = conf
+        if _hec_state["thread"] is None:
+            _hec_state["thread"] = threading.Thread(target=_hec_loop, daemon=True)
+            _hec_state["thread"].start()
+        _q.append(e)
+        _cv.notify()
+
+
+def hec_test(conf, host):
+    try:
+        _hec_post(conf, [event("scan", "DNS Pair Watch test event", host, typ="test")])
+        return None
+    except Exception as ex:
+        return str(ex)[:200]
+
+
+def emit(integ, e):
+    """Sends one event every way that is switched on. Audit entries go by syslog whenever syslog is on; alerts and
+    findings only when the findings switch is on too."""
+    s = settings(integ)
+    sl = (integ or {}).get("syslog") or {}
+    if e["type"] != "audit" and not s["findings"]:
+        return
+    if sl.get("on") and sl.get("host"):
+        send_syslog(sl, syslog_line(e, s["format"]))
+    if s["hec"].get("on") and s["hec"].get("url") and s["hec"].get("token"):
+        hec_queue(s["hec"], e)
+    if s["jsonfile"]:
+        write_file(e)
+
+
+def feed(integ, host, cond, events, now=None, state_path=STATE):
+    """Turns the alert engine's conditions and events into SIEM events, each once: a condition when it starts and
+    when it ends, an event the first time its key is seen."""
+    now = now or time.time()
+    s = settings(integ)
+    if not s["findings"]:
+        return []
+    try:
+        with open(state_path) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {"cond": {}, "seen": {}}
+    out = []
+    for k, v in cond.items():
+        bad, text = bool(v[0]), v[1]
+        meta = v[3] if len(v) > 3 and isinstance(v[3], dict) else {}
+        if bad != bool(st["cond"].get(k)):
+            kind = k.split(":")[0]
+            out.append(event(kind, text if bad else "back to normal: " + text, host, now, typ="alert" if bad else "resolved", key=k,
+                             mitre=meta.get("mitre"), severity=None if bad else 1, extra={x: meta[x] for x in ("ip", "domain") if x in meta}))
+            st["cond"][k] = bad
+    for ev in events:
+        kind, text = ev[0], ev[1]
+        key = f"{kind}:{ev[2] if len(ev) > 2 else text}"
+        if key in st["seen"]:
+            continue
+        meta = ev[3] if len(ev) > 3 and isinstance(ev[3], dict) else {}
+        st["seen"][key] = now
+        out.append(event(kind, text, host, now, typ=meta.get("type", "alert"), key=key, mitre=meta.get("mitre"),
+                         extra={x: meta[x] for x in ("ip", "domain", "mac") if x in meta}))
+    st["seen"] = {k: t for k, t in st["seen"].items() if now - t < 30 * 86400}
+    tmp = state_path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f)
+    os.replace(tmp, state_path)
+    for e in out:
+        emit(integ, e)
+    return out
+
+
+def from_audit(a):
+    """An audit entry as a SIEM event."""
+    bad = a.get("result") in ("failed", "locked", "refused", "held")
+    sev = 6 if bad else 2
+    if a.get("event", "").startswith(("login", "mfa", "user", "password")) and bad:
+        sev = 7
+    e = event("audit", f"{a.get('event')} {a.get('result')}: {a.get('detail', '')}".strip(), a.get("host", ""), a.get("ts"), typ="audit",
+              key=a.get("event", ""), severity=sev, extra={"event": a.get("event"), "result": a.get("result"), "user": a.get("user"),
+                                                          "ip": a.get("ip"), "target": a.get("target"), "seq": a.get("seq")})
+    if a.get("event", "").startswith("login") and bad:
+        e["mitre"] = ["T1110"]
+    return e
+DPW_SIEM_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_respond.py <<'DPW_RESPOND_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""Changes Pi-hole on the dashboard's request, as root, from action.sh:
+
+* quarantine: puts one device into a Pi-hole group of its own where every name is blocked except a short allow list,
+  and takes it out again, back into exactly the groups it was in before;
+* blocklists: adds or removes the curated threat intelligence and encrypted DNS lists, then updates gravity;
+* special-domains: switches on Pi-hole's own answers that stop Firefox, iCloud Private Relay and Windows or Android
+  from quietly using another resolver.
+
+Every change is written to Pi-hole's gravity database the way Pi-hole's own web interface does it, followed by
+pihole reloadlists, so DNS keeps answering throughout."""
+import json
+import os
+import re
+import sqlite3
+import subprocess
+import sys
+import time
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+QFILE = os.path.join(BASE, "quarantine.json")
+GROUP = "dpw_quarantine"
+TAG = "DNS Pair Watch quarantine"
+LIST_TAG = "DNS Pair Watch: "
+MAC_RE = re.compile(r"([0-9a-f]{2}:){5}[0-9a-f]{2}")
+IP_RE = re.compile(r"[0-9a-fA-F.:]{3,45}")
+
+# the lists offered on the Security page. HaGeZi's Threat Intelligence Feeds gather abuse.ch, phishing, scam and
+# malware feeds into one maintained list; mini suits a Pi 3 or Zero 2 W, medium is the usual choice.
+BLOCKLISTS = {
+    "tif-mini": ("HaGeZi Threat Intelligence Feeds, mini", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.mini.txt"),
+    "tif-medium": ("HaGeZi Threat Intelligence Feeds, medium", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt"),
+    "tif": ("HaGeZi Threat Intelligence Feeds, full", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt"),
+    "doh": ("HaGeZi encrypted DNS servers (DoH, DoT, DoQ)", "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"),
+}
+SPECIAL = ("mozillaCanary", "iCloudPrivateRelay", "designatedResolver")
+
+
+def local():
+    try:
+        return json.load(open(os.path.join(BASE, "local.json")))
+    except (OSError, ValueError):
+        return {}
+
+
+def container():
+    c = local().get("pihole_container") or ""
+    return c if re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,62}", c) else ""
+
+
+def pihole_dir():
+    phc = container()
+    if phc:
+        d = subprocess.run(["docker", "inspect", "-f", '{{range .Mounts}}{{if eq .Destination "/etc/pihole"}}{{.Source}}{{end}}{{end}}', phc],
+                           capture_output=True, text=True).stdout.strip()
+        if d:
+            return d
+    return os.environ.get("DPW_PIHOLE_DIR") or "/etc/pihole"
+
+
+def pihole(*args, timeout=900):
+    phc = container()
+    cmd = (["docker", "exec", phc] if phc else []) + ["pihole", *args]
+    if os.environ.get("DPW_NO_PIHOLE"):
+        return 0, ""
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    return r.returncode, (r.stdout + r.stderr)[-2000:]
+
+
+def ftl_config(key, value):
+    phc = container()
+    cmd = (["docker", "exec", phc] if phc else []) + ["pihole-FTL", "--config", key, value]
+    if os.environ.get("DPW_NO_PIHOLE"):
+        return 0, ""
+    r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+    return r.returncode, (r.stdout + r.stderr)[-500:]
+
+
+def db():
+    con = sqlite3.connect(os.path.join(pihole_dir(), "gravity.db"), timeout=30)
+    con.execute("pragma foreign_keys = on")
+    return con
+
+
+def load_q():
+    try:
+        with open(QFILE) as f:
+            v = json.load(f)
+        return v if isinstance(v, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def save_q(q):
+    tmp = QFILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(q, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, QFILE)
+
+
+def _group(con):
+    r = con.execute('select id from "group" where name = ?', (GROUP,)).fetchone()
+    if r:
+        con.execute('update "group" set enabled = 1 where id = ?', (r[0],))
+        return r[0]
+    con.execute('insert into "group" (enabled, name, description) values (1, ?, ?)', (GROUP, TAG + ": every name blocked except the allow list"))
+    return con.execute('select id from "group" where name = ?', (GROUP,)).fetchone()[0]
+
+
+def _entry(con, gid, kind, domain, added):
+    """One allow or block entry that belongs to the quarantine group. An entry that already exists keeps its other
+    groups, and only the link to the quarantine group is recorded for undoing."""
+    r = con.execute("select id from domainlist where domain = ? and type = ?", (domain, kind)).fetchone()
+    if r:
+        eid = r[0]
+        if not con.execute("select 1 from domainlist_by_group where domainlist_id = ? and group_id = ?", (eid, gid)).fetchone():
+            con.execute("insert into domainlist_by_group (domainlist_id, group_id) values (?, ?)", (eid, gid))
+            added.append(["link", eid])
+        return eid
+    con.execute("insert into domainlist (type, domain, enabled, comment) values (?, ?, 1, ?)", (kind, domain, TAG))
+    eid = con.execute("select id from domainlist where domain = ? and type = ?", (domain, kind)).fetchone()[0]
+    # Pi-hole links every new entry to the Default group by itself, which would block that group too
+    con.execute("delete from domainlist_by_group where domainlist_id = ?", (eid,))
+    con.execute("insert into domainlist_by_group (domainlist_id, group_id) values (?, ?)", (eid, gid))
+    added.append(["entry", eid])
+    return eid
+
+
+def quarantine_add(client, label, allow, user):
+    client = client.lower()
+    if not (MAC_RE.fullmatch(client) or IP_RE.fullmatch(client)):
+        return False, "not a MAC or IP address"
+    q = load_q()
+    if client in q:
+        return True, f"{label or client} is already in quarantine"
+    con = db()
+    try:
+        with con:
+            gid = _group(con)
+            undo = {"entries": [], "client_new": False, "groups": []}
+            _entry(con, gid, 3, ".*", undo["entries"])                     # block every name (a regex)
+            for d in allow:
+                _entry(con, gid, 0, d, undo["entries"])                   # an exact allow wins over a regex block
+            r = con.execute("select id from client where ip = ?", (client,)).fetchone()
+            if r:
+                cid = r[0]
+                undo["groups"] = [g for (g,) in con.execute("select group_id from client_by_group where client_id = ?", (cid,))]
+            else:
+                con.execute("insert into client (ip, comment) values (?, ?)", (client, TAG))
+                cid = con.execute("select id from client where ip = ?", (client,)).fetchone()[0]
+                undo["client_new"] = True
+            con.execute("delete from client_by_group where client_id = ?", (cid,))
+            con.execute("insert into client_by_group (client_id, group_id) values (?, ?)", (cid, gid))
+            undo["client_id"] = cid
+    finally:
+        con.close()
+    q[client] = {"label": label, "since": int(time.time()), "by": user, "allow": allow, "undo": undo}
+    save_q(q)
+    rc, out = pihole("reloadlists", timeout=120)
+    return rc == 0, f"{label or client} is in quarantine, every name it asks for is blocked" + ("" if rc == 0 else ", but pihole reloadlists failed: " + out[-200:])
+
+
+def quarantine_remove(client):
+    client = client.lower()
+    q = load_q()
+    item = q.get(client)
+    if not item:
+        return True, f"{client} is not in quarantine"
+    undo = item.get("undo", {})
+    con = db()
+    try:
+        with con:
+            gid = con.execute('select id from "group" where name = ?', (GROUP,)).fetchone()
+            gid = gid[0] if gid else None
+            cid = undo.get("client_id")
+            if cid is not None:
+                if undo.get("client_new"):
+                    con.execute("delete from client where id = ? and comment = ?", (cid, TAG))
+                else:
+                    con.execute("delete from client_by_group where client_id = ?", (cid,))
+                    for g in undo.get("groups") or [0]:
+                        con.execute("insert or ignore into client_by_group (client_id, group_id) values (?, ?)", (cid, g))
+            # the shared block and allow entries stay while another device is still in quarantine
+            if len(q) == 1 and gid is not None:
+                for kind, eid in sorted({tuple(e) for d in q.values() for e in d.get("undo", {}).get("entries", [])}):
+                    if kind == "entry":
+                        con.execute("delete from domainlist where id = ? and comment = ?", (eid, TAG))
+                    else:
+                        con.execute("delete from domainlist_by_group where domainlist_id = ? and group_id = ?", (eid, gid))
+                con.execute('delete from "group" where id = ?', (gid,))
+    finally:
+        con.close()
+    del q[client]
+    if q:
+        # entries the device that just left had created now belong to a device still inside
+        first = next(iter(q))
+        q[first].setdefault("undo", {}).setdefault("entries", [])
+        known = {tuple(e) for e in q[first]["undo"]["entries"]}
+        for e in undo.get("entries", []):
+            if tuple(e) not in known:
+                q[first]["undo"]["entries"].append(e)
+    save_q(q)
+    rc, out = pihole("reloadlists", timeout=120)
+    return rc == 0, f"{item.get('label') or client} is out of quarantine and back in its groups" + ("" if rc == 0 else ", but pihole reloadlists failed")
+
+
+def blocklist(op, lid):
+    if lid not in BLOCKLISTS:
+        return False, "unknown list"
+    name, url = BLOCKLISTS[lid]
+    con = db()
+    try:
+        with con:
+            have = con.execute("select id from adlist where address = ?", (url,)).fetchone()
+            if op == "add":
+                if have:
+                    con.execute("update adlist set enabled = 1 where id = ?", (have[0],))
+                elif "type" in {r[1] for r in con.execute("pragma table_info(adlist)")}:
+                    con.execute("insert into adlist (address, enabled, comment, type) values (?, 1, ?, 0)", (url, LIST_TAG + name))
+                else:
+                    con.execute("insert into adlist (address, enabled, comment) values (?, 1, ?)", (url, LIST_TAG + name))
+            elif have:
+                con.execute("delete from adlist where id = ?", (have[0],))
+    finally:
+        con.close()
+    rc, out = pihole("-g", timeout=1800)
+    verb = "added" if op == "add" else "removed"
+    return rc == 0, f"{name} {verb}" + (", gravity updated" if rc == 0 else ", but the gravity update failed: " + out[-200:])
+
+
+def blocklist_state():
+    try:
+        con = sqlite3.connect(f"file:{os.path.join(pihole_dir(), 'gravity.db')}?mode=ro", uri=True, timeout=10)
+        try:
+            rows = {a: (e, n) for a, e, n in con.execute("select address, enabled, number from adlist")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return {}
+    return {k: {"on": bool(rows[u][0]), "domains": rows[u][1]} for k, (_, u) in BLOCKLISTS.items() if u in rows}
+
+
+def special(name):
+    if name not in SPECIAL:
+        return False, "unknown setting"
+    rc, out = ftl_config(f"dns.specialDomains.{name}", "true")
+    return rc == 0, f"dns.specialDomains.{name} switched on" + ("" if rc == 0 else ": " + out)
+
+
+def main(argv):
+    req = json.loads(argv[1]) if len(argv) > 1 else {}
+    op = req.get("op", "")
+    try:
+        if op == "q-add":
+            allow = [d for d in req.get("allow", []) if isinstance(d, str) and re.fullmatch(r"[a-z0-9._-]{1,253}", d)][:20]
+            ok, note = quarantine_add(req.get("client", ""), str(req.get("label", ""))[:80], allow, str(req.get("user", ""))[:40])
+        elif op == "q-remove":
+            ok, note = quarantine_remove(req.get("client", ""))
+        elif op == "q-release-all":
+            res = [quarantine_remove(k) for k in list(load_q())]
+            ok, note = all(r[0] for r in res), f"{len(res)} device{'' if len(res) == 1 else 's'} out of quarantine"
+        elif op in ("list-add", "list-remove"):
+            ok, note = blocklist(op[5:], req.get("list", ""))
+        elif op == "special":
+            ok, note = special(req.get("name", ""))
+        elif op == "state":
+            print(json.dumps({"lists": blocklist_state(), "quarantine": load_q()}))
+            return 0
+        else:
+            ok, note = False, "unknown request"
+    except (sqlite3.Error, OSError, subprocess.SubprocessError) as e:
+        ok, note = False, f"Pi-hole's database could not be changed: {e}"[:300]
+    print(json.dumps({"ok": ok, "note": note}))
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
+DPW_RESPOND_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_scan.py <<'DPW_SCAN_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""Vulnerability scan of your own local networks with nmap, started from the Security page and run as root.
+
+Limits that cannot be switched off: only private IPv4 ranges (10/8, 172.16/12, 192.168/16), no range wider than a /20,
+at most 4096 addresses in one scan, a gentle pace, and nothing at all without the owner's recorded statement that they
+own every device there or have written permission to scan them. Scanning networks or devices you do not own or
+manage is against the law in many countries."""
+import ipaddress
+import json
+import os
+import pwd
+import re
+import shutil
+import subprocess
+import sys
+import time
+import xml.etree.ElementTree as ET
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+DIR = os.path.join(BASE, "scan")
+CONF = os.path.join(BASE, "conf", "scan.json")
+STATE = os.path.join(DIR, "state.json")
+RESULT = os.path.join(DIR, "result.json")
+PRIVATE = [ipaddress.ip_network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")]
+MAX_ADDRESSES = 4096
+
+# open ports worth a look on a home or small office network, and why
+RISKY = {
+    21: "FTP sends passwords in clear text", 23: "Telnet sends passwords in clear text and is a favourite of botnets",
+    53: "answers DNS itself, so devices pointed at it go around Pi-hole", 69: "TFTP has no passwords at all",
+    111: "RPC portmapper, rarely needed and often abused", 135: "Windows RPC open to the network", 139: "old NetBIOS file sharing",
+    445: "Windows file sharing (SMB) open to the network", 512: "rexec, a remote shell without encryption",
+    513: "rlogin, a remote login without encryption", 514: "rsh, a remote shell without encryption",
+    1433: "Microsoft SQL Server open to the network", 1883: "MQTT without TLS, messages and passwords travel in clear text",
+    2049: "NFS file sharing open to the network", 2375: "Docker API without TLS gives full control of the machine",
+    3306: "MySQL or MariaDB open to the network", 3389: "Remote Desktop open to the network", 5432: "PostgreSQL open to the network",
+    5555: "Android debug bridge, full control of the device", 5900: "VNC remote control, often without a strong password",
+    6379: "Redis, usually without a password", 8291: "MikroTik Winbox management", 9200: "Elasticsearch, often without a password",
+    11211: "memcached, often abused for attacks", 27017: "MongoDB, often without a password",
+}
+
+
+def load(path, default):
+    try:
+        with open(path) as f:
+            v = json.load(f)
+        return v if isinstance(v, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def save(path, obj, owner="nobody"):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(obj, f)
+    os.chmod(tmp, 0o640)
+    try:
+        u = pwd.getpwnam(owner)
+        os.chown(tmp, 0, u.pw_gid)
+    except (KeyError, OSError):
+        os.chmod(tmp, 0o644)
+    os.replace(tmp, path)
+
+
+def check_targets(nets):
+    """Returns (list of networks, None) or (None, why not)."""
+    out, total = [], 0
+    for n in nets:
+        try:
+            net = ipaddress.ip_network(str(n).strip(), strict=False)
+        except ValueError:
+            return None, f"{n} is not a network like 192.168.2.0/24"
+        if net.version != 4 or not any(net.subnet_of(p) for p in PRIVATE):
+            return None, f"{net} is not a private IPv4 range, only 10.0.0.0/8, 172.16.0.0/12 and 192.168.0.0/16 can be scanned"
+        if net.prefixlen < 20:
+            return None, f"{net} is wider than a /20, split it into the networks you really use"
+        if net not in out:
+            out.append(net)
+            total += net.num_addresses
+    if not out:
+        return None, "no network to scan"
+    if total > MAX_ADDRESSES:
+        return None, f"{total} addresses is more than the {MAX_ADDRESSES} one scan may cover"
+    return out, None
+
+
+def auto_targets():
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import dpw_guard
+    return [str(n.network) for _, n in dpw_guard.local_nets()]
+
+
+def parse(xml_text, pis=()):
+    hosts = []
+    root = ET.fromstring(xml_text)
+    for h in root.findall("host"):
+        if (h.find("status") is not None and h.find("status").get("state") != "up"):
+            continue
+        addr = mac = vendor = ""
+        for a in h.findall("address"):
+            if a.get("addrtype") == "ipv4":
+                addr = a.get("addr", "")
+            elif a.get("addrtype") == "mac":
+                mac, vendor = a.get("addr", "").lower(), a.get("vendor", "")
+        name = next((n.get("name", "") for n in h.findall("hostnames/hostname")), "")
+        ports = []
+        for p in h.findall("ports/port"):
+            st = p.find("state")
+            if st is None or st.get("state") != "open":
+                continue
+            num = int(p.get("portid", 0))
+            svc = p.find("service")
+            item = {"port": num, "proto": p.get("protocol", "tcp"), "service": svc.get("name", "") if svc is not None else "",
+                    "product": " ".join(x for x in ((svc.get("product", ""), svc.get("version", "")) if svc is not None else ()) if x).strip(),
+                    "risk": "", "cves": []}
+            if num in RISKY and not (num == 53 and addr in pis):
+                item["risk"] = RISKY[num]
+            for sc in p.findall("script"):
+                if sc.get("id") != "vulners":
+                    continue
+                for t in sc.iter("table"):
+                    e = {x.get("key"): (x.text or "") for x in t.findall("elem")}
+                    if e.get("type") == "cve" and e.get("id"):
+                        try:
+                            cvss = float(e.get("cvss") or 0)
+                        except ValueError:
+                            cvss = 0.0
+                        item["cves"].append({"id": e["id"], "cvss": cvss, "exploit": e.get("is_exploit") == "true"})
+            item["cves"] = sorted({c["id"]: c for c in item["cves"]}.values(), key=lambda c: -c["cvss"])[:10]
+            ports.append(item)
+        hosts.append({"ip": addr, "mac": mac, "vendor": vendor, "name": name, "ports": ports,
+                      "findings": sum(1 for p in ports if p["risk"]) + sum(1 for p in ports for c in p["cves"] if c["cvss"] >= 7)})
+    hosts.sort(key=lambda x: tuple(int(p) for p in x["ip"].split(".")) if re.fullmatch(r"[\d.]+", x["ip"]) else (999,))
+    return hosts
+
+
+def run():
+    conf = load(CONF, {})
+    os.makedirs(DIR, mode=0o755, exist_ok=True)
+    start = int(time.time())
+
+    def state(**kw):
+        save(STATE, dict({"state": "running", "started": start}, **kw))
+    if not (conf.get("consent") or {}).get("user"):
+        state(state="refused", finished=int(time.time()), note="nobody has confirmed owning these networks yet")
+        return 1
+    nets, why = check_targets(conf.get("targets") or auto_targets())
+    if why:
+        state(state="refused", finished=int(time.time()), note=why)
+        return 1
+    if not shutil.which("nmap"):
+        state(note="installing nmap")
+        subprocess.run(["apt-get", "install", "-y", "nmap"], capture_output=True, timeout=900)
+        if not shutil.which("nmap"):
+            state(state="failed", finished=int(time.time()), note="nmap could not be installed")
+            return 1
+    xml = os.path.join(DIR, "nmap.xml")
+    cmd = ["nice", "-n", "10", "nmap", "-sS", "-sV", "--version-light", "-T3", "--top-ports", str(int(conf.get("ports", 300))),
+           "--max-retries", "2", "--max-rate", "300", "--host-timeout", "15m", "--dns-servers", "127.0.0.1", "--stats-every", "20s",
+           "-oX", xml]
+    if conf.get("vulners"):
+        cmd += ["--script", "vulners", "--script-args", "mincvss=7.0"]
+    cmd += [str(n) for n in nets]
+    state(note="scanning " + ", ".join(map(str, nets)), targets=[str(n) for n in nets], pct=0)
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    pct = 0
+    for line in p.stdout:
+        m = re.search(r"About ([\d.]+)% done", line)
+        if m and float(m.group(1)) >= pct + 5:
+            pct = float(m.group(1))
+            state(note="scanning " + ", ".join(map(str, nets)), targets=[str(n) for n in nets], pct=round(pct))
+    rc = p.wait()
+    try:
+        pis = set(conf.get("pis") or [])
+        hosts = parse(open(xml).read(), pis)
+    except (OSError, ET.ParseError) as e:
+        state(state="failed", finished=int(time.time()), note=f"nmap ended with code {rc} and no readable result: {e}"[:300])
+        return 1
+    finally:
+        try:
+            os.remove(xml)
+        except OSError:
+            pass
+    findings = sum(h["findings"] for h in hosts)
+    save(RESULT, {"started": start, "finished": int(time.time()), "targets": [str(n) for n in nets], "vulners": bool(conf.get("vulners")),
+                  "hosts": hosts, "findings": findings, "by": conf["consent"]["user"]})
+    state(state="done", finished=int(time.time()), note=f"{len(hosts)} devices answered, {findings} findings", findings=findings)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(run())
+DPW_SCAN_PY_EOF
 cat > /usr/local/lib/dnspairwatch/dpw_failover.py <<'DPW_FAILOVER_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -3677,6 +5516,8 @@ import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
 import dpw_mqtt  # noqa: E402  Home Assistant over MQTT
 import dpw_threat  # noqa: E402  machine generated names and DNS tunnelling
 import dpw_fleet  # noqa: E402  one central view across several installations
+import dpw_secview  # noqa: E402  rogue DHCP, new devices, bypass, canary names and the Pi watch
+import dpw_siem  # noqa: E402  alerts and findings to a SIEM
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -3692,8 +5533,14 @@ GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
 ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup",
-           "backup-test", "failover-drill", "domain-rule", "acme-issue"}
-NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule", "acme-issue"}
+           "backup-test", "failover-drill", "domain-rule", "acme-issue", "quarantine", "blocklists", "special-domains", "lan-scan"}
+NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule", "acme-issue", "quarantine", "blocklists", "special-domains", "lan-scan"}
+QUARANTINE = os.path.join(BASE, "quarantine.json")
+SCAN_CONF = os.path.join(BASE, "conf", "scan.json")
+BLOCKLISTS = {"tif-mini": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.mini.txt",
+              "tif-medium": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt",
+              "tif": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt",
+              "doh": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"}
 ACME = os.path.join(BASE, "conf", "acme.json")      # tasks that cannot interrupt DNS
 DOMAIN_RE = re.compile(r"(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?")
 _last_refresh = [0.0]
@@ -4052,6 +5899,201 @@ def report(month, token, peer_tokens, user):
                             sites=sites)
 
 
+# ---- the Security page
+
+def clean_siem(new, cur):
+    out = json.loads(json.dumps(cur))
+    if new.get("format") in ("json", "cef"):
+        out["format"] = new["format"]
+    for k in ("findings", "jsonfile"):
+        if k in new:
+            out[k] = bool(new[k])
+    h = new.get("hec") or {}
+    url = str(h.get("url", out["hec"].get("url", ""))).strip()
+    if url and not re.fullmatch(r"https?://[^\s]{4,300}", url):
+        raise ValueError("the Splunk HEC address must start with http:// or https://")
+    tok = str(h.get("token", "") or "").strip()
+    if tok and not re.fullmatch(r"[A-Za-z0-9-]{8,64}", tok):
+        raise ValueError("the Splunk HEC token does not look right")
+    out["hec"] = {"on": bool(h.get("on", out["hec"].get("on"))) and bool(url), "url": url, "token": tok or out["hec"].get("token", ""),
+                  "verify": bool(h.get("verify", out["hec"].get("verify", True)))}
+    return out
+
+
+def blocklist_state():
+    try:
+        con = sqlite3.connect(f"file:{gravity_path()}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = {a: (e, n) for a, e, n in con.execute("select address, enabled, number from adlist")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return {k: {"on": bool(rows[u][0]), "domains": rows[u][1]} for k, u in BLOCKLISTS.items() if u in rows}
+
+
+def security_view(refresh=False):
+    c = load_config()
+    me = whoami(c)
+    s = dpw_secview.settings()
+    g = dpw_secview.guard()
+    views = peer_views(c, me, refresh)
+    merged = dpw_secview.merge(views)
+    now = time.time()
+    exclude = dpw_secview.allowed_dns(c, s)
+    gw = (g.get("net") or {}).get("gateway")
+    if gw:
+        exclude.add(gw)
+    sus, never = dpw_secview.bypass(merged, s, exclude, now)
+    known = dpw_secview._load(dpw_secview.KNOWN, {})
+    recent = sorted((d for m, d in merged.items() if known.get("macs", {}).get(m, 0) > (known.get("since") or now) + 60
+                     and now - known["macs"][m] < 14 * 86400), key=lambda d: -known["macs"][d["mac"]])[:30]
+    for d in recent:
+        d["noticed"] = known["macs"][d["mac"]]
+    try:
+        q = json.load(open(QUARANTINE))
+    except (OSError, ValueError):
+        q = {}
+    try:
+        nrd = json.load(open(os.path.join(BASE, "nrd", "meta.json")))
+    except (OSError, ValueError):
+        nrd = {}
+    hits = []
+    if s["canaries"]:
+        try:
+            hits = dpw_threat.canary_hits(ftl_path(), s["canaries"], now - 7 * 86400, now)
+        except sqlite3.Error:
+            pass
+    allowed = dpw_secview.allowed_dns(c, s)
+    dv = dpw_secview.dhcp_verdict(g.get("net"), allowed)
+    rv = dpw_secview.ra_verdict(g.get("net"), allowed)
+    return {"pi": c["pis"][me]["name"], "settings": s, "pair": dpw_secview.pair_fp(), "peers_seen": len(views) - 1,
+            "guard": {"ts": g.get("ts"), "baseline": g.get("baseline"), "events": g.get("events", [])[-60:], "net": g.get("net", {}),
+                      "pihole": g.get("pihole", {}), "ssh_sources": g.get("ssh_sources")},
+            "dhcp": dv and {"bad": dv[0], "text": dv[1]}, "ra": rv and {"bad": rv[0], "text": rv[1]},
+            "devices": {"count": len(merged), "new": recent, "bypass": sus[:30], "never": never[:40]},
+            "quarantine": {k: {kk: v.get(kk) for kk in ("label", "since", "by", "allow")} for k, v in q.items()},
+            "blocklists": blocklist_state(), "nrd": nrd, "canary_hits": [{"ts": t, "client": cl, "domain": d} for t, cl, d in hits][-30:],
+            "scan": scan_view(brief=True)}
+
+
+def scan_view(brief=False):
+    out = {}
+    for k, path in (("state", os.path.join(BASE, "scan", "state.json")), ("result", os.path.join(BASE, "scan", "result.json")),
+                    ("conf", SCAN_CONF)):
+        try:
+            out[k] = json.load(open(path))
+        except (OSError, ValueError):
+            out[k] = None
+    if brief and out["result"]:
+        r = out["result"]
+        out["result"] = {k: r.get(k) for k in ("started", "finished", "findings", "targets")}
+        out["result"]["hosts"] = len(r.get("hosts") or [])
+    return out
+
+
+def reputation(name):
+    """What abuse.ch (URLhaus and ThreatFox) and VirusTotal know about a domain, with the keys set under Integrations."""
+    keys = sec.integrations().get("reputation") or {}
+    base = dpw_threat.registrable(name)
+    out = {"name": name, "domain": base}
+
+    def post(url, data, headers):
+        req = urllib.request.Request(url, data=data, headers=dict(headers, **{"User-Agent": "DNS Pair Watch"}), method="POST")
+        with urllib.request.urlopen(req, timeout=15, context=_ssl.create_default_context()) as r:
+            return json.loads(r.read(400000))
+    if keys.get("abusech"):
+        try:
+            u = post("https://urlhaus-api.abuse.ch/v1/host/", urllib.parse.urlencode({"host": name}).encode(), {"Auth-Key": keys["abusech"]})
+            out["urlhaus"] = {"listed": u.get("query_status") == "ok", "urls": u.get("url_count"), "link": u.get("urlhaus_reference"),
+                              "online": sum(1 for x in u.get("urls") or [] if x.get("url_status") == "online"),
+                              "threats": sorted({x.get("threat") for x in u.get("urls") or [] if x.get("threat")})[:5],
+                              "blacklists": {k: v for k, v in (u.get("blacklists") or {}).items() if v not in ("not listed", None)}}
+        except Exception as e:
+            out["urlhaus"] = {"error": str(e)[:150]}
+        try:
+            t = post("https://threatfox-api.abuse.ch/api/v1/", json.dumps({"query": "search_ioc", "search_term": name, "exact_match": True}).encode(),
+                     {"Auth-Key": keys["abusech"], "Content-Type": "application/json"})
+            data = t.get("data") if isinstance(t.get("data"), list) else []
+            out["threatfox"] = {"listed": bool(data), "malware": sorted({x.get("malware_printable") for x in data if x.get("malware_printable")})[:5],
+                                "types": sorted({x.get("threat_type_desc") or x.get("threat_type") for x in data if x.get("threat_type")})[:5],
+                                "first": min((x.get("first_seen") or "" for x in data), default="")}
+        except Exception as e:
+            out["threatfox"] = {"error": str(e)[:150]}
+    if keys.get("virustotal"):
+        try:
+            req = urllib.request.Request(f"https://www.virustotal.com/api/v3/domains/{urllib.parse.quote(name)}",
+                                         headers={"x-apikey": keys["virustotal"], "User-Agent": "DNS Pair Watch"})
+            with urllib.request.urlopen(req, timeout=15, context=_ssl.create_default_context()) as r:
+                a = json.loads(r.read(2000000)).get("data", {}).get("attributes", {})
+            st = a.get("last_analysis_stats") or {}
+            out["virustotal"] = {"malicious": st.get("malicious", 0), "suspicious": st.get("suspicious", 0), "harmless": st.get("harmless", 0),
+                                 "undetected": st.get("undetected", 0), "reputation": a.get("reputation"), "created": a.get("creation_date"),
+                                 "link": f"https://www.virustotal.com/gui/domain/{urllib.parse.quote(name)}"}
+        except urllib.error.HTTPError as e:
+            out["virustotal"] = {"error": "not known to VirusTotal" if e.code == 404 else f"HTTP {e.code}"}
+        except Exception as e:
+            out["virustotal"] = {"error": str(e)[:150]}
+    out["keys"] = {"abusech": bool(keys.get("abusech")), "virustotal": bool(keys.get("virustotal"))}
+    return out
+
+
+def evidence(ip, frm, to, user, ipaddr):
+    """Every query of one device over a period, as a zip with the queries, a manifest and the fingerprint that is also
+    written into the audit trail, where the hash chain keeps it from being changed later."""
+    import csv
+    import io
+    import zipfile
+    con = sqlite3.connect(f"file:{ftl_path()}?mode=ro", uri=True, timeout=10)
+    try:
+        names = dict(con.execute("select ip, name from network_addresses where name is not null").fetchall())
+        mac = None
+        try:
+            r = con.execute("select n.hwaddr from network n join network_addresses a on a.network_id = n.id where a.ip = ?", (ip,)).fetchone()
+            mac = r[0] if r and r[0] and not r[0].startswith("ip-") else None
+            ips = [x for (x,) in con.execute("select a.ip from network_addresses a join network n on a.network_id = n.id where n.hwaddr = ?", (mac,))] if mac else [ip]
+        except sqlite3.Error:
+            ips = [ip]
+        ips = sorted(set(ips) | {ip})
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["time_utc", "time_local", "client", "domain", "type", "status", "reply_type", "upstream"])
+        n = 0
+        q = ("select timestamp, client, domain, type, status, reply_type, forward from queries where timestamp >= ? and timestamp < ? and client in ("
+             + ",".join("?" * len(ips)) + ") order by timestamp limit 500001")
+        try:
+            cur = con.execute(q, (frm, to, *ips))
+        except sqlite3.OperationalError:
+            cur = con.execute(q.replace(", reply_type, forward", ", null, null"), (frm, to, *ips))
+        for ts, cl, dom, typ, st, rt, fw in cur:
+            n += 1
+            if n > 500000:
+                break
+            w.writerow([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts)), time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), cl, dom,
+                        typ, st, rt, fw or ""])
+    finally:
+        con.close()
+    data = buf.getvalue().encode()
+    digest = hashlib.sha256(data).hexdigest()
+    c = load_config()
+    manifest = {"what": "DNS queries of one device, read from Pi-hole's query database", "pi": c["pis"][whoami(c)]["name"],
+                "host": socket.gethostname(), "device": {"ip": ip, "addresses": ips, "mac": mac, "name": names.get(ip, "")},
+                "from": frm, "to": to, "rows": min(n, 500000), "truncated": n > 500000, "sha256": digest, "made_by": user,
+                "made": int(time.time()), "made_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "columns": {"type": "Pi-hole query type number", "status": "Pi-hole status number (blocked, forwarded, cached and so on)",
+                            "reply_type": "Pi-hole reply type number"}}
+    sec.audit("evidence.export", "ok", user, ipaddr, f"{ip} from {frm} to {to}, {manifest['rows']} queries, sha256 {digest}", ip)
+    head = sec.audit_verify(cached=True)
+    manifest["audit"] = {"entries": head.get("entries"), "head": head.get("head"), "note": "the evidence.export entry in the audit "
+                         "trail holds this sha256, and the audit trail's hash chain shows it was not changed later"}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("queries.csv", data)
+        z.writestr("manifest.json", json.dumps(manifest, indent=1))
+        z.writestr("SHA256SUMS", f"{digest}  queries.csv\n")
+    return out.getvalue(), manifest
+
+
 # ---- look up a name: what this Pi answers, and which of its lists and rules contain the name
 
 def gravity_path():
@@ -4312,12 +6354,21 @@ def alert_loop():
                 except Exception:
                     pass
             info["threats"] = threat_seen[0]
+            try:
+                info["sec_cond"], info["sec_events"] = security_findings(c, me, alive, time.time())
+            except Exception as e:
+                sec.audit("security.check", "failed", "system", "", str(e)[:200])
             if os.path.exists(dpw_fleet.FLEET):
                 try:
                     info["fleet"] = dpw_fleet.poll()
                 except Exception:
                     pass
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
+            try:
+                cond_, events_ = watch.evaluate(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers)
+                dpw_siem.feed(sec.integrations(), c["pis"][me]["name"], cond_, events_)
+            except Exception:
+                pass
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
             loops += 1
             if loops % 2 == 0:
@@ -4422,10 +6473,67 @@ def summary():
             "suspicious": sus, "url": cfgm.url(c, me, "/")}
 
 
+def run_threats(frm, to, ign=None):
+    nrd = dpw_threat.open_nrd() if dpw_secview.settings()["nrd"] else None
+    try:
+        return dpw_threat.analyse(ftl_path(), frm, to, ign, nrd=nrd)
+    finally:
+        if nrd:
+            nrd.close()
+
+
 def threats_today():
     now = int(time.time())
-    return cached(("threats", (now - 86400) // 300, now // 300, len(dpw_threat.load_ignore())), 300,
-                  lambda: dpw_threat.analyse(ftl_path(), now - 86400, now))["items"]
+    ign = dpw_threat.load_ignore()
+    return cached(("threats", (now - 86400) // 300, now // 300, len(ign)), 300, lambda: run_threats(now - 86400, now, ign))["items"]
+
+
+# ---- the security checks: what this Pi and the other Pis see, combined
+
+PEER_VIEWS = {}     # index -> (time, view)
+
+
+def peer_views(c, me, refresh=False):
+    """This Pi's view and every other Pi's, asked with the pair key. A Pi that cannot be asked is left out."""
+    views = [dpw_secview.view()]
+    key = dpw_secview.pair_key()
+    for j in cfgm.others(c, me):
+        hit = PEER_VIEWS.get(j)
+        if key and (refresh or not hit or time.time() - hit[0] > 600):
+            try:
+                PEER_VIEWS[j] = (time.time(), json.loads(peer_get(c, j, "/api/pair/view", key)))
+            except Exception:
+                PEER_VIEWS.pop(j, None)
+        if PEER_VIEWS.get(j) and time.time() - PEER_VIEWS[j][0] < 1800:
+            views.append(PEER_VIEWS[j][1])
+    return views
+
+
+_canary_since = [time.time() - 300]
+
+
+def security_findings(c, me, alive, now):
+    """The alert engine's extra conditions and events, worked out once a minute."""
+    s = dpw_secview.settings()
+    views = peer_views(c, me)
+    reporter = cfgm.reporter(c, -1, alive) == me
+    g = dpw_secview.guard()
+    cond, events = dpw_secview.conditions(c, c["pis"][me]["name"], views, s, now, reporter, g.get("events", []))
+    if s["canaries"]:
+        try:
+            hits = dpw_threat.canary_hits(ftl_path(), s["canaries"], _canary_since[0] - 120, now)
+            events += dpw_secview.canary_events(c["pis"][me]["name"], hits)
+        except sqlite3.Error:
+            pass
+    _canary_since[0] = now
+    try:
+        st = json.load(open(os.path.join(BASE, "scan", "state.json")))
+        if st.get("state") == "done" and now - st.get("finished", 0) < 3 * 86400:
+            events.append(("scan", f"{c['pis'][me]['name']}: the vulnerability scan finished, {st.get('note', '')}. See Security, Vulnerability scan",
+                           f"scan:{st['finished']}", {"mitre": []}))
+    except (OSError, ValueError):
+        pass
+    return cond, events
 
 
 _stats_lock = threading.Lock()
@@ -4640,6 +6748,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not ok:
                     return self._json(401, {"error": "Send the metrics token as a Bearer token"})
             return self._send(metrics(), "text/plain; version=0.0.4")
+        if u.path == "/api/pair/view":
+            # for the other Pis of this installation, with the pair key set from the Security page
+            if not dpw_secview.pair_ok(self._token()):
+                return self._json(401, {"error": "Send the pair key as a Bearer token"})
+            return self._json(200, dpw_secview.view())
         if u.path == "/api/summary":
             # for a central view elsewhere: its read only token, or any signed in user here
             tok = sec.integrations().get("fleet_token", "")
@@ -4731,9 +6844,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 i = sec.integrations()
+                si = dpw_siem.settings(i)
+                si["hec"] = dict(si["hec"], token="", token_set=bool(si["hec"].get("token")))
+                rp = i.get("reputation") or {}
                 return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token")),
                                         "mqtt": dpw_mqtt.masked(dpw_mqtt.settings()), "heartbeat": i.get("heartbeat") or {"on": False, "url": ""},
-                                        "errors": OUTSIDE})
+                                        "siem": si, "reputation": {"abusech": bool(rp.get("abusech")), "virustotal": bool(rp.get("virustotal"))},
+                                        "errors": dict(OUTSIDE, hec=dpw_siem._hec_state["error"])})
+            if u.path == "/api/security":
+                s_ = self._auth("admin")
+                if not s_:
+                    return
+                return self._json(200, security_view(q.get("now", [""])[0] == "1"))
+            if u.path == "/api/scan":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, scan_view())
+            if u.path == "/api/reputation":
+                if not self._auth("operator"):
+                    return
+                name = q.get("name", [""])[0].strip().lower().rstrip(".")
+                if not DOMAIN_RE.fullmatch(name) or "." not in name:
+                    return self._json(400, {"error": "That is not a name like example.com"})
+                return self._json(200, cached(("rep", name), 3600, lambda: reputation(name)))
             if u.path == "/api/backup-targets":
                 if not self._auth("admin"):
                     return
@@ -4785,7 +6918,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                         "items": dpw_fleet.poll(force=q.get("now", ["0"])[0] == "1")})
             if u.path == "/api/threats":
                 ign = dpw_threat.load_ignore()
-                r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: dpw_threat.analyse(ftl_path(), frm, to, ign))
+                r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: run_threats(frm, to, ign))
                 return self._json(200, dict(r, ignore=ign))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
@@ -4954,6 +7087,52 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if not DOMAIN_RE.fullmatch(dom) or op not in ("allow", "deny", "allow-remove", "deny-remove"):
                 return self._json(400, {"error": "That is not a name like example.com"})
             req["domain"], req["op"] = dom, op
+        if action == "quarantine":
+            op = body.get("op")
+            target = str(body.get("ip", "")).strip()
+            try:
+                ipaddress.ip_address(target)
+            except ValueError:
+                return self._json(400, {"error": "That is not a device address"})
+            st = dpw_secview.settings()
+            refuse = dpw_secview.allowed_dns(c, st) | {(dpw_secview.guard().get("net") or {}).get("gateway") or ""}
+            if op == "add" and target in refuse:
+                return self._json(400, {"error": "That is one of the Pis, the shared address or the router, which cannot be put in quarantine"})
+            client, label = target, target
+            try:
+                con = sqlite3.connect(f"file:{ftl_path()}?mode=ro", uri=True, timeout=5)
+                try:
+                    r = con.execute("select n.hwaddr, a.name from network n join network_addresses a on a.network_id = n.id where a.ip = ?", (target,)).fetchone()
+                finally:
+                    con.close()
+                if r and r[0] and dpw_secview.MAC_RE.fullmatch(r[0].lower()):
+                    client = r[0].lower()
+                label = (r[1] if r and r[1] else target) + (f" ({target})" if r and r[1] else "")
+            except sqlite3.Error:
+                pass
+            if op == "remove":
+                try:
+                    qd = json.load(open(QUARANTINE))
+                except (OSError, ValueError):
+                    qd = {}
+                client = next((k for k in (client, target) if k in qd), client)
+            elif op != "add":
+                return self._json(400, {"error": "Unknown request"})
+            req.update(op="q-" + op, client=client, label=label, allow=st["quarantine_allow"])
+        if action == "blocklists":
+            if body.get("list") not in BLOCKLISTS or body.get("op") not in ("add", "remove"):
+                return self._json(400, {"error": "Unknown list"})
+            req.update(op="list-" + body["op"], list=body["list"])
+        if action == "special-domains":
+            if body.get("name") not in ("mozillaCanary", "iCloudPrivateRelay", "designatedResolver"):
+                return self._json(400, {"error": "Unknown setting"})
+            req.update(op="special", name=body["name"])
+        if action == "lan-scan":
+            try:
+                if not json.load(open(SCAN_CONF)).get("consent"):
+                    raise ValueError
+            except (OSError, ValueError):
+                return self._json(400, {"error": "Save the scan settings first, with the box that confirms you own these networks"})
         if action == "backup-test":
             dest = body.get("dest", "")
             if not isinstance(dest, str) or not re.fullmatch(r"[a-z0-9]{8}", dest):
@@ -5010,6 +7189,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
                 "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin", "/api/acme": "admin",
+                "/api/security": "admin", "/api/scan": "admin", "/api/evidence": "admin",
                 "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
@@ -5078,6 +7258,88 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             new = dpw_threat.save_ignore(cur + [d] if body.get("op") == "ignore" else [x for x in cur if x != d])
             sec.audit("threat.ignore", "ok", s["user"], self._ip(), ("ignore " if body.get("op") == "ignore" else "watch again ") + d)
             return self._json(200, {"ignore": new})
+        if path == "/api/security":
+            op = body.get("op")
+            if op == "settings":
+                try:
+                    new = dpw_secview.clean_settings(body.get("settings") or {})
+                except (ValueError, TypeError) as e:
+                    return self._json(400, {"error": f"Not saved: {e}"})
+                dpw_secview.save_settings(new)
+                snapshot(s["user"], "security")
+                sec.audit("security.save", "ok", s["user"], self._ip(), f"canary names {len(new['canaries'])}, trusted DNS {len(new['trusted_dns'])}, "
+                          f"DHCP check {'on' if new['dhcp'] else 'off'}, presence sweep {'on' if new['sweep'] else 'off'}, NRD {new['nrd_days'] if new['nrd'] else 'off'}")
+                return self._json(200, {"saved": True, "settings": new})
+            if op == "pair-get":
+                k = dpw_secview.pair_key(create=True)
+                sec.audit("pair.key", "ok", s["user"], self._ip(), "pair key read to link the Pis")
+                return self._json(200, {"key": k, "fp": dpw_secview.pair_fp()})
+            if op == "pair-set":
+                try:
+                    dpw_secview.set_pair_key(str(body.get("key", "")))
+                except ValueError as e:
+                    return self._json(400, {"error": str(e)})
+                PEER_VIEWS.clear()
+                sec.audit("pair.key", "ok", s["user"], self._ip(), "pair key set, this Pi now compares devices with the others")
+                return self._json(200, {"fp": dpw_secview.pair_fp()})
+            if op in ("bypass-ignore", "bypass-watch"):
+                mac = str(body.get("mac", "")).lower()
+                if not dpw_secview.MAC_RE.fullmatch(mac):
+                    return self._json(400, {"error": "That is not a MAC address"})
+                cur = dpw_secview.settings()
+                ign = set(cur["bypass_ignore"])
+                ign = ign | {mac} if op == "bypass-ignore" else ign - {mac}
+                cur["bypass_ignore"] = sorted(ign)
+                dpw_secview.save_settings(dpw_secview.clean_settings(cur))
+                sec.audit("security.bypass", "ok", s["user"], self._ip(), ("ignore " if op == "bypass-ignore" else "watch again ") + mac)
+                return self._json(200, {"saved": True})
+            return self._json(400, {"error": "Unknown request"})
+        if path == "/api/scan":
+            nets = body.get("targets") or []
+            if not isinstance(nets, list) or len(nets) > 16:
+                return self._json(400, {"error": "Not saved: give at most 16 networks"})
+            if nets:
+                sys.path.insert(0, LIB)
+                import dpw_scan
+                _, why = dpw_scan.check_targets(nets)
+                if why:
+                    return self._json(400, {"error": "Not saved: " + why})
+            if not body.get("consent"):
+                return self._json(400, {"error": "Not saved: tick the box that says you own these networks or have written permission to scan them"})
+            c = load_config()
+            conf = {"targets": [str(n).strip() for n in nets], "vulners": bool(body.get("vulners")),
+                    "ports": 1000 if body.get("ports") == 1000 else 100 if body.get("ports") == 100 else 300,
+                    "pis": [p["ip"] for p in c["pis"] if p["ip"]] + [x["shared_ip"] for x in c.get("sites", []) if x.get("shared_ip")],
+                    "consent": {"user": s["user"], "ts": int(time.time()), "ip": self._ip(),
+                                "text": "I own these networks and every device on them, or I have the owner's written permission to scan them."}}
+            with open(SCAN_CONF + ".tmp", "w") as f:
+                json.dump(conf, f)
+            os.chmod(SCAN_CONF + ".tmp", 0o644)
+            os.replace(SCAN_CONF + ".tmp", SCAN_CONF)
+            sec.audit("scan.consent", "ok", s["user"], self._ip(), "networks " + (", ".join(conf["targets"]) or "this Pi's own")
+                      + f", {conf['ports']} ports, CVE lookup {'on' if conf['vulners'] else 'off'}, ownership confirmed")
+            return self._json(200, {"saved": True})
+        if path == "/api/evidence":
+            ip = str(body.get("ip", "")).strip()
+            try:
+                ipaddress.ip_address(ip)
+                frm, to = int(body.get("from")), int(body.get("to"))
+            except (ValueError, TypeError):
+                return self._json(400, {"error": "Give a device address and a period"})
+            if to <= frm or to - frm > 31 * 86400:
+                return self._json(400, {"error": "The period must be at most 31 days"})
+            try:
+                data, man = evidence(ip, frm, to, s["user"], self._ip())
+            except sqlite3.Error as e:
+                return self._json(500, {"error": f"The query database cannot be read: {e}"[:200]})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="evidence-{ip.replace(":", "-")}-{time.strftime("%Y%m%d", time.localtime(frm))}.zip"')
+            self.send_header("X-Evidence-SHA256", man["sha256"])
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return None
         if path == "/api/integrations":
             i = sec.integrations()
             if body.get("op") == "mqtt-test":
@@ -5094,6 +7356,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 sec._save(sec.INTEGRATIONS, i)
                 sec.audit("fleet.token", "ok", s["user"], self._ip(), "new token for a central view")
                 return self._json(200, {"token": tok})
+            if body.get("op") == "hec-test":
+                h = dict(dpw_siem.settings(i)["hec"], **{k: v for k, v in (body.get("hec") or {}).items() if k in ("url", "verify")})
+                tok = (body.get("hec") or {}).get("token") or h.get("token")
+                err = dpw_siem.hec_test(dict(h, token=tok), socket.gethostname()) if h.get("url") and tok else "give the address and the token"
+                return self._json(200, {"ok": not err, "error": err})
             if body.get("op") == "metrics-token":
                 tok = os.urandom(24).hex()
                 i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()
@@ -5118,6 +7385,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     if url and not re.fullmatch(r"https?://[^\s]{4,300}", url):
                         raise ValueError("the heartbeat address must start with http:// or https://")
                     i["heartbeat"] = {"on": bool(hb.get("on")) and bool(url), "url": url}
+                if "siem" in body:
+                    i["siem"] = clean_siem(body["siem"] or {}, dpw_siem.settings(i))
+                if "reputation" in body:
+                    rp = dict(i.get("reputation") or {})
+                    for k in ("abusech", "virustotal"):
+                        v = str((body["reputation"] or {}).get(k, "") or "").strip()
+                        if v == "-":
+                            rp.pop(k, None)
+                        elif v:
+                            if not re.fullmatch(r"[A-Za-z0-9_.-]{16,128}", v):
+                                raise ValueError(f"the {'abuse.ch Auth-Key' if k == 'abusech' else 'VirusTotal API key'} does not look right")
+                            rp[k] = v
+                    i["reputation"] = rp
             except ValueError as e:
                 return self._json(400, {"error": f"Not saved: {e}"})
             sec._save(sec.INTEGRATIONS, i)
@@ -6121,10 +8401,10 @@ probe_any() { local a; for a in ${1//,/ }; do probe "$a" && return 0; done; retu
 # true when every Pi in the list answers DNS
 probe_all() { local a; for a in ${1//,/ }; do probe "$a" || return 1; done; return 0; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule|acme-issue) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule|acme-issue|quarantine|blocklists|special-domains|lan-scan) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-case "$action" in backup|backup-test|dpw-update|domain-rule|acme-issue) needpeer= ;; *) needpeer=1 ;; esac
+case "$action" in backup|backup-test|dpw-update|domain-rule|acme-issue|quarantine|blocklists|special-domains|lan-scan) needpeer= ;; *) needpeer=1 ;; esac
 if [ -n "$needpeer" ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=no other Pi at this site (${peer:-none set up}) is answering DNS, so nothing was changed"
   exit 0
@@ -6245,6 +8525,29 @@ PY
            --deploy-hook /usr/local/lib/dnspairwatch/acme-deploy.sh >> "$LOG" 2>&1; then
         st=done; note="Let's Encrypt certificate for $dn installed$([ "$staging" = 1 ] && echo ', from the test service, so browsers will not trust it yet')"
       else st=failed; note="certbot could not get a certificate for $dn, see $LOG"; fi
+    fi
+    ;;
+  quarantine|blocklists|special-domains)
+    # quarantine a device, add or remove a curated block list, or switch on one of Pi-hole's special domains.
+    # The request comes from the web service, which checked every field; dpw_respond.py checks them again.
+    if out=$(timeout 1900 python3 /usr/local/lib/dnspairwatch/dpw_respond.py "$req" 2> "$LOG"); then st=done; else st=failed; fi
+    note=$(echo "$out" | python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("note", "")[:300])
+except ValueError:
+    print("no answer from dpw_respond.py")' 2>/dev/null)
+    [ -n "$note" ] || note="see $LOG"
+    sleep 2
+    probe 127.0.0.1 || { st=failed; note="${note}, but DNS is not answering afterwards, see $LOG"; }
+    ;;
+  lan-scan)
+    # the scan can take a while, so it runs on its own and reports in scan/state.json; this task only starts it
+    if systemctl is-active --quiet dnspairwatch-scan 2>/dev/null; then st=refused; note="a scan is already running"
+    elif command -v systemd-run >/dev/null 2>&1 && systemd-run --quiet --unit dnspairwatch-scan --collect -p Nice=10 /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_scan.py > "$LOG" 2>&1; then
+      st=done; note="the scan started, its progress shows under Security"
+    else
+      setsid nohup /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_scan.py > "$LOG" 2>&1 < /dev/null &
+      st=done; note="the scan started, its progress shows under Security"
     fi
     ;;
   domain-rule)
@@ -6778,6 +9081,8 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */5 * * * * root /usr/bin/python3 /usr/local/bin/dnspairwatch-info
 @reboot root sleep 60 && /usr/bin/python3 /usr/local/bin/dnspairwatch-info
 */5 * * * * root /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_maint.py tick >/dev/null 2>&1
+1-59/2 * * * * root /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick >/dev/null 2>&1
+17 */6 * * * root nice -n 15 ionice -c3 /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_guard.py nrd >/dev/null 2>&1
 30 3 * * * root DPW_NIGHTLY=1 /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1
 DPW_CRON
 cat > "$D/www/index.html" <<'DPW_WWW'

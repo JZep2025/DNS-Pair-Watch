@@ -36,7 +36,7 @@ jobs:
         run: python -m unittest tests/test_failover.py -v
       - name: Self check
         run: python -m unittest tests/test_doctor.py -v
-      - name: Help in five languages
+      - name: Help in six languages
         run: python -m unittest tests/test_help.py -v
       - name: Translations
         run: python -m unittest tests/test_i18n.py -v
@@ -44,6 +44,10 @@ jobs:
         run: python -m unittest tests/test_mqtt.py -v
       - name: Suspicious traffic
         run: python -m unittest tests/test_threat.py -v
+      - name: The Pi watch and the network checks
+        run: python -m unittest tests/test_guard.py -v
+      - name: Quarantine, block lists, SIEM feeds and the scanner
+        run: python -m unittest tests/test_security.py -v
   accessibility:
     runs-on: ubuntu-latest
     steps:

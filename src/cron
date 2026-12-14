@@ -5,4 +5,6 @@ PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 */5 * * * * root /usr/bin/python3 /usr/local/bin/dnspairwatch-info
 @reboot root sleep 60 && /usr/bin/python3 /usr/local/bin/dnspairwatch-info
 */5 * * * * root /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_maint.py tick >/dev/null 2>&1
+1-59/2 * * * * root /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick >/dev/null 2>&1
+17 */6 * * * root nice -n 15 ionice -c3 /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_guard.py nrd >/dev/null 2>&1
 30 3 * * * root DPW_NIGHTLY=1 /usr/local/bin/dnspairwatch-backup >/dev/null 2>&1

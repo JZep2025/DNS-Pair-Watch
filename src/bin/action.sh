@@ -52,10 +52,10 @@ probe_any() { local a; for a in ${1//,/ }; do probe "$a" && return 0; done; retu
 # true when every Pi in the list answers DNS
 probe_all() { local a; for a in ${1//,/ }; do probe "$a" || return 1; done; return 0; }
 versions() { ph -v 2>/dev/null | awk '/version is/ {printf "%s %s, ", $1, $4}' | sed 's/, $//'; }
-case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule|acme-issue) ;; *) exit 0 ;; esac
+case "$action" in pihole-up|apt-update|apt-upgrade|eeprom-update|docker-update|dpw-update|proxy-servers|nebula-sync|reboot|backup|backup-test|failover-drill|domain-rule|acme-issue|quarantine|blocklists|special-domains|lan-scan) ;; *) exit 0 ;; esac
 dest=$(field dest | tr -dc 'a-z0-9' | cut -c1-8)
 start=$(date +%s)
-case "$action" in backup|backup-test|dpw-update|domain-rule|acme-issue) needpeer= ;; *) needpeer=1 ;; esac
+case "$action" in backup|backup-test|dpw-update|domain-rule|acme-issue|quarantine|blocklists|special-domains|lan-scan) needpeer= ;; *) needpeer=1 ;; esac
 if [ -n "$needpeer" ] && { [ -z "$peer" ] || ! probe_any "$peer"; }; then
   state action=$action state=refused started=$start finished=$(date +%s) "note=no other Pi at this site (${peer:-none set up}) is answering DNS, so nothing was changed"
   exit 0
@@ -176,6 +176,29 @@ PY
            --deploy-hook /usr/local/lib/dnspairwatch/acme-deploy.sh >> "$LOG" 2>&1; then
         st=done; note="Let's Encrypt certificate for $dn installed$([ "$staging" = 1 ] && echo ', from the test service, so browsers will not trust it yet')"
       else st=failed; note="certbot could not get a certificate for $dn, see $LOG"; fi
+    fi
+    ;;
+  quarantine|blocklists|special-domains)
+    # quarantine a device, add or remove a curated block list, or switch on one of Pi-hole's special domains.
+    # The request comes from the web service, which checked every field; dpw_respond.py checks them again.
+    if out=$(timeout 1900 python3 /usr/local/lib/dnspairwatch/dpw_respond.py "$req" 2> "$LOG"); then st=done; else st=failed; fi
+    note=$(echo "$out" | python3 -c 'import json,sys
+try:
+    print(json.load(sys.stdin).get("note", "")[:300])
+except ValueError:
+    print("no answer from dpw_respond.py")' 2>/dev/null)
+    [ -n "$note" ] || note="see $LOG"
+    sleep 2
+    probe 127.0.0.1 || { st=failed; note="${note}, but DNS is not answering afterwards, see $LOG"; }
+    ;;
+  lan-scan)
+    # the scan can take a while, so it runs on its own and reports in scan/state.json; this task only starts it
+    if systemctl is-active --quiet dnspairwatch-scan 2>/dev/null; then st=refused; note="a scan is already running"
+    elif command -v systemd-run >/dev/null 2>&1 && systemd-run --quiet --unit dnspairwatch-scan --collect -p Nice=10 /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_scan.py > "$LOG" 2>&1; then
+      st=done; note="the scan started, its progress shows under Security"
+    else
+      setsid nohup /usr/bin/python3 /usr/local/lib/dnspairwatch/dpw_scan.py > "$LOG" 2>&1 < /dev/null &
+      st=done; note="the scan started, its progress shows under Security"
     fi
     ;;
   domain-rule)

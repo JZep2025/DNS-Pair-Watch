@@ -322,6 +322,68 @@ echo ";; Query time: 3 msec"
         self.assertIn("DNS name", b["error"])
         self.assertFalse(os.path.exists(os.path.join(self.dir, "conf", "acme.json")))
 
+    def test_9d_security_page(self):
+        import io
+        import zipfile
+        tok = self.signin("admin", "oldpin1")
+        self.assertEqual(self.call("/api/security")[0], 401)
+        code, b, _ = self.call("/api/security", token=tok)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["pair"], "")
+        self.assertEqual(b["settings"]["bypass_hours"], 12)
+        code, b, _ = self.call("/api/security", {"op": "settings", "settings": {"canaries": ["backup-nas.home"], "trusted_dns": ["fd00::250"]}}, tok)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(self.call("/api/security", {"op": "settings", "settings": {"canaries": ["two words"]}}, tok)[0], 400)
+        # the pair key: read on one Pi, set on the others, and then the device view opens to it and to nothing else
+        self.assertEqual(self.call("/api/pair/view", token="0" * 64)[0], 401)
+        key = self.call("/api/security", {"op": "pair-get"}, tok)[1]["key"]
+        code, v, _ = self.call("/api/pair/view", token=key)
+        self.assertEqual(code, 200, v)
+        self.assertIn("devices", v)
+        self.assertEqual(self.call("/api/users", token=key)[0], 401)
+        self.assertEqual(self.call("/api/security", {"op": "pair-set", "key": "short"}, tok)[0], 400)
+        self.assertEqual(len(self.call("/api/security", token=tok)[1]["pair"]), 8)
+        # quarantine refuses a Pi, and queues a real device
+        code, b, _ = self.call("/api/action", {"action": "quarantine", "op": "add", "ip": "127.0.0.1"}, tok)
+        self.assertEqual(code, 400, b)
+        code, b, _ = self.call("/api/action", {"action": "quarantine", "op": "add", "ip": "192.168.2.148"}, tok)
+        self.assertEqual(code, 202, b)
+        req = json.load(open(os.path.join(self.dir, "spool", "action.request")))
+        self.assertEqual((req["op"], req["client"]), ("q-add", "192.168.2.148"))
+        os.remove(os.path.join(self.dir, "spool", "action.request"))
+        self.assertEqual(self.call("/api/action", {"action": "blocklists", "op": "add", "list": "https://evil"}, tok)[0], 400)
+        # the scan needs the ownership box and private ranges
+        self.assertEqual(self.call("/api/action", {"action": "lan-scan"}, tok)[0], 400)
+        self.assertEqual(self.call("/api/scan", {"targets": ["192.168.2.0/24"]}, tok)[0], 400)
+        self.assertEqual(self.call("/api/scan", {"targets": ["8.8.8.0/24"], "consent": True}, tok)[0], 400)
+        code, b, _ = self.call("/api/scan", {"targets": ["192.168.2.0/24"], "consent": True, "vulners": True}, tok)
+        self.assertEqual(code, 200, b)
+        conf = json.load(open(os.path.join(self.dir, "conf", "scan.json")))
+        self.assertEqual(conf["consent"]["user"], "admin")
+        self.assertIn("127.0.0.1", conf["pis"])
+        # evidence: the zip holds the queries, and its fingerprint is in the audit trail
+        now = int(time.time())
+        code, raw, h = self.call("/api/evidence", {"ip": "192.168.2.148", "from": now - 86400, "to": now + 60}, tok)
+        self.assertEqual(code, 200, raw)
+        z = zipfile.ZipFile(io.BytesIO(raw))
+        man = json.loads(z.read("manifest.json"))
+        data = z.read("queries.csv")
+        self.assertEqual(man["rows"], 300)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), man["sha256"])
+        self.assertEqual(h["X-Evidence-SHA256"], man["sha256"])
+        audit = self.call(f"/api/audit?from={now - 60}&to={now + 120}", token=tok)[1]["entries"]
+        self.assertTrue(any(e["event"] == "evidence.export" and man["sha256"] in e["detail"] for e in audit))
+        self.assertEqual(self.call("/api/evidence", {"ip": "192.168.2.148", "from": now - 40 * 86400, "to": now}, tok)[0], 400)
+        # reputation without keys answers which keys are missing, and SIEM settings keep the token secret
+        code, b, _ = self.call("/api/reputation?name=example.com", token=tok)
+        self.assertEqual((code, b["keys"]), (200, {"abusech": False, "virustotal": False}))
+        code, b, _ = self.call("/api/integrations", {"syslog": {}, "siem": {"format": "cef", "hec": {"on": True, "url": "https://splunk:8088",
+                                                     "token": "11111111-2222-3333-4444-555555555555"}}}, tok)
+        self.assertEqual(code, 200, b)
+        b = self.call("/api/integrations", token=tok)[1]
+        self.assertEqual((b["siem"]["format"], b["siem"]["hec"]["token"], b["siem"]["hec"]["token_set"]), ("cef", "", True))
+        self.assertEqual(self.call("/api/integrations", {"syslog": {}, "siem": {"hec": {"url": "ftp://x"}}}, tok)[0], 400)
+
 
 if __name__ == "__main__":
     unittest.main()

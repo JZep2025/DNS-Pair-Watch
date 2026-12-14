@@ -81,6 +81,48 @@ class Threat(unittest.TestCase):
         self.assertTrue(any("exfil-relay.net" in e[1] and "laptop-malware" in e[1] for e in th))
         self.assertTrue(w.DEFAULT_ALERTS["events"]["threat"])
 
+    def test_beacon_nrd_and_canary(self):
+        con = sqlite3.connect(self.db)
+        now = self.now
+        rows = [(now - 40000 + i * 300 + (i % 3), 1, 2, "cdn-upd4te.xyz", "192.168.2.60", 4) for i in range(120)]     # every 5 minutes
+        rows += [(now - 40000 + i * 300, 1, 2, "time.apple.com", "192.168.2.61", 4) for i in range(120)]              # a clock does it too
+        rows += [(now - 500, 1, 2, "login.fresh-bank-login.com", "192.168.2.10", 4), (now - 400, 1, 2, "nas-backup.home", "192.168.2.40", 3),
+                 (now - 300, 1, 2, "x.nas-backup.home", "192.168.2.40", 3), (now - 200, 1, 2, "login.fresh-bank-login.com", "127.0.0.1", 4)]
+        con.executemany("insert into queries(timestamp, type, status, domain, client, reply_type) values (?,?,?,?,?,?)", rows)
+        con.commit()
+        con.close()
+        os.makedirs(os.path.join(self.dir, "nrd"))
+        keys = sorted({self.t.nrd_key(d) for d in ["fresh-bank-login.com"] + [f"x{i}.net" for i in range(50)]})
+        with open(os.path.join(self.dir, "nrd", "keys"), "w") as f:
+            f.write("".join(k + "\n" for k in keys))
+        nrd = self.t.open_nrd()
+        r = self.t.analyse(self.db, self.now - 86400, self.now + 1, nrd=nrd)
+        nrd.close()
+        by = {(x["kind"], x["ip"]) for x in r["items"]}
+        self.assertIn(("beacon", "192.168.2.60"), by)
+        self.assertNotIn(("beacon", "192.168.2.61"), by)
+        self.assertIn(("nrd", "192.168.2.10"), by)
+        self.assertNotIn(("nrd", "127.0.0.1"), by)                 # the Pi's own checks never count
+        b = next(x for x in r["items"] if x["kind"] == "beacon")
+        self.assertAlmostEqual(b["every"], 300, delta=2)
+        self.assertEqual(b["mitre"], ["T1071.004"])
+        self.assertEqual(next(x for x in r["items"] if x["kind"] == "generated")["mitre"], ["T1568.002"])
+        hits = self.t.canary_hits(self.db, ["nas-backup.home"], self.now - 3600, self.now + 1)
+        self.assertEqual([h[2] for h in hits], ["nas-backup.home", "x.nas-backup.home"])
+        self.assertEqual(self.t.canary_hits(self.db, ["backup.home"], self.now - 3600, self.now + 1), [])
+        # NRD alerts go to their own switch, beacons never alert
+        sys_path = os.path.join(SRC, "bin")
+        import sys
+        sys.path.insert(0, sys_path)
+        spec = importlib.util.spec_from_file_location("dpw_watch", os.path.join(sys_path, "dpw_watch.py"))
+        w = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(w)
+        _, ev = w.evaluate("pi-hole", [], {"threats": r["items"]}, {"alert": 80, "hot": 70}, [])
+        kinds = sorted({e[0] for e in ev})
+        self.assertEqual(kinds, ["nrd", "threat"])
+        self.assertFalse(w.DEFAULT_ALERTS["events"]["nrd"])
+        self.assertTrue(all("MITRE ATT&CK" in e[1] for e in ev))
+
     def test_words_are_not_random(self):
         for w in ("kathimerini", "resilienceguard", "connectivitycheck", "microsoftonline", "stackoverflow", "buymeacoffee"):
             self.assertLess(self.t.randomness(w), 0.6, w)

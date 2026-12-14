@@ -90,6 +90,9 @@ if [ "$1" = "--uninstall" ]; then
     certbot delete -n --cert-name dnspairwatch >/dev/null 2>&1 || true
   fi
   rm -f /etc/letsencrypt/dnspairwatch-cloudflare.ini
+  # devices left in quarantine would stay blocked with nothing to let them out, so they all come out first
+  [ -f "$D/quarantine.json" ] && python3 /usr/local/lib/dnspairwatch/dpw_respond.py '{{"op": "q-release-all"}}' >/dev/null 2>&1 || true
+  systemctl stop dnspairwatch-scan >/dev/null 2>&1 || true
   for u in $PATHS dnspairwatch-web.service; do systemctl disable --now "$u" >/dev/null 2>&1 || true; done
   for u in $UNITS; do rm -f "/etc/systemd/system/$u"; done
   for b in $BINS; do rm -f "/usr/local/bin/$b"; done
@@ -114,6 +117,8 @@ command -v dig >/dev/null 2>&1 || apt-get install -y dnsutils >/dev/null 2>&1 ||
 command -v setfacl >/dev/null 2>&1 || apt-get install -y acl >/dev/null 2>&1 || echo "Note: could not install acl, the live query counts may stay empty"
 # backups to a NAS or another machine
 for t in smbclient rsync; do command -v $t >/dev/null 2>&1 || apt-get install -y $t >/dev/null 2>&1 || echo "Note: could not install $t"; done
+# the IPv6 part of the rogue DNS check reads router advertisements with rdisc6
+command -v rdisc6 >/dev/null 2>&1 || apt-get install -y ndisc6 >/dev/null 2>&1 || echo "Note: could not install ndisc6, the IPv6 router advertisement check stays off"
 # where Pi-hole runs: installed directly, or in a Docker container
 PHC=${{DPW_PIHOLE_CONTAINER:-}}
 if [ -z "$PHC" ] && ! command -v pihole >/dev/null 2>&1 && command -v docker >/dev/null 2>&1; then
@@ -170,7 +175,8 @@ mkdir -p /usr/local/lib/dnspairwatch
 files = block("/usr/local/lib/dnspairwatch/common.sh", src("bin/common.sh"), "DPW_COMMON")
 files += block("/usr/local/lib/dnspairwatch/dpw_sec.py", src("bin/dpw_sec.py"), "DPW_SEC")
 # the Python modules the services share, each written from its own heredoc
-MODULES = ["dpw_watch", "dpw_backup", "dpw_qr", "dpw_pdf", "dpw_report", "dpw_maint", "dpw_cfg", "dpw_mqtt", "dpw_threat", "dpw_fleet", "dpw_acme"]
+MODULES = ["dpw_watch", "dpw_backup", "dpw_qr", "dpw_pdf", "dpw_report", "dpw_maint", "dpw_cfg", "dpw_mqtt", "dpw_threat", "dpw_fleet", "dpw_acme",
+           "dpw_guard", "dpw_secview", "dpw_siem", "dpw_respond", "dpw_scan"]
 for m in MODULES:
     if os.path.exists(os.path.join(SRC, "bin", m + ".py")):
         files += block(f"/usr/local/lib/dnspairwatch/{m}.py", src(f"bin/{m}.py"), m.upper() + "_PY_EOF")

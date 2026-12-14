@@ -443,23 +443,12 @@ def integrations():
 
 
 def forward(e):
-    """RFC 5424 syslog to a SIEM such as Wazuh, Splunk or Graylog. A slow or missing receiver never holds up the dashboard."""
-    sl = integrations().get("syslog") or {}
-    if not sl.get("on") or not sl.get("host"):
-        return
-    sev = 4 if e.get("result") in ("failed", "locked", "refused", "held") else 6
-    ts = datetime.datetime.fromtimestamp(e["ts"]).astimezone().isoformat()
-    msg = f"<{16 * 8 + sev}>1 {ts} {e['host']} dnspairwatch - {e['event']} - " + json.dumps(e, sort_keys=True, ensure_ascii=False)
+    """Every audit entry to a SIEM, by syslog (JSON or CEF), Splunk HEC or a JSON lines file, as set under Integrations.
+    A slow or missing receiver never holds up the dashboard."""
     try:
-        if sl.get("proto") == "tcp":
-            with socket.create_connection((sl["host"], int(sl.get("port", 514))), timeout=3) as s:
-                data = msg.encode()
-                s.sendall(str(len(data)).encode() + b" " + data)
-        else:
-            fam, _, _, _, addr = socket.getaddrinfo(sl["host"], int(sl.get("port", 514)), type=socket.SOCK_DGRAM)[0]
-            with socket.socket(fam, socket.SOCK_DGRAM) as s:
-                s.sendto(msg.encode()[:8000], addr)
-    except (OSError, ValueError):
+        import dpw_siem
+        dpw_siem.emit(integrations(), dpw_siem.from_audit(e))
+    except Exception:
         pass
 
 

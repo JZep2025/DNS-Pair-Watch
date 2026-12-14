@@ -38,6 +38,8 @@ import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
 import dpw_mqtt  # noqa: E402  Home Assistant over MQTT
 import dpw_threat  # noqa: E402  machine generated names and DNS tunnelling
 import dpw_fleet  # noqa: E402  one central view across several installations
+import dpw_secview  # noqa: E402  rogue DHCP, new devices, bypass, canary names and the Pi watch
+import dpw_siem  # noqa: E402  alerts and findings to a SIEM
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -53,8 +55,14 @@ GSTATE = os.path.join(WWW, "gravity.json")
 ASTATE = os.path.join(WWW, "action.json")
 BACKUPS = os.path.join(BASE, "backups")
 ACTIONS = {"pihole-up", "apt-update", "apt-upgrade", "eeprom-update", "docker-update", "dpw-update", "proxy-servers", "nebula-sync", "reboot", "backup",
-           "backup-test", "failover-drill", "domain-rule", "acme-issue"}
-NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule", "acme-issue"}
+           "backup-test", "failover-drill", "domain-rule", "acme-issue", "quarantine", "blocklists", "special-domains", "lan-scan"}
+NO_PEER = {"backup", "backup-test", "dpw-update", "domain-rule", "acme-issue", "quarantine", "blocklists", "special-domains", "lan-scan"}
+QUARANTINE = os.path.join(BASE, "quarantine.json")
+SCAN_CONF = os.path.join(BASE, "conf", "scan.json")
+BLOCKLISTS = {"tif-mini": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.mini.txt",
+              "tif-medium": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.medium.txt",
+              "tif": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/tif.txt",
+              "doh": "https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/adblock/doh.txt"}
 ACME = os.path.join(BASE, "conf", "acme.json")      # tasks that cannot interrupt DNS
 DOMAIN_RE = re.compile(r"(?=.{1,253}$)([a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?\.)*[a-z0-9_]([a-z0-9_-]{0,61}[a-z0-9_])?")
 _last_refresh = [0.0]
@@ -413,6 +421,201 @@ def report(month, token, peer_tokens, user):
                             sites=sites)
 
 
+# ---- the Security page
+
+def clean_siem(new, cur):
+    out = json.loads(json.dumps(cur))
+    if new.get("format") in ("json", "cef"):
+        out["format"] = new["format"]
+    for k in ("findings", "jsonfile"):
+        if k in new:
+            out[k] = bool(new[k])
+    h = new.get("hec") or {}
+    url = str(h.get("url", out["hec"].get("url", ""))).strip()
+    if url and not re.fullmatch(r"https?://[^\s]{4,300}", url):
+        raise ValueError("the Splunk HEC address must start with http:// or https://")
+    tok = str(h.get("token", "") or "").strip()
+    if tok and not re.fullmatch(r"[A-Za-z0-9-]{8,64}", tok):
+        raise ValueError("the Splunk HEC token does not look right")
+    out["hec"] = {"on": bool(h.get("on", out["hec"].get("on"))) and bool(url), "url": url, "token": tok or out["hec"].get("token", ""),
+                  "verify": bool(h.get("verify", out["hec"].get("verify", True)))}
+    return out
+
+
+def blocklist_state():
+    try:
+        con = sqlite3.connect(f"file:{gravity_path()}?mode=ro", uri=True, timeout=5)
+        try:
+            rows = {a: (e, n) for a, e, n in con.execute("select address, enabled, number from adlist")}
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None
+    return {k: {"on": bool(rows[u][0]), "domains": rows[u][1]} for k, u in BLOCKLISTS.items() if u in rows}
+
+
+def security_view(refresh=False):
+    c = load_config()
+    me = whoami(c)
+    s = dpw_secview.settings()
+    g = dpw_secview.guard()
+    views = peer_views(c, me, refresh)
+    merged = dpw_secview.merge(views)
+    now = time.time()
+    exclude = dpw_secview.allowed_dns(c, s)
+    gw = (g.get("net") or {}).get("gateway")
+    if gw:
+        exclude.add(gw)
+    sus, never = dpw_secview.bypass(merged, s, exclude, now)
+    known = dpw_secview._load(dpw_secview.KNOWN, {})
+    recent = sorted((d for m, d in merged.items() if known.get("macs", {}).get(m, 0) > (known.get("since") or now) + 60
+                     and now - known["macs"][m] < 14 * 86400), key=lambda d: -known["macs"][d["mac"]])[:30]
+    for d in recent:
+        d["noticed"] = known["macs"][d["mac"]]
+    try:
+        q = json.load(open(QUARANTINE))
+    except (OSError, ValueError):
+        q = {}
+    try:
+        nrd = json.load(open(os.path.join(BASE, "nrd", "meta.json")))
+    except (OSError, ValueError):
+        nrd = {}
+    hits = []
+    if s["canaries"]:
+        try:
+            hits = dpw_threat.canary_hits(ftl_path(), s["canaries"], now - 7 * 86400, now)
+        except sqlite3.Error:
+            pass
+    allowed = dpw_secview.allowed_dns(c, s)
+    dv = dpw_secview.dhcp_verdict(g.get("net"), allowed)
+    rv = dpw_secview.ra_verdict(g.get("net"), allowed)
+    return {"pi": c["pis"][me]["name"], "settings": s, "pair": dpw_secview.pair_fp(), "peers_seen": len(views) - 1,
+            "guard": {"ts": g.get("ts"), "baseline": g.get("baseline"), "events": g.get("events", [])[-60:], "net": g.get("net", {}),
+                      "pihole": g.get("pihole", {}), "ssh_sources": g.get("ssh_sources")},
+            "dhcp": dv and {"bad": dv[0], "text": dv[1]}, "ra": rv and {"bad": rv[0], "text": rv[1]},
+            "devices": {"count": len(merged), "new": recent, "bypass": sus[:30], "never": never[:40]},
+            "quarantine": {k: {kk: v.get(kk) for kk in ("label", "since", "by", "allow")} for k, v in q.items()},
+            "blocklists": blocklist_state(), "nrd": nrd, "canary_hits": [{"ts": t, "client": cl, "domain": d} for t, cl, d in hits][-30:],
+            "scan": scan_view(brief=True)}
+
+
+def scan_view(brief=False):
+    out = {}
+    for k, path in (("state", os.path.join(BASE, "scan", "state.json")), ("result", os.path.join(BASE, "scan", "result.json")),
+                    ("conf", SCAN_CONF)):
+        try:
+            out[k] = json.load(open(path))
+        except (OSError, ValueError):
+            out[k] = None
+    if brief and out["result"]:
+        r = out["result"]
+        out["result"] = {k: r.get(k) for k in ("started", "finished", "findings", "targets")}
+        out["result"]["hosts"] = len(r.get("hosts") or [])
+    return out
+
+
+def reputation(name):
+    """What abuse.ch (URLhaus and ThreatFox) and VirusTotal know about a domain, with the keys set under Integrations."""
+    keys = sec.integrations().get("reputation") or {}
+    base = dpw_threat.registrable(name)
+    out = {"name": name, "domain": base}
+
+    def post(url, data, headers):
+        req = urllib.request.Request(url, data=data, headers=dict(headers, **{"User-Agent": "DNS Pair Watch"}), method="POST")
+        with urllib.request.urlopen(req, timeout=15, context=_ssl.create_default_context()) as r:
+            return json.loads(r.read(400000))
+    if keys.get("abusech"):
+        try:
+            u = post("https://urlhaus-api.abuse.ch/v1/host/", urllib.parse.urlencode({"host": name}).encode(), {"Auth-Key": keys["abusech"]})
+            out["urlhaus"] = {"listed": u.get("query_status") == "ok", "urls": u.get("url_count"), "link": u.get("urlhaus_reference"),
+                              "online": sum(1 for x in u.get("urls") or [] if x.get("url_status") == "online"),
+                              "threats": sorted({x.get("threat") for x in u.get("urls") or [] if x.get("threat")})[:5],
+                              "blacklists": {k: v for k, v in (u.get("blacklists") or {}).items() if v not in ("not listed", None)}}
+        except Exception as e:
+            out["urlhaus"] = {"error": str(e)[:150]}
+        try:
+            t = post("https://threatfox-api.abuse.ch/api/v1/", json.dumps({"query": "search_ioc", "search_term": name, "exact_match": True}).encode(),
+                     {"Auth-Key": keys["abusech"], "Content-Type": "application/json"})
+            data = t.get("data") if isinstance(t.get("data"), list) else []
+            out["threatfox"] = {"listed": bool(data), "malware": sorted({x.get("malware_printable") for x in data if x.get("malware_printable")})[:5],
+                                "types": sorted({x.get("threat_type_desc") or x.get("threat_type") for x in data if x.get("threat_type")})[:5],
+                                "first": min((x.get("first_seen") or "" for x in data), default="")}
+        except Exception as e:
+            out["threatfox"] = {"error": str(e)[:150]}
+    if keys.get("virustotal"):
+        try:
+            req = urllib.request.Request(f"https://www.virustotal.com/api/v3/domains/{urllib.parse.quote(name)}",
+                                         headers={"x-apikey": keys["virustotal"], "User-Agent": "DNS Pair Watch"})
+            with urllib.request.urlopen(req, timeout=15, context=_ssl.create_default_context()) as r:
+                a = json.loads(r.read(2000000)).get("data", {}).get("attributes", {})
+            st = a.get("last_analysis_stats") or {}
+            out["virustotal"] = {"malicious": st.get("malicious", 0), "suspicious": st.get("suspicious", 0), "harmless": st.get("harmless", 0),
+                                 "undetected": st.get("undetected", 0), "reputation": a.get("reputation"), "created": a.get("creation_date"),
+                                 "link": f"https://www.virustotal.com/gui/domain/{urllib.parse.quote(name)}"}
+        except urllib.error.HTTPError as e:
+            out["virustotal"] = {"error": "not known to VirusTotal" if e.code == 404 else f"HTTP {e.code}"}
+        except Exception as e:
+            out["virustotal"] = {"error": str(e)[:150]}
+    out["keys"] = {"abusech": bool(keys.get("abusech")), "virustotal": bool(keys.get("virustotal"))}
+    return out
+
+
+def evidence(ip, frm, to, user, ipaddr):
+    """Every query of one device over a period, as a zip with the queries, a manifest and the fingerprint that is also
+    written into the audit trail, where the hash chain keeps it from being changed later."""
+    import csv
+    import io
+    import zipfile
+    con = sqlite3.connect(f"file:{ftl_path()}?mode=ro", uri=True, timeout=10)
+    try:
+        names = dict(con.execute("select ip, name from network_addresses where name is not null").fetchall())
+        mac = None
+        try:
+            r = con.execute("select n.hwaddr from network n join network_addresses a on a.network_id = n.id where a.ip = ?", (ip,)).fetchone()
+            mac = r[0] if r and r[0] and not r[0].startswith("ip-") else None
+            ips = [x for (x,) in con.execute("select a.ip from network_addresses a join network n on a.network_id = n.id where n.hwaddr = ?", (mac,))] if mac else [ip]
+        except sqlite3.Error:
+            ips = [ip]
+        ips = sorted(set(ips) | {ip})
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["time_utc", "time_local", "client", "domain", "type", "status", "reply_type", "upstream"])
+        n = 0
+        q = ("select timestamp, client, domain, type, status, reply_type, forward from queries where timestamp >= ? and timestamp < ? and client in ("
+             + ",".join("?" * len(ips)) + ") order by timestamp limit 500001")
+        try:
+            cur = con.execute(q, (frm, to, *ips))
+        except sqlite3.OperationalError:
+            cur = con.execute(q.replace(", reply_type, forward", ", null, null"), (frm, to, *ips))
+        for ts, cl, dom, typ, st, rt, fw in cur:
+            n += 1
+            if n > 500000:
+                break
+            w.writerow([time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(ts)), time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(ts)), cl, dom,
+                        typ, st, rt, fw or ""])
+    finally:
+        con.close()
+    data = buf.getvalue().encode()
+    digest = hashlib.sha256(data).hexdigest()
+    c = load_config()
+    manifest = {"what": "DNS queries of one device, read from Pi-hole's query database", "pi": c["pis"][whoami(c)]["name"],
+                "host": socket.gethostname(), "device": {"ip": ip, "addresses": ips, "mac": mac, "name": names.get(ip, "")},
+                "from": frm, "to": to, "rows": min(n, 500000), "truncated": n > 500000, "sha256": digest, "made_by": user,
+                "made": int(time.time()), "made_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                "columns": {"type": "Pi-hole query type number", "status": "Pi-hole status number (blocked, forwarded, cached and so on)",
+                            "reply_type": "Pi-hole reply type number"}}
+    sec.audit("evidence.export", "ok", user, ipaddr, f"{ip} from {frm} to {to}, {manifest['rows']} queries, sha256 {digest}", ip)
+    head = sec.audit_verify(cached=True)
+    manifest["audit"] = {"entries": head.get("entries"), "head": head.get("head"), "note": "the evidence.export entry in the audit "
+                         "trail holds this sha256, and the audit trail's hash chain shows it was not changed later"}
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+        z.writestr("queries.csv", data)
+        z.writestr("manifest.json", json.dumps(manifest, indent=1))
+        z.writestr("SHA256SUMS", f"{digest}  queries.csv\n")
+    return out.getvalue(), manifest
+
+
 # ---- look up a name: what this Pi answers, and which of its lists and rules contain the name
 
 def gravity_path():
@@ -673,12 +876,21 @@ def alert_loop():
                 except Exception:
                     pass
             info["threats"] = threat_seen[0]
+            try:
+                info["sec_cond"], info["sec_events"] = security_findings(c, me, alive, time.time())
+            except Exception as e:
+                sec.audit("security.check", "failed", "system", "", str(e)[:200])
             if os.path.exists(dpw_fleet.FLEET):
                 try:
                     info["fleet"] = dpw_fleet.poll()
                 except Exception:
                     pass
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
+            try:
+                cond_, events_ = watch.evaluate(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers)
+                dpw_siem.feed(sec.integrations(), c["pis"][me]["name"], cond_, events_)
+            except Exception:
+                pass
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
             loops += 1
             if loops % 2 == 0:
@@ -783,10 +995,67 @@ def summary():
             "suspicious": sus, "url": cfgm.url(c, me, "/")}
 
 
+def run_threats(frm, to, ign=None):
+    nrd = dpw_threat.open_nrd() if dpw_secview.settings()["nrd"] else None
+    try:
+        return dpw_threat.analyse(ftl_path(), frm, to, ign, nrd=nrd)
+    finally:
+        if nrd:
+            nrd.close()
+
+
 def threats_today():
     now = int(time.time())
-    return cached(("threats", (now - 86400) // 300, now // 300, len(dpw_threat.load_ignore())), 300,
-                  lambda: dpw_threat.analyse(ftl_path(), now - 86400, now))["items"]
+    ign = dpw_threat.load_ignore()
+    return cached(("threats", (now - 86400) // 300, now // 300, len(ign)), 300, lambda: run_threats(now - 86400, now, ign))["items"]
+
+
+# ---- the security checks: what this Pi and the other Pis see, combined
+
+PEER_VIEWS = {}     # index -> (time, view)
+
+
+def peer_views(c, me, refresh=False):
+    """This Pi's view and every other Pi's, asked with the pair key. A Pi that cannot be asked is left out."""
+    views = [dpw_secview.view()]
+    key = dpw_secview.pair_key()
+    for j in cfgm.others(c, me):
+        hit = PEER_VIEWS.get(j)
+        if key and (refresh or not hit or time.time() - hit[0] > 600):
+            try:
+                PEER_VIEWS[j] = (time.time(), json.loads(peer_get(c, j, "/api/pair/view", key)))
+            except Exception:
+                PEER_VIEWS.pop(j, None)
+        if PEER_VIEWS.get(j) and time.time() - PEER_VIEWS[j][0] < 1800:
+            views.append(PEER_VIEWS[j][1])
+    return views
+
+
+_canary_since = [time.time() - 300]
+
+
+def security_findings(c, me, alive, now):
+    """The alert engine's extra conditions and events, worked out once a minute."""
+    s = dpw_secview.settings()
+    views = peer_views(c, me)
+    reporter = cfgm.reporter(c, -1, alive) == me
+    g = dpw_secview.guard()
+    cond, events = dpw_secview.conditions(c, c["pis"][me]["name"], views, s, now, reporter, g.get("events", []))
+    if s["canaries"]:
+        try:
+            hits = dpw_threat.canary_hits(ftl_path(), s["canaries"], _canary_since[0] - 120, now)
+            events += dpw_secview.canary_events(c["pis"][me]["name"], hits)
+        except sqlite3.Error:
+            pass
+    _canary_since[0] = now
+    try:
+        st = json.load(open(os.path.join(BASE, "scan", "state.json")))
+        if st.get("state") == "done" and now - st.get("finished", 0) < 3 * 86400:
+            events.append(("scan", f"{c['pis'][me]['name']}: the vulnerability scan finished, {st.get('note', '')}. See Security, Vulnerability scan",
+                           f"scan:{st['finished']}", {"mitre": []}))
+    except (OSError, ValueError):
+        pass
+    return cond, events
 
 
 _stats_lock = threading.Lock()
@@ -1001,6 +1270,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not ok:
                     return self._json(401, {"error": "Send the metrics token as a Bearer token"})
             return self._send(metrics(), "text/plain; version=0.0.4")
+        if u.path == "/api/pair/view":
+            # for the other Pis of this installation, with the pair key set from the Security page
+            if not dpw_secview.pair_ok(self._token()):
+                return self._json(401, {"error": "Send the pair key as a Bearer token"})
+            return self._json(200, dpw_secview.view())
         if u.path == "/api/summary":
             # for a central view elsewhere: its read only token, or any signed in user here
             tok = sec.integrations().get("fleet_token", "")
@@ -1092,9 +1366,29 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 i = sec.integrations()
+                si = dpw_siem.settings(i)
+                si["hec"] = dict(si["hec"], token="", token_set=bool(si["hec"].get("token")))
+                rp = i.get("reputation") or {}
                 return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token")),
                                         "mqtt": dpw_mqtt.masked(dpw_mqtt.settings()), "heartbeat": i.get("heartbeat") or {"on": False, "url": ""},
-                                        "errors": OUTSIDE})
+                                        "siem": si, "reputation": {"abusech": bool(rp.get("abusech")), "virustotal": bool(rp.get("virustotal"))},
+                                        "errors": dict(OUTSIDE, hec=dpw_siem._hec_state["error"])})
+            if u.path == "/api/security":
+                s_ = self._auth("admin")
+                if not s_:
+                    return
+                return self._json(200, security_view(q.get("now", [""])[0] == "1"))
+            if u.path == "/api/scan":
+                if not self._auth("admin"):
+                    return
+                return self._json(200, scan_view())
+            if u.path == "/api/reputation":
+                if not self._auth("operator"):
+                    return
+                name = q.get("name", [""])[0].strip().lower().rstrip(".")
+                if not DOMAIN_RE.fullmatch(name) or "." not in name:
+                    return self._json(400, {"error": "That is not a name like example.com"})
+                return self._json(200, cached(("rep", name), 3600, lambda: reputation(name)))
             if u.path == "/api/backup-targets":
                 if not self._auth("admin"):
                     return
@@ -1146,7 +1440,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                                         "items": dpw_fleet.poll(force=q.get("now", ["0"])[0] == "1")})
             if u.path == "/api/threats":
                 ign = dpw_threat.load_ignore()
-                r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: dpw_threat.analyse(ftl_path(), frm, to, ign))
+                r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: run_threats(frm, to, ign))
                 return self._json(200, dict(r, ignore=ign))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
@@ -1315,6 +1609,52 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if not DOMAIN_RE.fullmatch(dom) or op not in ("allow", "deny", "allow-remove", "deny-remove"):
                 return self._json(400, {"error": "That is not a name like example.com"})
             req["domain"], req["op"] = dom, op
+        if action == "quarantine":
+            op = body.get("op")
+            target = str(body.get("ip", "")).strip()
+            try:
+                ipaddress.ip_address(target)
+            except ValueError:
+                return self._json(400, {"error": "That is not a device address"})
+            st = dpw_secview.settings()
+            refuse = dpw_secview.allowed_dns(c, st) | {(dpw_secview.guard().get("net") or {}).get("gateway") or ""}
+            if op == "add" and target in refuse:
+                return self._json(400, {"error": "That is one of the Pis, the shared address or the router, which cannot be put in quarantine"})
+            client, label = target, target
+            try:
+                con = sqlite3.connect(f"file:{ftl_path()}?mode=ro", uri=True, timeout=5)
+                try:
+                    r = con.execute("select n.hwaddr, a.name from network n join network_addresses a on a.network_id = n.id where a.ip = ?", (target,)).fetchone()
+                finally:
+                    con.close()
+                if r and r[0] and dpw_secview.MAC_RE.fullmatch(r[0].lower()):
+                    client = r[0].lower()
+                label = (r[1] if r and r[1] else target) + (f" ({target})" if r and r[1] else "")
+            except sqlite3.Error:
+                pass
+            if op == "remove":
+                try:
+                    qd = json.load(open(QUARANTINE))
+                except (OSError, ValueError):
+                    qd = {}
+                client = next((k for k in (client, target) if k in qd), client)
+            elif op != "add":
+                return self._json(400, {"error": "Unknown request"})
+            req.update(op="q-" + op, client=client, label=label, allow=st["quarantine_allow"])
+        if action == "blocklists":
+            if body.get("list") not in BLOCKLISTS or body.get("op") not in ("add", "remove"):
+                return self._json(400, {"error": "Unknown list"})
+            req.update(op="list-" + body["op"], list=body["list"])
+        if action == "special-domains":
+            if body.get("name") not in ("mozillaCanary", "iCloudPrivateRelay", "designatedResolver"):
+                return self._json(400, {"error": "Unknown setting"})
+            req.update(op="special", name=body["name"])
+        if action == "lan-scan":
+            try:
+                if not json.load(open(SCAN_CONF)).get("consent"):
+                    raise ValueError
+            except (OSError, ValueError):
+                return self._json(400, {"error": "Save the scan settings first, with the box that confirms you own these networks"})
         if action == "backup-test":
             dest = body.get("dest", "")
             if not isinstance(dest, str) or not re.fullmatch(r"[a-z0-9]{8}", dest):
@@ -1371,6 +1711,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
                 "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin", "/api/acme": "admin",
+                "/api/security": "admin", "/api/scan": "admin", "/api/evidence": "admin",
                 "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
@@ -1439,6 +1780,88 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             new = dpw_threat.save_ignore(cur + [d] if body.get("op") == "ignore" else [x for x in cur if x != d])
             sec.audit("threat.ignore", "ok", s["user"], self._ip(), ("ignore " if body.get("op") == "ignore" else "watch again ") + d)
             return self._json(200, {"ignore": new})
+        if path == "/api/security":
+            op = body.get("op")
+            if op == "settings":
+                try:
+                    new = dpw_secview.clean_settings(body.get("settings") or {})
+                except (ValueError, TypeError) as e:
+                    return self._json(400, {"error": f"Not saved: {e}"})
+                dpw_secview.save_settings(new)
+                snapshot(s["user"], "security")
+                sec.audit("security.save", "ok", s["user"], self._ip(), f"canary names {len(new['canaries'])}, trusted DNS {len(new['trusted_dns'])}, "
+                          f"DHCP check {'on' if new['dhcp'] else 'off'}, presence sweep {'on' if new['sweep'] else 'off'}, NRD {new['nrd_days'] if new['nrd'] else 'off'}")
+                return self._json(200, {"saved": True, "settings": new})
+            if op == "pair-get":
+                k = dpw_secview.pair_key(create=True)
+                sec.audit("pair.key", "ok", s["user"], self._ip(), "pair key read to link the Pis")
+                return self._json(200, {"key": k, "fp": dpw_secview.pair_fp()})
+            if op == "pair-set":
+                try:
+                    dpw_secview.set_pair_key(str(body.get("key", "")))
+                except ValueError as e:
+                    return self._json(400, {"error": str(e)})
+                PEER_VIEWS.clear()
+                sec.audit("pair.key", "ok", s["user"], self._ip(), "pair key set, this Pi now compares devices with the others")
+                return self._json(200, {"fp": dpw_secview.pair_fp()})
+            if op in ("bypass-ignore", "bypass-watch"):
+                mac = str(body.get("mac", "")).lower()
+                if not dpw_secview.MAC_RE.fullmatch(mac):
+                    return self._json(400, {"error": "That is not a MAC address"})
+                cur = dpw_secview.settings()
+                ign = set(cur["bypass_ignore"])
+                ign = ign | {mac} if op == "bypass-ignore" else ign - {mac}
+                cur["bypass_ignore"] = sorted(ign)
+                dpw_secview.save_settings(dpw_secview.clean_settings(cur))
+                sec.audit("security.bypass", "ok", s["user"], self._ip(), ("ignore " if op == "bypass-ignore" else "watch again ") + mac)
+                return self._json(200, {"saved": True})
+            return self._json(400, {"error": "Unknown request"})
+        if path == "/api/scan":
+            nets = body.get("targets") or []
+            if not isinstance(nets, list) or len(nets) > 16:
+                return self._json(400, {"error": "Not saved: give at most 16 networks"})
+            if nets:
+                sys.path.insert(0, LIB)
+                import dpw_scan
+                _, why = dpw_scan.check_targets(nets)
+                if why:
+                    return self._json(400, {"error": "Not saved: " + why})
+            if not body.get("consent"):
+                return self._json(400, {"error": "Not saved: tick the box that says you own these networks or have written permission to scan them"})
+            c = load_config()
+            conf = {"targets": [str(n).strip() for n in nets], "vulners": bool(body.get("vulners")),
+                    "ports": 1000 if body.get("ports") == 1000 else 100 if body.get("ports") == 100 else 300,
+                    "pis": [p["ip"] for p in c["pis"] if p["ip"]] + [x["shared_ip"] for x in c.get("sites", []) if x.get("shared_ip")],
+                    "consent": {"user": s["user"], "ts": int(time.time()), "ip": self._ip(),
+                                "text": "I own these networks and every device on them, or I have the owner's written permission to scan them."}}
+            with open(SCAN_CONF + ".tmp", "w") as f:
+                json.dump(conf, f)
+            os.chmod(SCAN_CONF + ".tmp", 0o644)
+            os.replace(SCAN_CONF + ".tmp", SCAN_CONF)
+            sec.audit("scan.consent", "ok", s["user"], self._ip(), "networks " + (", ".join(conf["targets"]) or "this Pi's own")
+                      + f", {conf['ports']} ports, CVE lookup {'on' if conf['vulners'] else 'off'}, ownership confirmed")
+            return self._json(200, {"saved": True})
+        if path == "/api/evidence":
+            ip = str(body.get("ip", "")).strip()
+            try:
+                ipaddress.ip_address(ip)
+                frm, to = int(body.get("from")), int(body.get("to"))
+            except (ValueError, TypeError):
+                return self._json(400, {"error": "Give a device address and a period"})
+            if to <= frm or to - frm > 31 * 86400:
+                return self._json(400, {"error": "The period must be at most 31 days"})
+            try:
+                data, man = evidence(ip, frm, to, s["user"], self._ip())
+            except sqlite3.Error as e:
+                return self._json(500, {"error": f"The query database cannot be read: {e}"[:200]})
+            self.send_response(200)
+            self.send_header("Content-Type", "application/zip")
+            self.send_header("Content-Disposition", f'attachment; filename="evidence-{ip.replace(":", "-")}-{time.strftime("%Y%m%d", time.localtime(frm))}.zip"')
+            self.send_header("X-Evidence-SHA256", man["sha256"])
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+            return None
         if path == "/api/integrations":
             i = sec.integrations()
             if body.get("op") == "mqtt-test":
@@ -1455,6 +1878,11 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 sec._save(sec.INTEGRATIONS, i)
                 sec.audit("fleet.token", "ok", s["user"], self._ip(), "new token for a central view")
                 return self._json(200, {"token": tok})
+            if body.get("op") == "hec-test":
+                h = dict(dpw_siem.settings(i)["hec"], **{k: v for k, v in (body.get("hec") or {}).items() if k in ("url", "verify")})
+                tok = (body.get("hec") or {}).get("token") or h.get("token")
+                err = dpw_siem.hec_test(dict(h, token=tok), socket.gethostname()) if h.get("url") and tok else "give the address and the token"
+                return self._json(200, {"ok": not err, "error": err})
             if body.get("op") == "metrics-token":
                 tok = os.urandom(24).hex()
                 i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()
@@ -1479,6 +1907,19 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     if url and not re.fullmatch(r"https?://[^\s]{4,300}", url):
                         raise ValueError("the heartbeat address must start with http:// or https://")
                     i["heartbeat"] = {"on": bool(hb.get("on")) and bool(url), "url": url}
+                if "siem" in body:
+                    i["siem"] = clean_siem(body["siem"] or {}, dpw_siem.settings(i))
+                if "reputation" in body:
+                    rp = dict(i.get("reputation") or {})
+                    for k in ("abusech", "virustotal"):
+                        v = str((body["reputation"] or {}).get(k, "") or "").strip()
+                        if v == "-":
+                            rp.pop(k, None)
+                        elif v:
+                            if not re.fullmatch(r"[A-Za-z0-9_.-]{16,128}", v):
+                                raise ValueError(f"the {'abuse.ch Auth-Key' if k == 'abusech' else 'VirusTotal API key'} does not look right")
+                            rp[k] = v
+                    i["reputation"] = rp
             except ValueError as e:
                 return self._json(400, {"error": f"Not saved: {e}"})
             sec._save(sec.INTEGRATIONS, i)
