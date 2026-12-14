@@ -36,6 +36,7 @@ import dpw_report  # noqa: E402  the monthly availability report
 import dpw_maint  # noqa: E402  the maintenance window
 import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
 import dpw_mqtt  # noqa: E402  Home Assistant over MQTT
+import dpw_threat  # noqa: E402  machine generated names and DNS tunnelling
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -635,7 +636,7 @@ def whoami(c):
 def alert_loop():
     """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
     did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
-    down, loops = {}, 0
+    down, loops, threat_seen = {}, 0, [[]]
     while True:
         time.sleep(60)
         try:
@@ -661,6 +662,12 @@ def alert_loop():
             if SERVING_HTTPS:
                 info["cert"] = cert_info() or {}
             mine = dict(c, shared_ip=cfgm.shared_of(c, me))
+            if loops % 10 == 0:
+                try:
+                    threat_seen[0] = threats_today()
+                except Exception:
+                    pass
+            info["threats"] = threat_seen[0]
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
             loops += 1
@@ -723,7 +730,9 @@ def outside(c, me, info, mine, peers):
 
 
 def threats_today():
-    return []
+    now = int(time.time())
+    return cached(("threats", (now - 86400) // 300, now // 300, len(dpw_threat.load_ignore())), 300,
+                  lambda: dpw_threat.analyse(ftl_path(), now - 86400, now))["items"]
 
 
 _stats_lock = threading.Lock()
@@ -1065,6 +1074,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if u.path == "/api/qseries":
                 step = 3600 if to - frm <= 8 * 86400 else 86400
                 return self._json(200, cached(("qs", frm // 300, to // 300), 120, lambda: qseries(frm, to, step)))
+            if u.path == "/api/threats":
+                ign = dpw_threat.load_ignore()
+                r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: dpw_threat.analyse(ftl_path(), frm, to, ign))
+                return self._json(200, dict(r, ignore=ign))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
             if u.path == "/api/health":
@@ -1287,7 +1300,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin",
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin",
                 "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
@@ -1339,6 +1352,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if restart:
                 restart_soon()
             return self._json(200, {"applied": parts, "restart": restart})
+        if path == "/api/threats":
+            cur = dpw_threat.load_ignore()
+            d = str(body.get("domain", "")).strip().lower().rstrip(".")
+            if not re.fullmatch(r"[a-z0-9._-]{2,253}", d):
+                return self._json(400, {"error": "That is not a domain name"})
+            new = dpw_threat.save_ignore(cur + [d] if body.get("op") == "ignore" else [x for x in cur if x != d])
+            sec.audit("threat.ignore", "ok", s["user"], self._ip(), ("ignore " if body.get("op") == "ignore" else "watch again ") + d)
+            return self._json(200, {"ignore": new})
         if path == "/api/integrations":
             i = sec.integrations()
             if body.get("op") == "mqtt-test":

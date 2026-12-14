@@ -40,7 +40,7 @@ DEFAULT_ALERTS = {
         "webhook": {"on": False, "url": "", "token": ""},
         "mqtt": {"on": False},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True, "threat": True},
     "summary": False,
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey"), ("viber", "token"), ("slack", "url"), ("teams", "url"),
@@ -360,6 +360,11 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         events.append(("maint", f"{name}: the maintenance window {mt['state']}. {mt.get('note', '')}", mt["finished"]))
     if mt.get("state") == "done" and mt.get("finished") and now - mt["finished"] < 3600:
         events.append(("maint", f"{name}: maintenance done. " + ", ".join(f"{s_['task']} {s_['result']}" for s_ in mt.get("steps", [])), f"ok{mt['finished']}"))
+    for t in info.get("threats") or []:
+        what = ("asks for many random looking names, as malware does when it searches for its control server" if t.get("kind") == "generated"
+                else f"sends a stream of long, random names to {t.get('domain')}, which looks like data leaving through DNS")
+        events.append(("threat", f"{name}: the device {t.get('name')} ({t.get('ip')}) {what}. {t.get('why', '')}. "
+                                 f"Examples: {', '.join((t.get('examples') or [])[:2])}", f"{t.get('kind')}:{t.get('ip')}:{t.get('domain')}"))
     sd = info.get("sd_health") or {}
     if isinstance(sd.get("errors"), int) and sd["errors"] > 0:
         events.append(("storage", f"{name}: the SD card logged {sd['errors']} errors since the last restart", f"sd{sd['errors']}"))

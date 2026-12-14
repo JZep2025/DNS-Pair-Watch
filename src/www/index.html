@@ -377,6 +377,7 @@
         <label class="chk"><input type="checkbox" id="a_e_maint"> The maintenance window finished, failed or was skipped</label>
         <label class="chk"><input type="checkbox" id="a_e_cert"> An HTTPS certificate runs out within three weeks</label>
         <label class="chk"><input type="checkbox" id="a_e_gravity"> Pi-hole's blocklists were not updated for over a week</label>
+        <label class="chk"><input type="checkbox" id="a_e_threat"> A device shows suspicious traffic, such as random names or DNS tunnelling</label>
         <label class="chk"><input type="checkbox" id="a_summary"> Send a summary every Monday morning, each Pi about itself</label>
         <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
         <label>Remind about a problem that lasts, every so many hours <input type="number" id="a_rem" min="1" max="72"></label>
@@ -600,6 +601,12 @@
     <div id="noisy" class="muted">Looking…</div>
   </section>
 
+  <section class="panel" id="threatsec">
+    <h3>Suspicious traffic in this period</h3>
+    <div id="threats" class="muted">Looking…</div>
+    <div class="note">Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.</div>
+  </section>
+
   <section class="panel">
     <h3>Temperature</h3>
     <div class="legend" id="tlegend"></div>
@@ -781,7 +788,7 @@ async function loadUpstreams() {
   }
 }
 async function load() {
-  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy(), loadQseries()]);
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy(), loadThreats(), loadQseries()]);
   render();
 }
 
@@ -1240,6 +1247,37 @@ async function loadNoisy() {
       `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span> <button type="button" class="linkbtn lkgo" data-d="${esc(it.domain)}">look up</button>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
     : `<span class="ok">No device keeps hammering a blocked name in this period.</span>`;
 }
+async function loadThreats() {
+  const [from, to] = range().map(Math.floor);
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try { const r = await fetch(`${p.base}/api/threats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  if (!res.some(Boolean)) { $("threats").innerHTML = `<span class="muted">no answer from the Pis, or they run an older version</span>`; return; }
+  const m = new Map();
+  res.forEach(x => (x && x.items || []).forEach(it => {
+    const k = it.kind + "|" + it.ip + "|" + it.domain, o = m.get(k);
+    if (o) { o.count += it.count; o.per_day += it.per_day; } else m.set(k, { ...it });
+  }));
+  const items = [...m.values()].sort((a, b) => b.count - a.count).slice(0, 15);
+  const ign = [...new Set(res.flatMap(x => x && x.ignore || []))];
+  const admin = PIS.some((p, i) => can("admin", i));
+  $("threats").innerHTML = (items.length ? `<table class="ulist"><tr><th>Device</th><th>What it does</th><th>Examples</th><th></th></tr>` +
+    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
+      `<td><b class="${it.kind === "tunnel" ? "bad" : "warn"}">${it.kind === "tunnel" ? "Possible DNS tunnelling" : "Machine generated names"}</b><br>${esc(it.why)}</td>` +
+      `<td class="muted">${(it.examples || []).slice(0, 3).map(esc).join("<br>")}</td>` +
+      `<td>${admin ? (it.kind === "tunnel" ? `<button type="button" class="linkbtn thign" data-d="${esc(it.domain)}">Ignore ${esc(it.domain)}</button>` :
+        (it.examples || []).length ? `<button type="button" class="linkbtn lkgo" data-d="${esc(it.examples[0])}">look up</button>` : "") : ""}</td></tr>`).join("") + `</table>`
+    : `<span class="ok">Nothing suspicious in this period.</span>`) +
+    (ign.length ? `<div class="muted">Ignored: ${ign.map(d => esc(d) + (admin ? ` <button type="button" class="linkbtn thwatch" data-d="${esc(d)}">watch again</button>` : "")).join(", ")}</div>` : "");
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest(".thign, .thwatch"); if (!b) return;
+  const op = b.classList.contains("thign") ? "ignore" : "watch";
+  if (op === "ignore" && !confirm(`Stop looking at names under ${b.dataset.d} on every Pi?\n\nDo this only when you know what the device does there.`)) return;
+  await postBoth("/api/threats", { op, domain: b.dataset.d });
+  loadThreats();
+});
 async function openDevice(ip) {
   closeAll(); $("devpanel").hidden = false;
   $("devtitle").textContent = `Device ${ip}`; $("devbox").textContent = "Looking…";
@@ -1275,7 +1313,7 @@ const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", 
              gotify: { on: "a_go_on", url: "a_go_url", token: "a_go_token" }, pushover: { on: "a_po_on", user: "a_po_user", token: "a_po_token" },
              pagerduty: { on: "a_pd_on", key: "a_pd_key" }, webhook: { on: "a_wh_on", url: "a_wh_url", token: "a_wh_token" },
              mqtt: { on: "a_mq_on" } };
-const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity"];
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity", "threat"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
   AEV.forEach(k => $("a_e_" + k).checked = a.events[k] !== false);
