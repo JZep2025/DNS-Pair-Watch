@@ -207,6 +207,9 @@
   .foot { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 4px; }
   .tip { position: fixed; pointer-events: none; background: var(--text); color: var(--card); padding: 6px 9px;
          border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; z-index: 5; }
+.notice { position: sticky; top: 8px; z-index: 30; margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+.notice.ok { border-color: var(--ok); }
+.notice.warn { border-color: var(--warn); }
 </style>
 </head>
 <body>
@@ -243,6 +246,7 @@
   </div>
 </aside>
 <main>
+  <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
   <header>
     <div>
       <div class="clock" id="clock"></div>
@@ -1927,7 +1931,13 @@ function showWho() {
   $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
-let signWait = null;
+let signWait = null, signForTask = false, pinNudge = "";
+let noticeTimer = null;
+function notice(text, kind) {
+  const n = $("notice");
+  n.textContent = text; n.className = "notice " + (kind || "ok"); n.hidden = false;
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { n.hidden = true; }, 12000);
+}
 function askSignIn(msg) {
   ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
@@ -1964,7 +1974,10 @@ $("signform").addEventListener("submit", async e => {
   render();
   const bad = res.filter(r => !r.ok && PIS[r.i].base);
   if (bad.length) alert(bad.map(r => `${PIS[r.i].name}: ${r.text}`).join("\n"));
-  if (res.some(r => r.ok && r.b.from_pin)) {
+  if (res.some(r => r.ok && r.b.from_pin) && signForTask) {
+    // signed in to start a task: let the task go ahead and show it, and ask for the new password next to its notice
+    pinNudge = "You signed in with the old shared PIN, choose a proper password under My account.";
+  } else if (res.some(r => r.ok && r.b.from_pin)) {
     $("pwpanel").hidden = false;
     $("pwmsg").innerHTML = `<span class="warn">You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.</span>`;
   }
@@ -1982,11 +1995,16 @@ $("signbtn").onclick = async () => {
   showWho(); render();
 };
 // a request that needs a user: asks to sign in when there is no session, and once more if the Pi refuses it
-async function api(i, path, body, method) {
+async function api(i, path, body, method, why) {
   const p = PIS[i];
   const go = () => fetch(p.base + path, { method: method || "POST", headers: authH(i, body ? { "Content-Type": "application/json" } : {}),
                                           body: body ? JSON.stringify(body) : undefined });
-  if (!sessionOf(i) && !await askSignIn(`Sign in to continue on ${p.name}.`)) return null;
+  if (!sessionOf(i)) {
+    signForTask = !!why;
+    const ok = await askSignIn(why || `Sign in to continue on ${p.name}.`);
+    signForTask = false;
+    if (!ok) return null;
+  }
   let r = await go();
   if (r.status === 401) {
     dropSession(i); showWho();
@@ -2028,14 +2046,19 @@ async function runAction(i, act, extra) {
   const labels = act === "backup-test" ? extra.name : extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
   if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, act === "backup-test" ? { dest: extra.id } : extra ? { servers: extra } : {}));
-    if (!r) return;
+    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, act === "backup-test" ? { dest: extra.id } : extra ? { servers: extra } : {}), "POST",
+                        `Sign in to start ${ACTION_NAMES[act] || act} on ${p.name}. It starts as soon as you are signed in.`);
+    if (!r) { notice(`${ACTION_NAMES[act] || act} on ${p.name} was not started.`, "warn"); return; }
     const body = await r.json().catch(() => ({}));
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
     if (act === "proxy-servers") proxySel[i] = null;
     st[i].action = { action: act, state: "queued", started: Date.now() / 1000 };
     render();
     fastPoll();
+    notice(`${ACTION_NAMES[act] || act} started on ${p.name}. Follow it on its card.` + (pinNudge ? " " + pinNudge : ""));
+    pinNudge = "";
+    const card = document.querySelector(`.card[data-pi="${i}"]`);
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) { alert(`Cannot reach ${p.name}.`); }
 }
 async function downloadBackup(i) {
