@@ -30,11 +30,21 @@ DEFAULT_ALERTS = {
         "telegram": {"on": False, "token": "", "chat": ""},
         "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
         "whatsapp": {"on": False, "phone": "", "apikey": ""},
+        "viber": {"on": False, "token": "", "receiver": ""},
+        "slack": {"on": False, "url": ""},
+        "teams": {"on": False, "url": ""},
+        "discord": {"on": False, "url": ""},
+        "gotify": {"on": False, "url": "", "token": ""},
+        "pushover": {"on": False, "user": "", "token": ""},
+        "pagerduty": {"on": False, "key": ""},
+        "webhook": {"on": False, "url": "", "token": ""},
+        "mqtt": {"on": False},
     },
     "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True},
     "summary": False,
 }
-SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
+SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey"), ("viber", "token"), ("slack", "url"), ("teams", "url"),
+           ("discord", "url"), ("gotify", "token"), ("pushover", "user"), ("pushover", "token"), ("pagerduty", "key"), ("webhook", "token")}
 
 
 def _load(path, default):
@@ -102,6 +112,15 @@ def clean_alerts(new):
         "email": {"host": (200, r"[A-Za-z0-9.-]+"), "security": (10, r"starttls|ssl|none"), "user": (200, None),
                   "password": (200, None), "from": (200, r"[^@\s]+@[^@\s]+"), "to": (500, r"[^@\s,]+@[^@\s,]+(,\s*[^@\s,]+@[^@\s,]+)*")},
         "whatsapp": {"phone": (20, r"\+?\d{6,16}"), "apikey": (40, r"[A-Za-z0-9]+")},
+        "viber": {"token": (100, r"[A-Za-z0-9-]{20,100}"), "receiver": (100, r"[A-Za-z0-9+/=]{10,100}")},
+        "slack": {"url": (300, r"https://hooks\.slack\.com/[^\s]+")},
+        "teams": {"url": (1000, r"https://[^\s]+")},
+        "discord": {"url": (300, r"https://(discord|discordapp)\.com/api/webhooks/[^\s]+")},
+        "gotify": {"url": (200, r"https?://[^\s]+"), "token": (100, r"[A-Za-z0-9._-]+")},
+        "pushover": {"user": (40, r"[A-Za-z0-9]{20,40}"), "token": (40, r"[A-Za-z0-9]{20,40}")},
+        "pagerduty": {"key": (64, r"[A-Za-z0-9]{20,64}")},
+        "webhook": {"url": (300, r"https?://[^\s]+"), "token": (300, None)},
+        "mqtt": {},
     }
     for name, fields in rules.items():
         src = ch.get(name) or {}
@@ -119,7 +138,9 @@ def clean_alerts(new):
                 raise ValueError("the email port must be a whole number") from None
     for k in DEFAULT_ALERTS["events"]:
         out["events"][k] = bool((new.get("events") or {}).get(k, True))
-    need = {"ntfy": ("topic",), "telegram": ("token", "chat"), "email": ("host", "from", "to"), "whatsapp": ("phone", "apikey")}
+    need = {"ntfy": ("topic",), "telegram": ("token", "chat"), "email": ("host", "from", "to"), "whatsapp": ("phone", "apikey"),
+            "viber": ("token", "receiver"), "slack": ("url",), "teams": ("url",), "discord": ("url",), "gotify": ("url", "token"), "pushover": ("user", "token"),
+            "pagerduty": ("key",), "webhook": ("url",)}
     for name, keys in need.items():
         if out["channels"][name]["on"] and not all(out["channels"][name][k] for k in keys):
             raise ValueError(f"{name} is switched on but " + ", ".join(keys) + " must be filled in")
@@ -179,10 +200,78 @@ def send_whatsapp(c, title, text, urgent):
         raise RuntimeError(re.sub(r"<[^>]+>", " ", out)[:200].strip())
 
 
-SENDERS = {"ntfy": send_ntfy, "telegram": send_telegram, "email": send_email, "whatsapp": send_whatsapp}
+def _json_post(url, obj, headers=None):
+    h = {"Content-Type": "application/json", "User-Agent": "DNS Pair Watch"}
+    h.update(headers or {})
+    return _http(url, json.dumps(obj).encode(), h, "POST")
 
 
-def send_all(a, title, text, urgent=True, only=None):
+def send_viber(c, title, text, urgent):
+    # Viber's bot API: the bot sends to a user who subscribed to it, the receiver id is that user's Viber id
+    code, out = _json_post("https://chatapi.viber.com/pa/send_message", {"receiver": c["receiver"], "type": "text",
+                           "sender": {"name": "DNS Pair Watch"}, "text": f"{title}\n{text}"}, {"X-Viber-Auth-Token": c["token"]})
+    try:
+        r = json.loads(out)
+    except ValueError:
+        r = {}
+    if r.get("status") != 0:
+        raise RuntimeError(r.get("status_message") or out[:200])
+
+
+def send_slack(c, title, text, urgent):
+    _json_post(c["url"], {"text": f"*{title}*\n{text}"})
+
+
+def send_teams(c, title, text, urgent):
+    # a Teams Workflows webhook ("Post to a channel when a webhook request is received") takes an Adaptive Card
+    card = {"type": "AdaptiveCard", "version": "1.2", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+            "body": [{"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium", "color": "Attention" if urgent else "Good"},
+                     {"type": "TextBlock", "text": text, "wrap": True}]}
+    _json_post(c["url"], {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]})
+
+
+def send_discord(c, title, text, urgent):
+    _json_post(c["url"], {"username": "DNS Pair Watch", "content": f"**{title}**\n{text}"[:1900]})
+
+
+def send_gotify(c, title, text, urgent):
+    _json_post(c["url"].rstrip("/") + "/message", {"title": title, "message": text, "priority": 8 if urgent else 4},
+               {"X-Gotify-Key": c["token"]})
+
+
+def send_pushover(c, title, text, urgent):
+    body = urllib.parse.urlencode({"token": c["token"], "user": c["user"], "title": title, "message": text, "priority": 1 if urgent else 0}).encode()
+    _http("https://api.pushover.net/1/messages.json", body, {"Content-Type": "application/x-www-form-urlencoded"}, "POST")
+
+
+def send_pagerduty(c, title, text, urgent, key=""):
+    # Events API v2: a problem opens an incident, its back to normal message resolves the same one
+    resolve = title.endswith("back to normal")
+    ev = {"routing_key": c["key"], "event_action": "resolve" if resolve else "trigger",
+          "dedup_key": ("dpw-" + socket.gethostname() + "-" + (key or text))[:255]}
+    if not resolve:
+        ev["payload"] = {"summary": f"{title}: {text}"[:1024], "source": socket.gethostname(), "severity": "critical" if urgent else "info"}
+    _json_post("https://events.pagerduty.com/v2/enqueue", ev)
+
+
+def send_webhook(c, title, text, urgent, key=""):
+    h = {"Authorization": "Bearer " + c["token"]} if c.get("token") else {}
+    _json_post(c["url"], {"source": "dns-pair-watch", "host": socket.gethostname(), "title": title, "text": text,
+                          "urgent": bool(urgent), "kind": key.split(":")[0] if key else "", "key": key, "ts": int(time.time())}, h)
+
+
+def send_mqtt(c, title, text, urgent, key=""):
+    import dpw_mqtt
+    dpw_mqtt.alert(title, text, urgent, key)
+
+
+SENDERS = {"ntfy": send_ntfy, "telegram": send_telegram, "email": send_email, "whatsapp": send_whatsapp, "viber": send_viber, "slack": send_slack,
+           "teams": send_teams, "discord": send_discord, "gotify": send_gotify, "pushover": send_pushover, "pagerduty": send_pagerduty,
+           "webhook": send_webhook, "mqtt": send_mqtt}
+KEYED = {"pagerduty", "webhook", "mqtt"}
+
+
+def send_all(a, title, text, urgent=True, only=None, key=""):
     """Sends to every channel that is on. Returns {channel: "sent" or the error}."""
     res = {}
     for name, fn in SENDERS.items():
@@ -190,7 +279,10 @@ def send_all(a, title, text, urgent=True, only=None):
         if not c["on"] or (only and name not in only):
             continue
         try:
-            fn(c, title, text, urgent)
+            if name in KEYED:
+                fn(c, title, text, urgent, key)
+            else:
+                fn(c, title, text, urgent)
             res[name] = "sent"
         except Exception as e:
             res[name] = str(e)[:200] or type(e).__name__
@@ -294,11 +386,11 @@ def run_once(name, rows, info, cfg, peer, audit, now=None):
     st["sent"] = [t for t in st["sent"] if now - t < 3600]
     out = []
 
-    def send(kind, title, text, urgent):
+    def send(kind, title, text, urgent, key=""):
         if len(st["sent"]) >= a["max_per_hour"]:
             audit("alert.sent", "held", "system", "", f"hourly cap of {a['max_per_hour']} reached: {text[:120]}", kind)
             return
-        res = send_all(a, title, text, urgent)
+        res = send_all(a, title, text, urgent, key=key or kind)
         st["sent"].append(now)
         ok = [k for k, v in res.items() if v == "sent"]
         audit("alert.sent", "ok" if ok else "failed", "system", "",
@@ -311,7 +403,7 @@ def run_once(name, rows, info, cfg, peer, audit, now=None):
         kind = k.split(":")[0]
         if not a["events"].get(kind, True):
             continue
-        say = (lambda *x: None) if quiet else (lambda title, t, urgent: send(kind, title, t, urgent))
+        say = (lambda *x: None) if quiet else (lambda title, t, urgent: send(kind, title, t, urgent, k))
         s = st["cond"].get(k, {"bad": False})
         if bad and not s["bad"]:
             s = {"bad": True, "since": now, "last": now}

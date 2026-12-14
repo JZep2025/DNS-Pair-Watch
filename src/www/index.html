@@ -409,6 +409,49 @@
         <label>CallMeBot API key <input type="password" id="a_wa_key"></label>
         <div class="note">Free for personal use. Send "I allow callmebot to send me messages" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.</div>
       </fieldset>
+      <fieldset><legend>Viber</legend>
+        <label class="chk"><input type="checkbox" id="a_vb_on"> Use Viber</label>
+        <label>Bot token <input type="password" id="a_vb_token"></label>
+        <label>Your Viber user id, from the bot <input type="text" id="a_vb_rcv"></label>
+        <div class="note">Needs a Viber bot of your own. Viber charges a monthly fee for bots made since February 2024. The Help page has the steps.</div>
+      </fieldset>
+      <fieldset><legend>Slack</legend>
+        <label class="chk"><input type="checkbox" id="a_sl_on"> Use Slack</label>
+        <label>Incoming webhook address <input type="password" id="a_sl_url" placeholder="https://hooks.slack.com/services/…"></label>
+      </fieldset>
+      <fieldset><legend>Microsoft Teams</legend>
+        <label class="chk"><input type="checkbox" id="a_ms_on"> Use Teams</label>
+        <label>Workflows webhook address <input type="password" id="a_ms_url"></label>
+        <div class="note">In Teams, add the Workflows template "Post to a channel when a webhook request is received" and paste its address here.</div>
+      </fieldset>
+      <fieldset><legend>Discord</legend>
+        <label class="chk"><input type="checkbox" id="a_dc_on"> Use Discord</label>
+        <label>Channel webhook address <input type="password" id="a_dc_url" placeholder="https://discord.com/api/webhooks/…"></label>
+      </fieldset>
+      <fieldset><legend>Gotify</legend>
+        <label class="chk"><input type="checkbox" id="a_go_on"> Use Gotify</label>
+        <label>Server <input type="text" id="a_go_url" placeholder="https://gotify.example.org"></label>
+        <label>Application token <input type="password" id="a_go_token"></label>
+      </fieldset>
+      <fieldset><legend>Pushover</legend>
+        <label class="chk"><input type="checkbox" id="a_po_on"> Use Pushover</label>
+        <label>User key <input type="password" id="a_po_user"></label>
+        <label>Application token <input type="password" id="a_po_token"></label>
+      </fieldset>
+      <fieldset><legend>PagerDuty</legend>
+        <label class="chk"><input type="checkbox" id="a_pd_on"> Use PagerDuty</label>
+        <label>Integration key, Events API v2 <input type="password" id="a_pd_key"></label>
+        <div class="note">A problem opens an incident and its back to normal message resolves it.</div>
+      </fieldset>
+      <fieldset><legend>Webhook, for anything else</legend>
+        <label class="chk"><input type="checkbox" id="a_wh_on"> Use a webhook</label>
+        <label>Address that receives a JSON POST <input type="text" id="a_wh_url" placeholder="https://n8n.example.org/webhook/dpw"></label>
+        <label>Bearer token, if it needs one <input type="password" id="a_wh_token"></label>
+      </fieldset>
+      <fieldset><legend>Home Assistant</legend>
+        <label class="chk"><input type="checkbox" id="a_mq_on"> Send alerts over MQTT too</label>
+        <div class="note">Uses the broker set under Integrations. Each alert arrives on dnspairwatch/&lt;Pi&gt;/alert for your automations and fills the Last alert sensor.</div>
+      </fieldset>
       <div class="wide pinform">
         <button type="submit" class="gbtn">Save to every Pi</button>
         <button type="button" class="gbtn" id="alerttest">Send a test</button>
@@ -490,6 +533,23 @@
         <label>Receiver, for example Wazuh, Splunk or Graylog <input type="text" id="i_host" placeholder="192.168.2.20"></label>
         <label>Port <input type="number" id="i_port" min="1" max="65535"></label>
         <label>Protocol <select id="i_proto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+      </fieldset>
+      <fieldset><legend>Home Assistant over MQTT</legend>
+        <label class="chk"><input type="checkbox" id="i_mq_on"> Publish every Pi to Home Assistant</label>
+        <label>Broker, for example the Mosquitto add-on <input type="text" id="i_mq_host" placeholder="192.168.2.30"></label>
+        <label>Port <input type="number" id="i_mq_port" min="1" max="65535"></label>
+        <label class="chk"><input type="checkbox" id="i_mq_tls"> Use TLS</label>
+        <label>User <input type="text" id="i_mq_user" autocomplete="off"></label>
+        <label>Password <input type="password" id="i_mq_pw" autocomplete="new-password"></label>
+        <label>Discovery prefix <input type="text" id="i_mq_prefix" placeholder="homeassistant"></label>
+        <label>Topic for the Pis <input type="text" id="i_mq_base" placeholder="dnspairwatch"></label>
+        <div class="pinform"><button type="button" class="gbtn" id="i_mq_test">Test the broker</button></div>
+        <div class="note" id="i_mq_note">Each Pi appears as a device with DNS, shared address, problems, temperature, answer time, queries, blocked, updates, suspicious names and the last alert. Sensors go unavailable ten minutes after a Pi stops reporting.</div>
+      </fieldset>
+      <fieldset><legend>Heartbeat</legend>
+        <label class="chk"><input type="checkbox" id="i_hb_on"> Call an address every two minutes while DNS answers</label>
+        <label>Address, for example from healthchecks.io or an Uptime Kuma push monitor <input type="text" id="i_hb_url" placeholder="https://hc-ping.com/…"></label>
+        <div class="note" id="i_hb_note">The service there warns you when the calls stop, which also covers a power cut or a dead line, where the Pis cannot send anything themselves.</div>
       </fieldset>
       <fieldset><legend>Prometheus</legend>
         <div class="note" id="i_murl"></div>
@@ -1209,13 +1269,18 @@ $("driftclose").onclick = () => { $("driftpanel").hidden = true; };
 const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", token: "a_ntfy_token" },
              telegram: { on: "a_tg_on", token: "a_tg_token", chat: "a_tg_chat" },
              email: { on: "a_em_on", host: "a_em_host", port: "a_em_port", security: "a_em_sec", user: "a_em_user", password: "a_em_pw", from: "a_em_from", to: "a_em_to" },
-             whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" } };
+             whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" },
+             viber: { on: "a_vb_on", token: "a_vb_token", receiver: "a_vb_rcv" },
+             slack: { on: "a_sl_on", url: "a_sl_url" }, teams: { on: "a_ms_on", url: "a_ms_url" }, discord: { on: "a_dc_on", url: "a_dc_url" },
+             gotify: { on: "a_go_on", url: "a_go_url", token: "a_go_token" }, pushover: { on: "a_po_on", user: "a_po_user", token: "a_po_token" },
+             pagerduty: { on: "a_pd_on", key: "a_pd_key" }, webhook: { on: "a_wh_on", url: "a_wh_url", token: "a_wh_token" },
+             mqtt: { on: "a_mq_on" } };
 const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
   AEV.forEach(k => $("a_e_" + k).checked = a.events[k] !== false);
   $("a_summary").checked = !!a.summary;
-  Object.entries(AF).forEach(([ch, f]) => Object.entries(f).forEach(([k, id]) => { const el = $(id); if (el.type === "checkbox") el.checked = a.channels[ch][k]; else el.value = a.channels[ch][k]; }));
+  Object.entries(AF).forEach(([ch, f]) => Object.entries(f).forEach(([k, id]) => { const el = $(id), v = (a.channels[ch] || {})[k]; if (el.type === "checkbox") el.checked = !!v; else el.value = v == null ? "" : v; }));
 }
 function readAlerts() {
   const a = { enabled: $("a_on").checked, quiet_min: +$("a_quiet").value, reminder_h: +$("a_rem").value, max_per_hour: +$("a_max").value, events: {}, channels: {} };
@@ -1436,13 +1501,20 @@ $("intopen").onclick = async () => {
   const r = await api(i, "/api/integrations", null, "GET"); if (!r || !r.ok) return;
   const b = await r.json(), sl = b.syslog || {};
   $("i_on").checked = !!sl.on; $("i_host").value = sl.host || ""; $("i_port").value = sl.port || 514; $("i_proto").value = sl.proto || "udp";
+  const mq = b.mqtt || {}, hb = b.heartbeat || {}, er = b.errors || {};
+  $("i_mq_on").checked = !!mq.on; $("i_mq_host").value = mq.host || ""; $("i_mq_port").value = mq.port || 1883; $("i_mq_tls").checked = !!mq.tls;
+  $("i_mq_user").value = mq.user || ""; $("i_mq_pw").value = mq.password || ""; $("i_mq_prefix").value = mq.prefix || "homeassistant"; $("i_mq_base").value = mq.base || "dnspairwatch";
+  $("i_hb_on").checked = !!hb.on; $("i_hb_url").value = hb.url || "";
+  if (er.mqtt) $("i_mq_note").innerHTML = `<span class="bad">Last try: ${esc(er.mqtt)}</span>`;
+  if (er.heartbeat) $("i_hb_note").innerHTML = `<span class="bad">Last call: ${esc(er.heartbeat)}</span>`;
   $("i_murl").innerHTML = `Scrape <code>${PIS.filter(p => p.base).map(p => esc(p.base) + "/metrics").join("</code> and <code>")}</code>` +
     (b.metrics_token_set || CFG.login_to_view ? ", with the metrics token as a Bearer token." : ". Anyone on your network can read it until you make a token.");
 };
 $("intclose").onclick = () => { $("intpanel").hidden = true; };
 $("intform").addEventListener("submit", async e => {
   e.preventDefault();
-  const body = { syslog: { on: $("i_on").checked, host: $("i_host").value.trim(), port: +$("i_port").value, proto: $("i_proto").value } };
+  const body = { syslog: { on: $("i_on").checked, host: $("i_host").value.trim(), port: +$("i_port").value, proto: $("i_proto").value },
+                 mqtt: mqttForm(), heartbeat: { on: $("i_hb_on").checked, url: $("i_hb_url").value.trim() } };
   const res = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base || !can("admin", i)) return null;
     try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
@@ -1450,6 +1522,17 @@ $("intform").addEventListener("submit", async e => {
   }));
   $("intmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
 });
+function mqttForm() {
+  return { on: $("i_mq_on").checked, host: $("i_mq_host").value.trim(), port: +$("i_mq_port").value || 1883, tls: $("i_mq_tls").checked,
+           user: $("i_mq_user").value.trim(), password: $("i_mq_pw").value, prefix: $("i_mq_prefix").value.trim(), base: $("i_mq_base").value.trim() };
+}
+$("i_mq_test").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  $("i_mq_note").textContent = "Trying the broker…";
+  const r = await api(i, "/api/integrations", { op: "mqtt-test", mqtt: mqttForm() }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  $("i_mq_note").innerHTML = b.ok ? `<span class="ok">The broker accepted ${esc(PIS[i].name)}.</span>` : `<span class="bad">${esc(b.error || "refused")}</span>`;
+};
 $("i_newtok").onclick = async () => {
   if (!confirm("Make a new metrics token on every Pi? A token made earlier stops working.")) return;
   const out = await Promise.all(PIS.map(async (p, i) => {

@@ -277,6 +277,51 @@ def delete_user(name):
     return None
 
 
+USER_KEYS = {"role", "algo", "iter", "salt", "hash", "created", "changed", "from_pin", "totp", "recovery"}
+
+
+def users_digest():
+    """A fingerprint of the users, roles, passwords and two factor secrets, so Pis can tell whether they hold the same list."""
+    return hashlib.sha256(_canon(load_users()).encode()).hexdigest()[:16]
+
+
+def export_users():
+    return {n: {k: v for k, v in u.items() if k in USER_KEYS} for n, u in load_users().items()}
+
+
+def import_users(users, keep):
+    """Replaces the users of this Pi with those of another Pi. Refused unless the list is well formed,
+    has an admin, and still holds `keep`, the admin doing it, as an admin."""
+    if not isinstance(users, dict) or not 1 <= len(users) <= 200:
+        return "the list of users is empty or too long"
+    clean = {}
+    for n, u in users.items():
+        if not isinstance(n, str) or not re.fullmatch(NAME_RE, n) or not isinstance(u, dict):
+            return f"the user {str(n)[:32]!r} is not valid"
+        u = {k: v for k, v in u.items() if k in USER_KEYS}
+        if u.get("role") not in ROLES or not isinstance(u.get("salt"), str) or not isinstance(u.get("hash"), str):
+            return f"the user {n} has no valid role or password"
+        if not re.fullmatch(r"[0-9a-f]{8,128}", u["salt"]) or not re.fullmatch(r"[0-9a-f]{32,256}", u["hash"]):
+            return f"the password of {n} is not stored in a known form"
+        if u.get("algo") not in ("pbkdf2", "sha256") or not isinstance(u.get("iter", ITER), int):
+            return f"the password of {n} is not stored in a known form"
+        if "totp" in u and not (isinstance(u["totp"], str) and valid_secret(u["totp"])):
+            return f"the two factor secret of {n} is not valid"
+        if not isinstance(u.get("recovery", []), list):
+            return f"the recovery codes of {n} are not valid"
+        clean[n] = u
+    if not _admins(clean):
+        return "the list has no admin"
+    if clean.get(keep, {}).get("role") != "admin":
+        return "you would lose your own admin access on this Pi"
+    old = load_users()
+    _save(USERS, clean)
+    for n in old:
+        if n not in clean or old[n].get("hash") != clean[n].get("hash") or old[n].get("role") != clean[n].get("role"):
+            drop_sessions(n)
+    return None
+
+
 def list_users():
     return [{"name": n, "role": u.get("role"), "created": u.get("created"), "changed": u.get("changed"),
              "from_pin": bool(u.get("from_pin")), "mfa": bool(u.get("totp")), "recovery_left": len(u.get("recovery", []))}
@@ -829,7 +874,7 @@ def main(argv):
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
 DPW_SEC
-cat > /usr/local/lib/dnspairwatch/dpw_watch.py <<'DPW_WATCH'
+cat > /usr/local/lib/dnspairwatch/dpw_watch.py <<'DPW_WATCH_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
@@ -862,11 +907,21 @@ DEFAULT_ALERTS = {
         "telegram": {"on": False, "token": "", "chat": ""},
         "email": {"on": False, "host": "", "port": 587, "security": "starttls", "user": "", "password": "", "from": "", "to": ""},
         "whatsapp": {"on": False, "phone": "", "apikey": ""},
+        "viber": {"on": False, "token": "", "receiver": ""},
+        "slack": {"on": False, "url": ""},
+        "teams": {"on": False, "url": ""},
+        "discord": {"on": False, "url": ""},
+        "gotify": {"on": False, "url": "", "token": ""},
+        "pushover": {"on": False, "user": "", "token": ""},
+        "pagerduty": {"on": False, "key": ""},
+        "webhook": {"on": False, "url": "", "token": ""},
+        "mqtt": {"on": False},
     },
     "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True},
     "summary": False,
 }
-SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey")}
+SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey"), ("viber", "token"), ("slack", "url"), ("teams", "url"),
+           ("discord", "url"), ("gotify", "token"), ("pushover", "user"), ("pushover", "token"), ("pagerduty", "key"), ("webhook", "token")}
 
 
 def _load(path, default):
@@ -934,6 +989,15 @@ def clean_alerts(new):
         "email": {"host": (200, r"[A-Za-z0-9.-]+"), "security": (10, r"starttls|ssl|none"), "user": (200, None),
                   "password": (200, None), "from": (200, r"[^@\s]+@[^@\s]+"), "to": (500, r"[^@\s,]+@[^@\s,]+(,\s*[^@\s,]+@[^@\s,]+)*")},
         "whatsapp": {"phone": (20, r"\+?\d{6,16}"), "apikey": (40, r"[A-Za-z0-9]+")},
+        "viber": {"token": (100, r"[A-Za-z0-9-]{20,100}"), "receiver": (100, r"[A-Za-z0-9+/=]{10,100}")},
+        "slack": {"url": (300, r"https://hooks\.slack\.com/[^\s]+")},
+        "teams": {"url": (1000, r"https://[^\s]+")},
+        "discord": {"url": (300, r"https://(discord|discordapp)\.com/api/webhooks/[^\s]+")},
+        "gotify": {"url": (200, r"https?://[^\s]+"), "token": (100, r"[A-Za-z0-9._-]+")},
+        "pushover": {"user": (40, r"[A-Za-z0-9]{20,40}"), "token": (40, r"[A-Za-z0-9]{20,40}")},
+        "pagerduty": {"key": (64, r"[A-Za-z0-9]{20,64}")},
+        "webhook": {"url": (300, r"https?://[^\s]+"), "token": (300, None)},
+        "mqtt": {},
     }
     for name, fields in rules.items():
         src = ch.get(name) or {}
@@ -951,7 +1015,9 @@ def clean_alerts(new):
                 raise ValueError("the email port must be a whole number") from None
     for k in DEFAULT_ALERTS["events"]:
         out["events"][k] = bool((new.get("events") or {}).get(k, True))
-    need = {"ntfy": ("topic",), "telegram": ("token", "chat"), "email": ("host", "from", "to"), "whatsapp": ("phone", "apikey")}
+    need = {"ntfy": ("topic",), "telegram": ("token", "chat"), "email": ("host", "from", "to"), "whatsapp": ("phone", "apikey"),
+            "viber": ("token", "receiver"), "slack": ("url",), "teams": ("url",), "discord": ("url",), "gotify": ("url", "token"), "pushover": ("user", "token"),
+            "pagerduty": ("key",), "webhook": ("url",)}
     for name, keys in need.items():
         if out["channels"][name]["on"] and not all(out["channels"][name][k] for k in keys):
             raise ValueError(f"{name} is switched on but " + ", ".join(keys) + " must be filled in")
@@ -1011,10 +1077,78 @@ def send_whatsapp(c, title, text, urgent):
         raise RuntimeError(re.sub(r"<[^>]+>", " ", out)[:200].strip())
 
 
-SENDERS = {"ntfy": send_ntfy, "telegram": send_telegram, "email": send_email, "whatsapp": send_whatsapp}
+def _json_post(url, obj, headers=None):
+    h = {"Content-Type": "application/json", "User-Agent": "DNS Pair Watch"}
+    h.update(headers or {})
+    return _http(url, json.dumps(obj).encode(), h, "POST")
 
 
-def send_all(a, title, text, urgent=True, only=None):
+def send_viber(c, title, text, urgent):
+    # Viber's bot API: the bot sends to a user who subscribed to it, the receiver id is that user's Viber id
+    code, out = _json_post("https://chatapi.viber.com/pa/send_message", {"receiver": c["receiver"], "type": "text",
+                           "sender": {"name": "DNS Pair Watch"}, "text": f"{title}\n{text}"}, {"X-Viber-Auth-Token": c["token"]})
+    try:
+        r = json.loads(out)
+    except ValueError:
+        r = {}
+    if r.get("status") != 0:
+        raise RuntimeError(r.get("status_message") or out[:200])
+
+
+def send_slack(c, title, text, urgent):
+    _json_post(c["url"], {"text": f"*{title}*\n{text}"})
+
+
+def send_teams(c, title, text, urgent):
+    # a Teams Workflows webhook ("Post to a channel when a webhook request is received") takes an Adaptive Card
+    card = {"type": "AdaptiveCard", "version": "1.2", "$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+            "body": [{"type": "TextBlock", "text": title, "weight": "Bolder", "size": "Medium", "color": "Attention" if urgent else "Good"},
+                     {"type": "TextBlock", "text": text, "wrap": True}]}
+    _json_post(c["url"], {"type": "message", "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]})
+
+
+def send_discord(c, title, text, urgent):
+    _json_post(c["url"], {"username": "DNS Pair Watch", "content": f"**{title}**\n{text}"[:1900]})
+
+
+def send_gotify(c, title, text, urgent):
+    _json_post(c["url"].rstrip("/") + "/message", {"title": title, "message": text, "priority": 8 if urgent else 4},
+               {"X-Gotify-Key": c["token"]})
+
+
+def send_pushover(c, title, text, urgent):
+    body = urllib.parse.urlencode({"token": c["token"], "user": c["user"], "title": title, "message": text, "priority": 1 if urgent else 0}).encode()
+    _http("https://api.pushover.net/1/messages.json", body, {"Content-Type": "application/x-www-form-urlencoded"}, "POST")
+
+
+def send_pagerduty(c, title, text, urgent, key=""):
+    # Events API v2: a problem opens an incident, its back to normal message resolves the same one
+    resolve = title.endswith("back to normal")
+    ev = {"routing_key": c["key"], "event_action": "resolve" if resolve else "trigger",
+          "dedup_key": ("dpw-" + socket.gethostname() + "-" + (key or text))[:255]}
+    if not resolve:
+        ev["payload"] = {"summary": f"{title}: {text}"[:1024], "source": socket.gethostname(), "severity": "critical" if urgent else "info"}
+    _json_post("https://events.pagerduty.com/v2/enqueue", ev)
+
+
+def send_webhook(c, title, text, urgent, key=""):
+    h = {"Authorization": "Bearer " + c["token"]} if c.get("token") else {}
+    _json_post(c["url"], {"source": "dns-pair-watch", "host": socket.gethostname(), "title": title, "text": text,
+                          "urgent": bool(urgent), "kind": key.split(":")[0] if key else "", "key": key, "ts": int(time.time())}, h)
+
+
+def send_mqtt(c, title, text, urgent, key=""):
+    import dpw_mqtt
+    dpw_mqtt.alert(title, text, urgent, key)
+
+
+SENDERS = {"ntfy": send_ntfy, "telegram": send_telegram, "email": send_email, "whatsapp": send_whatsapp, "viber": send_viber, "slack": send_slack,
+           "teams": send_teams, "discord": send_discord, "gotify": send_gotify, "pushover": send_pushover, "pagerduty": send_pagerduty,
+           "webhook": send_webhook, "mqtt": send_mqtt}
+KEYED = {"pagerduty", "webhook", "mqtt"}
+
+
+def send_all(a, title, text, urgent=True, only=None, key=""):
     """Sends to every channel that is on. Returns {channel: "sent" or the error}."""
     res = {}
     for name, fn in SENDERS.items():
@@ -1022,7 +1156,10 @@ def send_all(a, title, text, urgent=True, only=None):
         if not c["on"] or (only and name not in only):
             continue
         try:
-            fn(c, title, text, urgent)
+            if name in KEYED:
+                fn(c, title, text, urgent, key)
+            else:
+                fn(c, title, text, urgent)
             res[name] = "sent"
         except Exception as e:
             res[name] = str(e)[:200] or type(e).__name__
@@ -1126,11 +1263,11 @@ def run_once(name, rows, info, cfg, peer, audit, now=None):
     st["sent"] = [t for t in st["sent"] if now - t < 3600]
     out = []
 
-    def send(kind, title, text, urgent):
+    def send(kind, title, text, urgent, key=""):
         if len(st["sent"]) >= a["max_per_hour"]:
             audit("alert.sent", "held", "system", "", f"hourly cap of {a['max_per_hour']} reached: {text[:120]}", kind)
             return
-        res = send_all(a, title, text, urgent)
+        res = send_all(a, title, text, urgent, key=key or kind)
         st["sent"].append(now)
         ok = [k for k, v in res.items() if v == "sent"]
         audit("alert.sent", "ok" if ok else "failed", "system", "",
@@ -1143,7 +1280,7 @@ def run_once(name, rows, info, cfg, peer, audit, now=None):
         kind = k.split(":")[0]
         if not a["events"].get(kind, True):
             continue
-        say = (lambda *x: None) if quiet else (lambda title, t, urgent: send(kind, title, t, urgent))
+        say = (lambda *x: None) if quiet else (lambda title, t, urgent: send(kind, title, t, urgent, k))
         s = st["cond"].get(k, {"bad": False})
         if bad and not s["bad"]:
             s = {"bad": True, "since": now, "last": now}
@@ -1283,8 +1420,8 @@ def device(path, ip, frm, to):
                 "domains": [{"domain": d, "count": c, "blocked": b or 0} for d, c, b in rows]}
     finally:
         con.close()
-DPW_WATCH
-cat > /usr/local/lib/dnspairwatch/dpw_backup.py <<'DPW_BACKUP'
+DPW_WATCH_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_backup.py <<'DPW_BACKUP_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
@@ -1607,8 +1744,8 @@ def main(argv):
 
 if __name__ == "__main__":
     sys.exit(main(sys.argv))
-DPW_BACKUP
-cat > /usr/local/lib/dnspairwatch/dpw_qr.py <<'DPW_QR'
+DPW_BACKUP_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_qr.py <<'DPW_QR_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
@@ -1798,8 +1935,8 @@ def qr_svg(text, scale=6, border=4):
                     for r in range(n) for c in range(n) if m[r][c])
     return (f'<svg xmlns="http://www.w3.org/2000/svg" width="{size}" height="{size}" viewBox="0 0 {size} {size}">'
             f'<rect width="100%" height="100%" fill="#fff"/><g fill="#000">{rects}</g></svg>')
-DPW_QR
-cat > /usr/local/lib/dnspairwatch/dpw_pdf.py <<'DPW_PDF'
+DPW_QR_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_pdf.py <<'DPW_PDF_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
@@ -1948,8 +2085,8 @@ class Pdf:
         out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objs) + 1) + b"".join(b"%010d 00000 n \n" % o for o in offs)
         out += b"trailer\n<< /Size %d /Root 1 0 R /Info %d 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objs) + 1, len(objs), xref)
         return out
-DPW_PDF
-cat > /usr/local/lib/dnspairwatch/dpw_report.py <<'DPW_REPORT'
+DPW_PDF_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_report.py <<'DPW_REPORT_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
@@ -2117,8 +2254,8 @@ def pdf(rep):
     d.p("The fingerprint covers every figure in this report and is written to the audit trail when the report is made, "
         "so a later copy can be checked against it.", 8, 0.35)
     return d.render(f"{title}. Fingerprint {rep['sha256'][:16]}")
-DPW_REPORT
-cat > /usr/local/lib/dnspairwatch/dpw_maint.py <<'DPW_MAINT'
+DPW_REPORT_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_maint.py <<'DPW_MAINT_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
@@ -2366,8 +2503,8 @@ if __name__ == "__main__":
         tick()
     else:
         print("usage: dpw_maint.py tick")
-DPW_MAINT
-cat > /usr/local/lib/dnspairwatch/dpw_cfg.py <<'DPW_CFG'
+DPW_MAINT_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_cfg.py <<'DPW_CFG_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
 # Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
@@ -2578,7 +2715,228 @@ if __name__ == "__main__":
                           "mates": [c["pis"][j]["ip"] for j in mates(c, me)]}))
     else:
         print("usage: dpw_cfg.py shared | mates | me")
-DPW_CFG
+DPW_CFG_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_mqtt.py <<'DPW_MQTT_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""Home Assistant over MQTT, with no library to install: a small MQTT 3.1.1 client that publishes, plus
+Home Assistant's discovery messages, so every Pi shows up as a device with its sensors by itself.
+
+Each Pi publishes about itself every two minutes. A sensor that stops getting news goes unavailable in
+Home Assistant after ten minutes, which is how a Pi that died shows up there."""
+import json
+import os
+import re
+import socket
+import ssl
+import struct
+import time
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+INTEGRATIONS = os.path.join(BASE, "conf", "integrations.json")
+DEFAULT = {"on": False, "host": "", "port": 1883, "tls": False, "user": "", "password": "", "prefix": "homeassistant", "base": "dnspairwatch"}
+SECRET = "********"
+ME = socket.gethostname()   # the Pi's name from the settings, set by the web service on every round
+
+
+def settings():
+    try:
+        with open(INTEGRATIONS) as f:
+            m = json.load(f).get("mqtt") or {}
+    except (OSError, ValueError):
+        m = {}
+    out = dict(DEFAULT)
+    out.update({k: m[k] for k in DEFAULT if k in m})
+    return out
+
+
+def clean(new, old):
+    """Checks MQTT settings from the page. A password sent back as ******** keeps the stored one."""
+    if not isinstance(new, dict):
+        raise ValueError("the MQTT settings must be an object")
+    out = dict(DEFAULT)
+    host = str(new.get("host", "")).strip()
+    if host and not re.fullmatch(r"[A-Za-z0-9.:-]{1,100}", host):
+        raise ValueError("the MQTT broker does not look right")
+    try:
+        port = int(new.get("port", 1883))
+    except (TypeError, ValueError):
+        raise ValueError("the MQTT port must be a number") from None
+    if not 1 <= port <= 65535:
+        raise ValueError("the MQTT port must be between 1 and 65535")
+    for k, pat in (("prefix", r"[A-Za-z0-9_/-]{1,60}"), ("base", r"[A-Za-z0-9_/-]{1,60}")):
+        v = str(new.get(k) or DEFAULT[k]).strip().strip("/")
+        if not re.fullmatch(pat, v):
+            raise ValueError(f"the MQTT {k} topic may only hold letters, digits, _, - and /")
+        out[k] = v
+    user = str(new.get("user", ""))
+    pw = new.get("password", "")
+    if pw == SECRET:
+        pw = old.get("password", "")
+    if len(user) > 100 or not isinstance(pw, str) or len(pw) > 200:
+        raise ValueError("the MQTT user or password is too long")
+    out.update(on=bool(new.get("on")) and bool(host), host=host, port=port, tls=bool(new.get("tls")), user=user, password=pw)
+    return out
+
+
+def masked(m):
+    m = dict(m)
+    if m.get("password"):
+        m["password"] = SECRET
+    return m
+
+
+# ---- the client: CONNECT, PUBLISH at QoS 0, DISCONNECT
+
+def _len(n):
+    out = b""
+    while True:
+        b, n = n % 128, n // 128
+        out += bytes([b | (0x80 if n else 0)])
+        if not n:
+            return out
+
+
+def _str(s):
+    b = s.encode() if isinstance(s, str) else s
+    return struct.pack("!H", len(b)) + b
+
+
+def _packet(kind, body):
+    return bytes([kind]) + _len(len(body)) + body
+
+
+class Client:
+    def __init__(self, m, client_id, will=None):
+        self.m = m
+        raw = socket.create_connection((m["host"], int(m["port"])), timeout=10)
+        if m.get("tls"):
+            raw = ssl.create_default_context().wrap_socket(raw, server_hostname=m["host"])
+        self.s = raw
+        flags, payload = 0x02, _str(client_id)
+        if will:
+            flags |= 0x04 | 0x20          # a will at QoS 0, kept by the broker
+            payload += _str(will[0]) + _str(will[1])
+        if m.get("user"):
+            flags |= 0x80
+            payload += _str(m["user"])
+            if m.get("password"):
+                flags |= 0x40
+                payload += _str(m["password"])
+        try:
+            self._connect(flags, payload)
+        except BaseException:
+            self.s.close()
+            raise
+
+    def _connect(self, flags, payload):
+        self.s.sendall(_packet(0x10, _str("MQTT") + bytes([4, flags]) + struct.pack("!H", 60) + payload))
+        ack = self._read(4)
+        if len(ack) < 4 or ack[0] != 0x20:
+            raise OSError("the broker did not answer like an MQTT broker")
+        if ack[3]:
+            raise OSError({1: "the broker does not speak MQTT 3.1.1", 2: "the broker refused the client id", 3: "the broker is not available",
+                           4: "wrong MQTT user or password", 5: "not allowed by the broker"}.get(ack[3], f"refused, code {ack[3]}"))
+
+    def _read(self, n):
+        out = b""
+        while len(out) < n:
+            b = self.s.recv(n - len(out))
+            if not b:
+                break
+            out += b
+        return out
+
+    def publish(self, topic, payload, retain=False):
+        if not isinstance(payload, (bytes, str)):
+            payload = json.dumps(payload, separators=(",", ":"))
+        body = _str(topic) + (payload.encode() if isinstance(payload, str) else payload)
+        self.s.sendall(_packet(0x30 | (1 if retain else 0), body))
+
+    def close(self):
+        try:
+            self.s.sendall(b"\xe0\x00")
+        finally:
+            self.s.close()
+
+
+# ---- what each Pi tells Home Assistant
+
+def node(name):
+    return "dpw_" + re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
+
+
+SENSORS = [
+    # component, key, name, extra
+    ("binary_sensor", "dns", "DNS answering", {"device_class": "connectivity"}),
+    ("binary_sensor", "serving", "Holds the shared address", {"icon": "mdi:ip-network"}),
+    ("binary_sensor", "problem", "Problem", {"device_class": "problem", "json_attributes_topic": "{base}/{node}/problems"}),
+    ("sensor", "temp", "Processor temperature", {"device_class": "temperature", "unit_of_measurement": "°C", "state_class": "measurement"}),
+    ("sensor", "ms", "DNS answer time", {"unit_of_measurement": "ms", "state_class": "measurement", "icon": "mdi:timer-outline"}),
+    ("sensor", "queries", "Queries today", {"state_class": "total_increasing", "icon": "mdi:dns"}),
+    ("sensor", "blocked", "Blocked today", {"state_class": "total_increasing", "icon": "mdi:shield-check"}),
+    ("sensor", "blocked_pct", "Blocked share today", {"unit_of_measurement": "%", "state_class": "measurement", "icon": "mdi:percent"}),
+    ("sensor", "updates", "System updates waiting", {"icon": "mdi:package-up"}),
+    ("sensor", "uptime", "Up since", {"device_class": "timestamp"}),
+    ("sensor", "suspicious", "Suspicious names today", {"icon": "mdi:incognito"}),
+    ("sensor", "last_alert", "Last alert", {"icon": "mdi:bell-alert", "state_topic": "{base}/{node}/last_alert", "value_template": "{{ value }}"}),
+]
+
+
+def discovery(m, name, version, url):
+    n = node(name)
+    dev = {"identifiers": [n], "name": f"{name} (DNS Pair Watch)", "manufacturer": "DNS Pair Watch", "model": "Pi-hole",
+           "sw_version": str(version), "configuration_url": url}
+    out = []
+    for comp, key, label, extra in SENSORS:
+        cfg = {"name": label, "unique_id": f"{n}_{key}", "object_id": f"{n}_{key}", "state_topic": f"{m['base']}/{n}/state",
+               "value_template": "{{ value_json.%s }}" % key, "availability_topic": f"{m['base']}/{n}/availability", "device": dev}
+        if key != "last_alert":
+            cfg["expire_after"] = 600
+        if comp == "binary_sensor":
+            cfg.update(payload_on="ON", payload_off="OFF")
+        for k, v in extra.items():
+            cfg[k] = v.format(base=m["base"], node=n) if isinstance(v, str) else v
+        out.append((f"{m['prefix']}/{comp}/{n}/{key}/config", cfg))
+    return out
+
+
+def publish_state(name, version, url, state, problems):
+    """One visit to the broker: discovery, then the state, then this Pi's current problems. Returns None or the error."""
+    m = settings()
+    if not m["on"]:
+        return None
+    n = node(name)
+    try:
+        c = Client(m, f"{n}-{os.getpid()}", will=(f"{m['base']}/{n}/availability", "offline"))
+        try:
+            for topic, cfg in discovery(m, name, version, url):
+                c.publish(topic, cfg, retain=True)
+            c.publish(f"{m['base']}/{n}/availability", "online", retain=True)
+            c.publish(f"{m['base']}/{n}/state", state, retain=True)
+            c.publish(f"{m['base']}/{n}/problems", {"problems": problems, "count": len(problems)}, retain=True)
+        finally:
+            c.close()
+        return None
+    except (OSError, ValueError) as e:
+        return str(e)[:200] or type(e).__name__
+
+
+def alert(title, text, urgent, key=""):
+    """An alert as an MQTT message, for an automation in Home Assistant, and as the Last alert sensor."""
+    m = settings()
+    if not m["on"]:
+        raise RuntimeError("MQTT is not set up under Integrations")
+    n = node(ME)
+    c = Client(m, f"{n}-alert-{os.getpid()}")
+    try:
+        msg = {"title": title, "text": text, "urgent": bool(urgent), "kind": key.split(":")[0] if key else "", "ts": int(time.time())}
+        c.publish(f"{m['base']}/{n}/alert", msg)
+        c.publish(f"{m['base']}/{n}/last_alert", f"{title}: {text}"[:250], retain=True)
+    finally:
+        c.close()
+DPW_MQTT_PY_EOF
 cat > /usr/local/lib/dnspairwatch/dpw_failover.py <<'DPW_FAILOVER_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -2826,7 +3184,7 @@ DPW_KANOTIFY
 chown root:root /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh
 chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/lib/dnspairwatch/keepalived-notify.sh
 echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > /usr/local/lib/dnspairwatch/allowed_signers
-chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/dpw_cfg.py /usr/local/lib/dnspairwatch/dpw_failover.py /usr/local/lib/dnspairwatch/allowed_signers
+chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/*.py /usr/local/lib/dnspairwatch/allowed_signers
 cat > /usr/local/bin/dnspairwatch-collect <<'DPW_COLLECT'
 #!/bin/bash
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -2945,6 +3303,7 @@ import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 import dpw_report  # noqa: E402  the monthly availability report
 import dpw_maint  # noqa: E402  the maintenance window
 import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
+import dpw_mqtt  # noqa: E402  Home Assistant over MQTT
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -3544,7 +3903,7 @@ def whoami(c):
 def alert_loop():
     """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
     did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
-    down = {}
+    down, loops = {}, 0
     while True:
         time.sleep(60)
         try:
@@ -3572,11 +3931,69 @@ def alert_loop():
             mine = dict(c, shared_ip=cfgm.shared_of(c, me))
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
+            loops += 1
+            if loops % 2 == 0:
+                outside(c, me, info, mine, peers)
         except Exception as e:
             try:
                 sec.audit("alert.check", "failed", "system", "", str(e)[:200])
             except Exception:
                 pass
+OUTSIDE = {"mqtt": None, "heartbeat": None}   # the last error of each, shown under Integrations
+
+
+def outside(c, me, info, mine, peers):
+    """Every two minutes: tell Home Assistant how this Pi is, and ping a heartbeat address while DNS answers here."""
+    rows = DATA.get()
+    last = dict(zip(["ts", "temp", "ok", "ms", "thr", "ph", "os", "up", "fan", "volts", "watts", "nvme", "vip"], rows[-1])) if rows else {}
+    dns_ok = bool(last.get("ok")) and time.time() - (last.get("ts") or 0) < 600
+    integ = sec.integrations()
+    hb = integ.get("heartbeat") or {}
+    if hb.get("on") and hb.get("url") and dns_ok:
+        try:
+            req = urllib.request.Request(hb["url"], headers={"User-Agent": "DNS Pair Watch"})
+            with urllib.request.urlopen(req, timeout=10, context=_ssl.create_default_context()) as r:
+                r.read(200)
+            OUTSIDE["heartbeat"] = None
+        except Exception as e:
+            OUTSIDE["heartbeat"] = str(e)[:200]
+    if not dpw_mqtt.settings()["on"]:
+        return
+    name = c["pis"][me]["name"]
+    dpw_mqtt.ME = name
+    lt = time.localtime()
+    midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    try:
+        st = stats(midnight, int(time.time()))
+    except Exception:
+        st = {}
+    total, blocked = st.get("total") or 0, st.get("blocked") or 0
+    try:
+        cond, _ = watch.evaluate(name, rows[-5:], info, mine, peers)
+        problems = [v[1] for v in cond.values() if v[0] and not (len(v) > 2 and v[2])]
+    except Exception:
+        problems = []
+    try:
+        sus = len(threats_today())
+    except Exception:
+        sus = 0
+    up = last.get("up")
+    state = {"dns": "ON" if dns_ok else "OFF", "serving": "ON" if str(last.get("vip")) == "1" else "OFF", "problem": "ON" if problems else "OFF",
+             "temp": last.get("temp"), "ms": last.get("ms"), "queries": total, "blocked": blocked,
+             "blocked_pct": round(100 * blocked / total, 1) if total else 0, "updates": last.get("os") or 0,
+             "uptime": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - float(up))) if up not in (None, "") else None,
+             "suspicious": sus}
+    try:
+        ver = json.load(open(os.path.join(WWW, "version.json")))["version"]
+    except (OSError, ValueError, KeyError):
+        ver = "?"
+    OUTSIDE["mqtt"] = dpw_mqtt.publish_state(name, ver, cfgm.url(c, me, "/"), state, problems)
+
+
+def threats_today():
+    return []
+
+
 _stats_lock = threading.Lock()
 
 
@@ -3769,10 +4186,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _json(self, code, obj):
         return self._send(json.dumps(obj), "application/json", code)
 
-    def _body(self):
+    def _body(self, limit=8000):
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            b = json.loads(self.rfile.read(min(n, 8000)) or b"{}")
+            b = json.loads(self.rfile.read(min(n, limit)) or b"{}")
             return b if isinstance(b, dict) else {}
         except ValueError:
             return {}
@@ -3827,7 +4244,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if u.path == "/api/users":
                 if not self._auth("admin"):
                     return
-                return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+                return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts(), "digest": sec.users_digest()})
             if u.path in ("/api/report", "/api/report.pdf"):
                 s = self._auth("admin")
                 if not s:
@@ -3870,7 +4287,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 i = sec.integrations()
-                return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token"))})
+                return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token")),
+                                        "mqtt": dpw_mqtt.masked(dpw_mqtt.settings()), "heartbeat": i.get("heartbeat") or {"on": False, "url": ""},
+                                        "errors": OUTSIDE})
             if u.path == "/api/backup-targets":
                 if not self._auth("admin"):
                     return
@@ -4025,6 +4444,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         elif op == "mfa-reset":
             err = sec.mfa_off(name)
             sec.audit("mfa.reset", "failed" if err else "ok", s["user"], self._ip(), err or "two factor sign in switched off by an admin", name)
+        elif op == "export":
+            # the full records, password hashes and two factor secrets included, for copying to another Pi
+            sec.audit("users.export", "ok", s["user"], self._ip(), f"{len(sec.load_users())} users")
+            return self._json(200, {"users": sec.export_users(), "digest": sec.users_digest()})
+        elif op == "import":
+            err = sec.import_users(body.get("users"), s["user"])
+            sec.audit("users.import", "failed" if err else "ok", s["user"], self._ip(),
+                      err or f"{len(body.get('users') or {})} users copied from {str(body.get('source', 'another Pi'))[:40]}")
+            if not err:
+                return self._json(200, {"users": sec.list_users(), "digest": sec.users_digest()})
         elif op == "delete":
             err = "you cannot remove yourself" if name == s["user"] else sec.delete_user(name)
             sec.audit("user.delete", "failed" if err else "ok", s["user"], self._ip(), err or "", name)
@@ -4118,7 +4547,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with open(os.path.join(SPOOLDIR, "refresh.request"), "w") as f:
                 f.write(str(int(now)))
             return self._json(202, {"queued": int(now)})
-        body = self._body()
+        body = self._body(300000 if urllib.parse.urlparse(self.path).path == "/api/users" else 8000)
         if path == "/api/login":
             with LOGIN_LOCK:
                 return self._login(body)
@@ -4180,6 +4609,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(200, {"applied": parts, "restart": restart})
         if path == "/api/integrations":
             i = sec.integrations()
+            if body.get("op") == "mqtt-test":
+                try:
+                    m = dpw_mqtt.clean(body.get("mqtt") or {}, dpw_mqtt.settings())
+                    m["on"] = True
+                    dpw_mqtt.Client(m, "dpw-test-" + os.urandom(3).hex()).close()
+                    return self._json(200, {"ok": True})
+                except (OSError, ValueError) as e:
+                    return self._json(200, {"ok": False, "error": str(e)[:200]})
             if body.get("op") == "metrics-token":
                 tok = os.urandom(24).hex()
                 i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()
@@ -4195,9 +4632,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except (TypeError, ValueError):
                 return self._json(400, {"error": "Not saved: the syslog port must be a number"})
             i["syslog"] = {"on": bool(sl.get("on")) and bool(host), "host": host, "port": port, "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
+            try:
+                if "mqtt" in body:
+                    i["mqtt"] = dpw_mqtt.clean(body["mqtt"], dpw_mqtt.settings())
+                if "heartbeat" in body:
+                    hb = body["heartbeat"] or {}
+                    url = str(hb.get("url", "")).strip()
+                    if url and not re.fullmatch(r"https?://[^\s]{4,300}", url):
+                        raise ValueError("the heartbeat address must start with http:// or https://")
+                    i["heartbeat"] = {"on": bool(hb.get("on")) and bool(url), "url": url}
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
             sec._save(sec.INTEGRATIONS, i)
             snapshot(s["user"], "integrations")
-            sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}")
+            m = i.get("mqtt") or {}
+            sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}, "
+                      f"MQTT {'on to ' + m.get('host', '') if m.get('on') else 'off'}, heartbeat {'on' if (i.get('heartbeat') or {}).get('on') else 'off'}")
             return self._json(200, {"saved": True})
         if path == "/api/backup-targets":
             try:
@@ -5971,6 +6421,9 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .foot { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 4px; }
   .tip { position: fixed; pointer-events: none; background: var(--text); color: var(--card); padding: 6px 9px;
          border-radius: 6px; font-size: 12px; display: none; white-space: nowrap; z-index: 5; }
+.notice { position: sticky; top: 8px; z-index: 30; margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+.notice.ok { border-color: var(--ok); }
+.notice.warn { border-color: var(--warn); }
 </style>
 </head>
 <body>
@@ -6007,6 +6460,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   </div>
 </aside>
 <main>
+  <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
   <header>
     <div>
       <div class="clock" id="clock"></div>
@@ -6169,6 +6623,49 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <label>CallMeBot API key <input type="password" id="a_wa_key"></label>
         <div class="note">Free for personal use. Send "I allow callmebot to send me messages" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.</div>
       </fieldset>
+      <fieldset><legend>Viber</legend>
+        <label class="chk"><input type="checkbox" id="a_vb_on"> Use Viber</label>
+        <label>Bot token <input type="password" id="a_vb_token"></label>
+        <label>Your Viber user id, from the bot <input type="text" id="a_vb_rcv"></label>
+        <div class="note">Needs a Viber bot of your own. Viber charges a monthly fee for bots made since February 2024. The Help page has the steps.</div>
+      </fieldset>
+      <fieldset><legend>Slack</legend>
+        <label class="chk"><input type="checkbox" id="a_sl_on"> Use Slack</label>
+        <label>Incoming webhook address <input type="password" id="a_sl_url" placeholder="https://hooks.slack.com/services/…"></label>
+      </fieldset>
+      <fieldset><legend>Microsoft Teams</legend>
+        <label class="chk"><input type="checkbox" id="a_ms_on"> Use Teams</label>
+        <label>Workflows webhook address <input type="password" id="a_ms_url"></label>
+        <div class="note">In Teams, add the Workflows template "Post to a channel when a webhook request is received" and paste its address here.</div>
+      </fieldset>
+      <fieldset><legend>Discord</legend>
+        <label class="chk"><input type="checkbox" id="a_dc_on"> Use Discord</label>
+        <label>Channel webhook address <input type="password" id="a_dc_url" placeholder="https://discord.com/api/webhooks/…"></label>
+      </fieldset>
+      <fieldset><legend>Gotify</legend>
+        <label class="chk"><input type="checkbox" id="a_go_on"> Use Gotify</label>
+        <label>Server <input type="text" id="a_go_url" placeholder="https://gotify.example.org"></label>
+        <label>Application token <input type="password" id="a_go_token"></label>
+      </fieldset>
+      <fieldset><legend>Pushover</legend>
+        <label class="chk"><input type="checkbox" id="a_po_on"> Use Pushover</label>
+        <label>User key <input type="password" id="a_po_user"></label>
+        <label>Application token <input type="password" id="a_po_token"></label>
+      </fieldset>
+      <fieldset><legend>PagerDuty</legend>
+        <label class="chk"><input type="checkbox" id="a_pd_on"> Use PagerDuty</label>
+        <label>Integration key, Events API v2 <input type="password" id="a_pd_key"></label>
+        <div class="note">A problem opens an incident and its back to normal message resolves it.</div>
+      </fieldset>
+      <fieldset><legend>Webhook, for anything else</legend>
+        <label class="chk"><input type="checkbox" id="a_wh_on"> Use a webhook</label>
+        <label>Address that receives a JSON POST <input type="text" id="a_wh_url" placeholder="https://n8n.example.org/webhook/dpw"></label>
+        <label>Bearer token, if it needs one <input type="password" id="a_wh_token"></label>
+      </fieldset>
+      <fieldset><legend>Home Assistant</legend>
+        <label class="chk"><input type="checkbox" id="a_mq_on"> Send alerts over MQTT too</label>
+        <div class="note">Uses the broker set under Integrations. Each alert arrives on dnspairwatch/&lt;Pi&gt;/alert for your automations and fills the Last alert sensor.</div>
+      </fieldset>
       <div class="wide pinform">
         <button type="submit" class="gbtn">Save to every Pi</button>
         <button type="button" class="gbtn" id="alerttest">Send a test</button>
@@ -6250,6 +6747,23 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <label>Receiver, for example Wazuh, Splunk or Graylog <input type="text" id="i_host" placeholder="192.168.2.20"></label>
         <label>Port <input type="number" id="i_port" min="1" max="65535"></label>
         <label>Protocol <select id="i_proto"><option value="udp">UDP</option><option value="tcp">TCP</option></select></label>
+      </fieldset>
+      <fieldset><legend>Home Assistant over MQTT</legend>
+        <label class="chk"><input type="checkbox" id="i_mq_on"> Publish every Pi to Home Assistant</label>
+        <label>Broker, for example the Mosquitto add-on <input type="text" id="i_mq_host" placeholder="192.168.2.30"></label>
+        <label>Port <input type="number" id="i_mq_port" min="1" max="65535"></label>
+        <label class="chk"><input type="checkbox" id="i_mq_tls"> Use TLS</label>
+        <label>User <input type="text" id="i_mq_user" autocomplete="off"></label>
+        <label>Password <input type="password" id="i_mq_pw" autocomplete="new-password"></label>
+        <label>Discovery prefix <input type="text" id="i_mq_prefix" placeholder="homeassistant"></label>
+        <label>Topic for the Pis <input type="text" id="i_mq_base" placeholder="dnspairwatch"></label>
+        <div class="pinform"><button type="button" class="gbtn" id="i_mq_test">Test the broker</button></div>
+        <div class="note" id="i_mq_note">Each Pi appears as a device with DNS, shared address, problems, temperature, answer time, queries, blocked, updates, suspicious names and the last alert. Sensors go unavailable ten minutes after a Pi stops reporting.</div>
+      </fieldset>
+      <fieldset><legend>Heartbeat</legend>
+        <label class="chk"><input type="checkbox" id="i_hb_on"> Call an address every two minutes while DNS answers</label>
+        <label>Address, for example from healthchecks.io or an Uptime Kuma push monitor <input type="text" id="i_hb_url" placeholder="https://hc-ping.com/…"></label>
+        <div class="note" id="i_hb_note">The service there warns you when the calls stop, which also covers a power cut or a dead line, where the Pis cannot send anything themselves.</div>
       </fieldset>
       <fieldset><legend>Prometheus</legend>
         <div class="note" id="i_murl"></div>
@@ -6969,13 +7483,18 @@ $("driftclose").onclick = () => { $("driftpanel").hidden = true; };
 const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", token: "a_ntfy_token" },
              telegram: { on: "a_tg_on", token: "a_tg_token", chat: "a_tg_chat" },
              email: { on: "a_em_on", host: "a_em_host", port: "a_em_port", security: "a_em_sec", user: "a_em_user", password: "a_em_pw", from: "a_em_from", to: "a_em_to" },
-             whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" } };
+             whatsapp: { on: "a_wa_on", phone: "a_wa_phone", apikey: "a_wa_key" },
+             viber: { on: "a_vb_on", token: "a_vb_token", receiver: "a_vb_rcv" },
+             slack: { on: "a_sl_on", url: "a_sl_url" }, teams: { on: "a_ms_on", url: "a_ms_url" }, discord: { on: "a_dc_on", url: "a_dc_url" },
+             gotify: { on: "a_go_on", url: "a_go_url", token: "a_go_token" }, pushover: { on: "a_po_on", user: "a_po_user", token: "a_po_token" },
+             pagerduty: { on: "a_pd_on", key: "a_pd_key" }, webhook: { on: "a_wh_on", url: "a_wh_url", token: "a_wh_token" },
+             mqtt: { on: "a_mq_on" } };
 const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
   AEV.forEach(k => $("a_e_" + k).checked = a.events[k] !== false);
   $("a_summary").checked = !!a.summary;
-  Object.entries(AF).forEach(([ch, f]) => Object.entries(f).forEach(([k, id]) => { const el = $(id); if (el.type === "checkbox") el.checked = a.channels[ch][k]; else el.value = a.channels[ch][k]; }));
+  Object.entries(AF).forEach(([ch, f]) => Object.entries(f).forEach(([k, id]) => { const el = $(id), v = (a.channels[ch] || {})[k]; if (el.type === "checkbox") el.checked = !!v; else el.value = v == null ? "" : v; }));
 }
 function readAlerts() {
   const a = { enabled: $("a_on").checked, quiet_min: +$("a_quiet").value, reminder_h: +$("a_rem").value, max_per_hour: +$("a_max").value, events: {}, channels: {} };
@@ -7196,13 +7715,20 @@ $("intopen").onclick = async () => {
   const r = await api(i, "/api/integrations", null, "GET"); if (!r || !r.ok) return;
   const b = await r.json(), sl = b.syslog || {};
   $("i_on").checked = !!sl.on; $("i_host").value = sl.host || ""; $("i_port").value = sl.port || 514; $("i_proto").value = sl.proto || "udp";
+  const mq = b.mqtt || {}, hb = b.heartbeat || {}, er = b.errors || {};
+  $("i_mq_on").checked = !!mq.on; $("i_mq_host").value = mq.host || ""; $("i_mq_port").value = mq.port || 1883; $("i_mq_tls").checked = !!mq.tls;
+  $("i_mq_user").value = mq.user || ""; $("i_mq_pw").value = mq.password || ""; $("i_mq_prefix").value = mq.prefix || "homeassistant"; $("i_mq_base").value = mq.base || "dnspairwatch";
+  $("i_hb_on").checked = !!hb.on; $("i_hb_url").value = hb.url || "";
+  if (er.mqtt) $("i_mq_note").innerHTML = `<span class="bad">Last try: ${esc(er.mqtt)}</span>`;
+  if (er.heartbeat) $("i_hb_note").innerHTML = `<span class="bad">Last call: ${esc(er.heartbeat)}</span>`;
   $("i_murl").innerHTML = `Scrape <code>${PIS.filter(p => p.base).map(p => esc(p.base) + "/metrics").join("</code> and <code>")}</code>` +
     (b.metrics_token_set || CFG.login_to_view ? ", with the metrics token as a Bearer token." : ". Anyone on your network can read it until you make a token.");
 };
 $("intclose").onclick = () => { $("intpanel").hidden = true; };
 $("intform").addEventListener("submit", async e => {
   e.preventDefault();
-  const body = { syslog: { on: $("i_on").checked, host: $("i_host").value.trim(), port: +$("i_port").value, proto: $("i_proto").value } };
+  const body = { syslog: { on: $("i_on").checked, host: $("i_host").value.trim(), port: +$("i_port").value, proto: $("i_proto").value },
+                 mqtt: mqttForm(), heartbeat: { on: $("i_hb_on").checked, url: $("i_hb_url").value.trim() } };
   const res = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base || !can("admin", i)) return null;
     try { const r = await fetch(p.base + "/api/integrations", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify(body) });
@@ -7210,6 +7736,17 @@ $("intform").addEventListener("submit", async e => {
   }));
   $("intmsg").innerHTML = res.filter(Boolean).map(r => `${esc(PIS[r.i].short)}: <span class="${r.ok ? "ok" : "bad"}">${esc(r.text)}</span>`).join(" · ");
 });
+function mqttForm() {
+  return { on: $("i_mq_on").checked, host: $("i_mq_host").value.trim(), port: +$("i_mq_port").value || 1883, tls: $("i_mq_tls").checked,
+           user: $("i_mq_user").value.trim(), password: $("i_mq_pw").value, prefix: $("i_mq_prefix").value.trim(), base: $("i_mq_base").value.trim() };
+}
+$("i_mq_test").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  $("i_mq_note").textContent = "Trying the broker…";
+  const r = await api(i, "/api/integrations", { op: "mqtt-test", mqtt: mqttForm() }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  $("i_mq_note").innerHTML = b.ok ? `<span class="ok">The broker accepted ${esc(PIS[i].name)}.</span>` : `<span class="bad">${esc(b.error || "refused")}</span>`;
+};
 $("i_newtok").onclick = async () => {
   if (!confirm("Make a new metrics token on every Pi? A token made earlier stops working.")) return;
   const out = await Promise.all(PIS.map(async (p, i) => {
@@ -7691,7 +8228,13 @@ function showWho() {
   $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
-let signWait = null;
+let signWait = null, signForTask = false, pinNudge = "";
+let noticeTimer = null;
+function notice(text, kind) {
+  const n = $("notice");
+  n.textContent = text; n.className = "notice " + (kind || "ok"); n.hidden = false;
+  clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { n.hidden = true; }, 12000);
+}
 function askSignIn(msg) {
   ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
@@ -7728,7 +8271,10 @@ $("signform").addEventListener("submit", async e => {
   render();
   const bad = res.filter(r => !r.ok && PIS[r.i].base);
   if (bad.length) alert(bad.map(r => `${PIS[r.i].name}: ${r.text}`).join("\n"));
-  if (res.some(r => r.ok && r.b.from_pin)) {
+  if (res.some(r => r.ok && r.b.from_pin) && signForTask) {
+    // signed in to start a task: let the task go ahead and show it, and ask for the new password next to its notice
+    pinNudge = "You signed in with the old shared PIN, choose a proper password under My account.";
+  } else if (res.some(r => r.ok && r.b.from_pin)) {
     $("pwpanel").hidden = false;
     $("pwmsg").innerHTML = `<span class="warn">You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.</span>`;
   }
@@ -7746,11 +8292,16 @@ $("signbtn").onclick = async () => {
   showWho(); render();
 };
 // a request that needs a user: asks to sign in when there is no session, and once more if the Pi refuses it
-async function api(i, path, body, method) {
+async function api(i, path, body, method, why) {
   const p = PIS[i];
   const go = () => fetch(p.base + path, { method: method || "POST", headers: authH(i, body ? { "Content-Type": "application/json" } : {}),
                                           body: body ? JSON.stringify(body) : undefined });
-  if (!sessionOf(i) && !await askSignIn(`Sign in to continue on ${p.name}.`)) return null;
+  if (!sessionOf(i)) {
+    signForTask = !!why;
+    const ok = await askSignIn(why || `Sign in to continue on ${p.name}.`);
+    signForTask = false;
+    if (!ok) return null;
+  }
   let r = await go();
   if (r.status === 401) {
     dropSession(i); showWho();
@@ -7792,14 +8343,19 @@ async function runAction(i, act, extra) {
   const labels = act === "backup-test" ? extra.name : extra && (st[i].info && st[i].info.proxy_choice ? extra.map(n => (st[i].info.proxy_choice.available.find(s => s.name === n) || { label: n }).label) : extra);
   if (!confirm(ACTION_CONFIRM[act](p, other, labels))) return;
   try {
-    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, act === "backup-test" ? { dest: extra.id } : extra ? { servers: extra } : {}));
-    if (!r) return;
+    const r = await api(i, "/api/action", Object.assign({ action: act, peer: other.ip }, act === "backup-test" ? { dest: extra.id } : extra ? { servers: extra } : {}), "POST",
+                        `Sign in to start ${ACTION_NAMES[act] || act} on ${p.name}. It starts as soon as you are signed in.`);
+    if (!r) { notice(`${ACTION_NAMES[act] || act} on ${p.name} was not started.`, "warn"); return; }
     const body = await r.json().catch(() => ({}));
     if (!r.ok) { alert(body.error || "The Pi refused the request."); return; }
     if (act === "proxy-servers") proxySel[i] = null;
     st[i].action = { action: act, state: "queued", started: Date.now() / 1000 };
     render();
     fastPoll();
+    notice(`${ACTION_NAMES[act] || act} started on ${p.name}. Follow it on its card.` + (pinNudge ? " " + pinNudge : ""));
+    pinNudge = "";
+    const card = document.querySelector(`.card[data-pi="${i}"]`);
+    if (card) card.scrollIntoView({ behavior: "smooth", block: "start" });
   } catch (e) { alert(`Cannot reach ${p.name}.`); }
 }
 async function downloadBackup(i) {
@@ -7922,6 +8478,28 @@ $("pwform").addEventListener("submit", async e => {
 
 // users: the same list on both Pis, every change is sent to both
 async function adminTargets() { return PIS.map((p, i) => i).filter(i => PIS[i].base && can("admin", i)); }
+let usersLists = [];
+async function copyUsers() {
+  const from = usersLists.findIndex(Boolean);
+  if (from < 0) return;
+  const to = PIS.map((p, i) => i).filter(i => i !== from && usersLists[i] && usersLists[i].digest !== usersLists[from].digest);
+  if (!to.length) return;
+  if (!confirm(`Copy every user of ${PIS[from].name}, with passwords, roles and two factor sign in, to ${to.map(i => PIS[i].name).join(", ")}?\n\nUsers that only exist there are removed, and those users are signed out.`)) return;
+  try {
+    const r = await fetch(PIS[from].base + "/api/users", { method: "POST", headers: authH(from, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "export" }) });
+    const b = await r.json();
+    if (!r.ok) throw new Error(b.error || "refused");
+    const res = await Promise.all(to.map(async i => {
+      try {
+        const q = await fetch(PIS[i].base + "/api/users", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "import", users: b.users, source: PIS[from].name }) });
+        const a = await q.json().catch(() => ({}));
+        return { i, ok: q.ok, text: q.ok ? "copied" : (a.error || "refused") };
+      } catch (e) { return { i, ok: false, text: "unreachable" }; }
+    }));
+    $("usermsg").innerHTML = res.map(x => `${esc(PIS[x.i].short)}: <span class="${x.ok ? "ok" : "bad"}">${esc(x.text)}</span>`).join(" · ");
+  } catch (e) { $("usermsg").innerHTML = `<span class="bad">${esc(PIS[from].name)}: ${esc(e.message || "unreachable")}</span>`; }
+  loadUsers();
+}
 async function loadUsers() {
   const lists = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base || !can("admin", i)) return null;
@@ -7929,14 +8507,18 @@ async function loadUsers() {
   }));
   const main = lists.find(Boolean);
   if (!main) { $("userlist").innerHTML = `<span class="bad">Cannot read the users, sign in as admin.</span>`; return; }
-  const key = l => l && JSON.stringify(l.users.map(u => [u.name, u.role]));
-  const differ = lists.filter(Boolean).some(l => key(l) !== key(main));
+  usersLists = lists;
+  const differ = lists.filter(Boolean).some(l => l.digest !== main.digest);
+  const unread = PIS.map((p, i) => i).filter(i => PIS[i].base && !lists[i]);
   const locked = lists.filter(Boolean).flatMap(l => l.locked);
   $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Two factor</th><th>Last changed</th><th></th></tr>` +
     main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td>` +
       `<td>${u.mfa ? `<span class="ok">on</span> <button type="button" class="linkbtn umfa" data-n="${esc(u.name)}">Reset</button>` : `<span class="muted">off</span>`}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
       `<td><button type="button" class="linkbtn uedit" data-n="${esc(u.name)}" data-r="${esc(u.role)}">Edit</button> <button type="button" class="linkbtn udel" data-n="${esc(u.name)}">Remove</button></td></tr>`).join("") + `</table>` +
-    (differ ? `<div class="warn">The Pis have different users. Saving a user writes it to all of them.</div>` : "") +
+    (differ ? `<div class="warn">The Pis do not hold the same users, passwords and two factor settings. ` +
+      `<button type="button" class="linkbtn" id="ucopy">Copy the users of ${esc(PIS[lists.indexOf(main)].name)} to every other Pi</button></div>` :
+      lists.filter(Boolean).length > 1 ? `<div class="ok">Every Pi holds the same users.</div>` : "") +
+    (unread.length ? `<div class="muted">Not compared: ${unread.map(i => esc(PIS[i].name)).join(", ")}. Sign in there as admin too, for example with the password given when it was installed.</div>` : "") +
     (locked.length ? `<div class="warn">Locked after wrong passwords: ${locked.map(l => esc(l.what.replace(/^(user|ip):/, "")) + " until " + fmtClock(l.until)).join(", ")} <button type="button" class="linkbtn" id="unlockall">Unlock now</button></div>` : "");
 }
 async function userChange(body, done) {
@@ -7961,6 +8543,7 @@ $("userform").addEventListener("submit", e => {
   $("upw").value = "";
 });
 $("userlist").addEventListener("click", async e => {
+  if (e.target.closest("#ucopy")) return copyUsers();
   const ed = e.target.closest(".uedit"), del = e.target.closest(".udel");
   if (ed) { $("un").value = ed.dataset.n; $("ur").value = ed.dataset.r; $("upw").focus(); }
   if (del && confirm(`Remove the user ${del.dataset.n} from every Pi?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");

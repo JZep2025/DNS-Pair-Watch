@@ -1,0 +1,33 @@
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+# Alerting rules for Prometheus, for those who route alerts through Alertmanager instead of the dashboard.
+groups:
+  - name: dns-pair-watch
+    rules:
+      - alert: PiHoleDnsDown
+        expr: dpw_dns_up == 0
+        for: 3m
+        labels: {severity: critical}
+        annotations: {summary: "{{ $labels.pi }} does not answer DNS"}
+      - alert: PiHoleNotScraped
+        expr: up{job=~".*dns.*pair.*|.*dpw.*"} == 0
+        for: 5m
+        labels: {severity: critical}
+        annotations: {summary: "Prometheus cannot reach the dashboard of {{ $labels.instance }}"}
+      - alert: PiHoleNoServingPi
+        expr: sum(dpw_holds_shared_address) == 0
+        for: 3m
+        labels: {severity: critical}
+        annotations: {summary: "No Pi holds the shared address"}
+      - alert: PiHoleHot
+        expr: dpw_temperature_celsius > 80
+        for: 10m
+        labels: {severity: warning}
+        annotations: {summary: "{{ $labels.pi }} runs at {{ $value }} °C"}
+      - alert: PiHoleBackupOld
+        expr: time() - dpw_last_backup_timestamp_seconds > 2 * 86400
+        labels: {severity: warning}
+        annotations: {summary: "The newest backup of {{ $labels.pi }} is over two days old"}
+      - alert: PiHoleAuditBroken
+        expr: dpw_audit_chain_ok == 0
+        labels: {severity: critical}
+        annotations: {summary: "The audit trail of {{ $labels.pi }} was changed"}

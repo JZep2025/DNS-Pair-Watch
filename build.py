@@ -164,13 +164,11 @@ mkdir -p /usr/local/lib/dnspairwatch
 
 files = block("/usr/local/lib/dnspairwatch/common.sh", src("bin/common.sh"), "DPW_COMMON")
 files += block("/usr/local/lib/dnspairwatch/dpw_sec.py", src("bin/dpw_sec.py"), "DPW_SEC")
-files += block("/usr/local/lib/dnspairwatch/dpw_watch.py", src("bin/dpw_watch.py"), "DPW_WATCH")
-files += block("/usr/local/lib/dnspairwatch/dpw_backup.py", src("bin/dpw_backup.py"), "DPW_BACKUP")
-files += block("/usr/local/lib/dnspairwatch/dpw_qr.py", src("bin/dpw_qr.py"), "DPW_QR")
-files += block("/usr/local/lib/dnspairwatch/dpw_pdf.py", src("bin/dpw_pdf.py"), "DPW_PDF")
-files += block("/usr/local/lib/dnspairwatch/dpw_report.py", src("bin/dpw_report.py"), "DPW_REPORT")
-files += block("/usr/local/lib/dnspairwatch/dpw_maint.py", src("bin/dpw_maint.py"), "DPW_MAINT")
-files += block("/usr/local/lib/dnspairwatch/dpw_cfg.py", src("bin/dpw_cfg.py"), "DPW_CFG")
+# the Python modules the services share, each written from its own heredoc
+MODULES = ["dpw_watch", "dpw_backup", "dpw_qr", "dpw_pdf", "dpw_report", "dpw_maint", "dpw_cfg", "dpw_mqtt", "dpw_threat", "dpw_fleet", "dpw_acme"]
+for m in MODULES:
+    if os.path.exists(os.path.join(SRC, "bin", m + ".py")):
+        files += block(f"/usr/local/lib/dnspairwatch/{m}.py", src(f"bin/{m}.py"), m.upper() + "_PY_EOF")
 files += block("/usr/local/lib/dnspairwatch/dpw_failover.py", src("bin/dpw_failover.py"), "DPW_FAILOVER_PY_EOF")
 files += block("/usr/local/lib/dnspairwatch/keepalived-check.sh", src("bin/keepalived-check.sh"), "DPW_KACHECK")
 files += block("/usr/local/lib/dnspairwatch/keepalived-notify.sh", src("bin/keepalived-notify.sh"), "DPW_KANOTIFY")
@@ -179,7 +177,7 @@ files += "chmod 755 /usr/local/lib/dnspairwatch/keepalived-check.sh /usr/local/l
 # the release key: the Update dashboard button installs only what this key signed
 pub = open(os.path.join(HERE, "keys", "release-signing.pub")).read().split()
 files += f"echo 'dpw-release namespaces=\"dpw-release\" {pub[0]} {pub[1]}' > /usr/local/lib/dnspairwatch/allowed_signers\n"
-files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/dpw_sec.py /usr/local/lib/dnspairwatch/dpw_watch.py /usr/local/lib/dnspairwatch/dpw_backup.py /usr/local/lib/dnspairwatch/dpw_qr.py /usr/local/lib/dnspairwatch/dpw_pdf.py /usr/local/lib/dnspairwatch/dpw_report.py /usr/local/lib/dnspairwatch/dpw_maint.py /usr/local/lib/dnspairwatch/dpw_cfg.py /usr/local/lib/dnspairwatch/dpw_failover.py /usr/local/lib/dnspairwatch/allowed_signers\n"
+files += "chmod 644 /usr/local/lib/dnspairwatch/common.sh /usr/local/lib/dnspairwatch/*.py /usr/local/lib/dnspairwatch/allowed_signers\n"
 for name, f in BINS.items():
     files += block(f"/usr/local/bin/dnspairwatch-{name}", src("bin/" + f), "DPW_" + name.upper())
 files += "chmod 755 " + " ".join(f"/usr/local/bin/dnspairwatch-{b}" for b in BINS) + "\n\n"

@@ -35,6 +35,7 @@ import dpw_qr  # noqa: E402  the QR code an authenticator app scans
 import dpw_report  # noqa: E402  the monthly availability report
 import dpw_maint  # noqa: E402  the maintenance window
 import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
+import dpw_mqtt  # noqa: E402  Home Assistant over MQTT
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -634,7 +635,7 @@ def whoami(c):
 def alert_loop():
     """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
     did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
-    down = {}
+    down, loops = {}, 0
     while True:
         time.sleep(60)
         try:
@@ -662,11 +663,69 @@ def alert_loop():
             mine = dict(c, shared_ip=cfgm.shared_of(c, me))
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
+            loops += 1
+            if loops % 2 == 0:
+                outside(c, me, info, mine, peers)
         except Exception as e:
             try:
                 sec.audit("alert.check", "failed", "system", "", str(e)[:200])
             except Exception:
                 pass
+OUTSIDE = {"mqtt": None, "heartbeat": None}   # the last error of each, shown under Integrations
+
+
+def outside(c, me, info, mine, peers):
+    """Every two minutes: tell Home Assistant how this Pi is, and ping a heartbeat address while DNS answers here."""
+    rows = DATA.get()
+    last = dict(zip(["ts", "temp", "ok", "ms", "thr", "ph", "os", "up", "fan", "volts", "watts", "nvme", "vip"], rows[-1])) if rows else {}
+    dns_ok = bool(last.get("ok")) and time.time() - (last.get("ts") or 0) < 600
+    integ = sec.integrations()
+    hb = integ.get("heartbeat") or {}
+    if hb.get("on") and hb.get("url") and dns_ok:
+        try:
+            req = urllib.request.Request(hb["url"], headers={"User-Agent": "DNS Pair Watch"})
+            with urllib.request.urlopen(req, timeout=10, context=_ssl.create_default_context()) as r:
+                r.read(200)
+            OUTSIDE["heartbeat"] = None
+        except Exception as e:
+            OUTSIDE["heartbeat"] = str(e)[:200]
+    if not dpw_mqtt.settings()["on"]:
+        return
+    name = c["pis"][me]["name"]
+    dpw_mqtt.ME = name
+    lt = time.localtime()
+    midnight = int(time.mktime((lt.tm_year, lt.tm_mon, lt.tm_mday, 0, 0, 0, 0, 0, -1)))
+    try:
+        st = stats(midnight, int(time.time()))
+    except Exception:
+        st = {}
+    total, blocked = st.get("total") or 0, st.get("blocked") or 0
+    try:
+        cond, _ = watch.evaluate(name, rows[-5:], info, mine, peers)
+        problems = [v[1] for v in cond.values() if v[0] and not (len(v) > 2 and v[2])]
+    except Exception:
+        problems = []
+    try:
+        sus = len(threats_today())
+    except Exception:
+        sus = 0
+    up = last.get("up")
+    state = {"dns": "ON" if dns_ok else "OFF", "serving": "ON" if str(last.get("vip")) == "1" else "OFF", "problem": "ON" if problems else "OFF",
+             "temp": last.get("temp"), "ms": last.get("ms"), "queries": total, "blocked": blocked,
+             "blocked_pct": round(100 * blocked / total, 1) if total else 0, "updates": last.get("os") or 0,
+             "uptime": time.strftime("%Y-%m-%dT%H:%M:%S%z", time.localtime(time.time() - float(up))) if up not in (None, "") else None,
+             "suspicious": sus}
+    try:
+        ver = json.load(open(os.path.join(WWW, "version.json")))["version"]
+    except (OSError, ValueError, KeyError):
+        ver = "?"
+    OUTSIDE["mqtt"] = dpw_mqtt.publish_state(name, ver, cfgm.url(c, me, "/"), state, problems)
+
+
+def threats_today():
+    return []
+
+
 _stats_lock = threading.Lock()
 
 
@@ -960,7 +1019,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not self._auth("admin"):
                     return
                 i = sec.integrations()
-                return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token"))})
+                return self._json(200, {"syslog": i.get("syslog", {}), "metrics_token_set": bool(i.get("metrics_token")),
+                                        "mqtt": dpw_mqtt.masked(dpw_mqtt.settings()), "heartbeat": i.get("heartbeat") or {"on": False, "url": ""},
+                                        "errors": OUTSIDE})
             if u.path == "/api/backup-targets":
                 if not self._auth("admin"):
                     return
@@ -1280,6 +1341,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(200, {"applied": parts, "restart": restart})
         if path == "/api/integrations":
             i = sec.integrations()
+            if body.get("op") == "mqtt-test":
+                try:
+                    m = dpw_mqtt.clean(body.get("mqtt") or {}, dpw_mqtt.settings())
+                    m["on"] = True
+                    dpw_mqtt.Client(m, "dpw-test-" + os.urandom(3).hex()).close()
+                    return self._json(200, {"ok": True})
+                except (OSError, ValueError) as e:
+                    return self._json(200, {"ok": False, "error": str(e)[:200]})
             if body.get("op") == "metrics-token":
                 tok = os.urandom(24).hex()
                 i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()
@@ -1295,9 +1364,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             except (TypeError, ValueError):
                 return self._json(400, {"error": "Not saved: the syslog port must be a number"})
             i["syslog"] = {"on": bool(sl.get("on")) and bool(host), "host": host, "port": port, "proto": "tcp" if sl.get("proto") == "tcp" else "udp"}
+            try:
+                if "mqtt" in body:
+                    i["mqtt"] = dpw_mqtt.clean(body["mqtt"], dpw_mqtt.settings())
+                if "heartbeat" in body:
+                    hb = body["heartbeat"] or {}
+                    url = str(hb.get("url", "")).strip()
+                    if url and not re.fullmatch(r"https?://[^\s]{4,300}", url):
+                        raise ValueError("the heartbeat address must start with http:// or https://")
+                    i["heartbeat"] = {"on": bool(hb.get("on")) and bool(url), "url": url}
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
             sec._save(sec.INTEGRATIONS, i)
             snapshot(s["user"], "integrations")
-            sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}")
+            m = i.get("mqtt") or {}
+            sec.audit("integrations.save", "ok", s["user"], self._ip(), f"syslog {'on to ' + host + ':' + str(port) + ' ' + i['syslog']['proto'] if i['syslog']['on'] else 'off'}, "
+                      f"MQTT {'on to ' + m.get('host', '') if m.get('on') else 'off'}, heartbeat {'on' if (i.get('heartbeat') or {}).get('on') else 'off'}")
             return self._json(200, {"saved": True})
         if path == "/api/backup-targets":
             try:
