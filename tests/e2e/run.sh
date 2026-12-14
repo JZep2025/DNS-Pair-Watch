@@ -181,9 +181,10 @@ check "another name is blocked" sh -c "$DEV dig +short +time=3 @10.200.0.1 en.wi
 check "this Pi itself is not affected" sh -c "dig +short +time=3 @127.0.0.1 en.wikipedia.org | grep -E '^[0-9]' | grep -qvE '^0\.0\.0\.0$'"
 check "the audit trail names the token and the reason" sh -c "grep '\"link.quarantine\"' /var/lib/dnspairwatch/audit/audit.jsonl | grep 'link:ResSec e2e' | grep -q 'e2e:1'"
 # the device moves to another address: the Pi watch follows it
+# flushed and set again: deleting the first address of a subnet would take a second one in it along
+$DEV ip addr flush dev dpwd
 $DEV ip addr add 10.200.0.3/24 dev dpwd
-$DEV ip addr del 10.200.0.2/24 dev dpwd
-$DEV dig +time=2 -b 10.200.0.3 @10.200.0.1 example.org > /dev/null 2>&1
+$DEV dig +time=2 @10.200.0.1 example.org > /dev/null 2>&1
 python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick > /dev/null
 check "the quarantine follows the device to its new address" sh -c "pihole-FTL sqlite3 /etc/pihole/gravity.db \"select ip from client\" | grep -q '10.200.0.3'"
 sleep 3
