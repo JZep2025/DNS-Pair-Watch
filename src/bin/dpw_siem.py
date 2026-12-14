@@ -202,11 +202,9 @@ def emit(integ, e):
 
 def feed(integ, host, cond, events, now=None, state_path=STATE):
     """Turns the alert engine's conditions and events into SIEM events, each once: a condition when it starts and
-    when it ends, an event the first time its key is seen."""
+    when it ends, an event the first time its key is seen. Returns them, sent or not, for the link API's findings."""
     now = now or time.time()
     s = settings(integ)
-    if not s["findings"]:
-        return []
     try:
         with open(state_path) as f:
             st = json.load(f)
@@ -235,8 +233,10 @@ def feed(integ, host, cond, events, now=None, state_path=STATE):
     with open(tmp, "w") as f:
         json.dump(st, f)
     os.replace(tmp, state_path)
-    for e in out:
-        emit(integ, e)
+    # every finding is worked out even with the findings switch off, because linked systems read them from this Pi
+    if s["findings"]:
+        for e in out:
+            emit(integ, e)
     return out
 
 

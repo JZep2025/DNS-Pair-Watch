@@ -72,14 +72,17 @@ def _addrs(items, what):
     return sorted(set(out))[:20]
 
 
-def _names(items, what, most=20):
+def _names(items, what, most=20, wild=False):
+    """Names, one per entry. With wild, *.example.com stands for the name and every name below it."""
     out = []
     for d in items or []:
         d = str(d).strip().lower().rstrip(".")
         if not d:
             continue
-        if not NAME_RE.fullmatch(d) or "." not in d and what == "canary names":
-            raise ValueError(f"{d} is not a name like backup-nas.home, in {what}")
+        star = wild and d.startswith("*.")
+        n = d[2:] if star else d
+        if not NAME_RE.fullmatch(n) or "." not in n and (what == "canary names" or star):
+            raise ValueError(f"{d} is not a name like backup-nas.home{' or *.example.com' if wild else ''}, in {what}")
         out.append(d)
     return sorted(set(out))[:most]
 
@@ -100,7 +103,7 @@ def clean_settings(new):
     if "canaries" in new:
         s["canaries"] = _names(new["canaries"], "canary names")
     if "quarantine_allow" in new:
-        s["quarantine_allow"] = _names(new["quarantine_allow"], "the quarantine allow list")
+        s["quarantine_allow"] = _names(new["quarantine_allow"], "the quarantine allow list", 50, wild=True)
     if "bypass_ignore" in new:
         s["bypass_ignore"] = sorted({m.lower() for m in new["bypass_ignore"] if isinstance(m, str) and MAC_RE.fullmatch(m.lower())})[:200]
     return s
@@ -139,7 +142,8 @@ def pair_ok(given):
 def view():
     """What this Pi shares with the other Pis: Pi-hole's device table and what the presence sweep found."""
     g = guard()
-    return {"ts": g.get("ts"), "devices": g.get("devices", {}), "present": g.get("present", {}), "net": g.get("net", {})}
+    return {"ts": g.get("ts"), "devices": g.get("devices", {}), "present": g.get("present", {}), "net": g.get("net", {}),
+            "neigh": g.get("neigh", {}), "leases": g.get("leases", {})}
 
 
 # ---- verdicts
@@ -208,7 +212,7 @@ def merge(views):
                 m["first"] = min(m["first"] or d["first"], d["first"])
             m["name"] = m["name"] or d.get("name") or ""
             m["vendor"] = m["vendor"] or d.get("vendor") or ""
-            m["ips"] = sorted(set(m["ips"]) | set(d.get("ips") or []))[:4]
+            m["ips"] = (m["ips"] + [a for a in d.get("ips") or [] if a not in m["ips"]])[:8]
         for mac, p in (v.get("present") or {}).items():
             if not MAC_RE.fullmatch(mac or ""):
                 continue
@@ -220,7 +224,25 @@ def merge(views):
                 m["present_first"] = min(m["present_first"], pf) if m["present_first"] else pf
             m["sweeps"] = max(m["sweeps"], p.get("sweeps") or 0)
             if p.get("ip") and p["ip"] not in m["ips"]:
-                m["ips"] = (m["ips"] + [p["ip"]])[:4]
+                m["ips"] = (m["ips"] + [p["ip"]])[:8]
+        # the neighbour tables and DHCP leases only add addresses and names, they say nothing about questions asked
+        for mac, ips in (v.get("neigh") or {}).items():
+            if not MAC_RE.fullmatch(mac or "") or not isinstance(ips, list):
+                continue
+            m = out.setdefault(mac, {"mac": mac, "name": "", "vendor": "", "ips": [], "queries": 0, "last_query": 0, "first": None,
+                                     "present_last": 0, "present_first": None, "sweeps": 0})
+            m["neigh"] = max(m.get("neigh") or 0, v.get("ts") or 0)
+            m["ips"] = (m["ips"] + [a for a in ips if isinstance(a, str) and a not in m["ips"]])[:8]
+        for mac, le in (v.get("leases") or {}).items():
+            if not MAC_RE.fullmatch(mac or "") or not isinstance(le, dict):
+                continue
+            m = out.setdefault(mac, {"mac": mac, "name": "", "vendor": "", "ips": [], "queries": 0, "last_query": 0, "first": None,
+                                     "present_last": 0, "present_first": None, "sweeps": 0})
+            m["name"] = m["name"] or le.get("name") or ""
+            if le.get("ip") and le["ip"] not in m["ips"]:
+                m["ips"] = (m["ips"] + [le["ip"]])[:8]
+    for m in out.values():
+        m["ips"] = sorted(m["ips"], key=lambda a: ":" in a)      # IPv4 first, the order of each family kept
     return out
 
 

@@ -178,6 +178,49 @@ class Guard(unittest.TestCase):
         self.assertEqual(r["offers"][0]["dns"], ["192.168.2.252", "192.168.2.1"])
         self.assertEqual(r["offers"][0]["offered"], "192.168.2.60")
 
+    def test_neighbours_leases_and_addresses_by_mac(self):
+        """Version 35: every address the Pi knows for a device, so a quarantine by MAC address catches all of them."""
+        self.g.sh = lambda cmd, timeout=30: json.dumps([
+            {"dst": "192.168.2.41", "dev": "eth0", "lladdr": "3a:1f:00:12:ab:cd", "state": ["REACHABLE"]},
+            {"dst": "fd00::41", "dev": "eth0", "lladdr": "3A:1F:00:12:AB:CD", "state": ["STALE"]},
+            {"dst": "fe80::1", "dev": "eth0", "lladdr": "3a:1f:00:12:ab:cd", "state": ["STALE"]},
+            {"dst": "192.168.2.50", "dev": "eth0", "state": ["FAILED"]},
+            {"dst": "192.168.2.51", "dev": "eth0", "lladdr": "02:00:00:00:00:51", "state": ["INCOMPLETE"]}])
+        n = self.g.neighbours()
+        self.assertEqual(n, {"3a:1f:00:12:ab:cd": ["192.168.2.41", "fd00::41"]}, "link local, failed and incomplete entries left out")
+        ph = os.path.join(self.dir, "pihole")
+        os.makedirs(ph)
+        open(os.path.join(ph, "dhcp.leases"), "w").write("1800000000 02:00:00:00:00:44 192.168.2.44 printer 01:02\n"
+                                                         "1800000000 02:00:00:00:00:45 192.168.2.45 * *\nbroken line\n"
+                                                         "1800000000 zz 192.168.2.46 x *\n")
+        le = self.g.leases(ph)
+        self.assertEqual(le, {"02:00:00:00:00:44": {"ip": "192.168.2.44", "name": "printer", "expires": 1800000000},
+                              "02:00:00:00:00:45": {"ip": "192.168.2.45", "name": "", "expires": 1800000000}})
+        res = {"devices": {"3a:1f:00:12:ab:cd": {"ips": ["192.168.2.41"]}}, "present": {"3a:1f:00:12:ab:cd": {"ip": "192.168.2.40"}},
+               "neigh": n, "leases": le}
+        self.assertEqual(self.g.addresses_by_mac(res)["3a:1f:00:12:ab:cd"], ["192.168.2.40", "192.168.2.41", "fd00::41"])
+
+    def test_link_queue_waits_for_a_free_pi_and_takes_only_quarantine(self):
+        os.environ.update(DPW_NO_PIHOLE="1", DPW_PIHOLE_DIR=os.path.join(self.dir, "pihole"))
+        try:
+            q = os.path.join(self.dir, "spool", "link-q")
+            os.makedirs(q)
+            os.makedirs(os.path.join(self.dir, "www"))
+            json.dump({"op": "q-remove", "client": "02:00:00:00:00:09"}, open(os.path.join(q, "1-a.json"), "w"))
+            json.dump({"op": "list-add", "list": "tif"}, open(os.path.join(q, "2-b.json"), "w"))
+            json.dump({"state": "running", "started": int(time.time())}, open(os.path.join(self.dir, "www", "gravity.json"), "w"))
+            self.assertEqual(self.g.quarantine_work({}, time.time()), [], "nothing while gravity runs")
+            self.assertEqual(len(os.listdir(q)), 2)
+            os.remove(os.path.join(self.dir, "www", "gravity.json"))
+            notes = self.g.quarantine_work({}, time.time())
+            self.assertEqual([ok for _, ok in notes], [True, False])
+            self.assertIn("not in quarantine", notes[0][0])
+            self.assertIn("unknown request", notes[1][0])
+            self.assertEqual(os.listdir(q), [])
+        finally:
+            for k in ("DPW_NO_PIHOLE", "DPW_PIHOLE_DIR"):
+                os.environ.pop(k, None)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -41,12 +41,13 @@ DNS Pair Watch is not an EDR or a SIEM: it cannot look inside a device. It catch
 * **Pi watch.** Alerts on an SSH sign in from a new address, bursts of failed sign ins, a new sudo user or SSH key, a changed Pi-hole password, and adlists or upstream DNS servers changed behind the dashboard's back.
 * **Rogue DHCP and IPv6 checks.** Warns when DHCP or the router's IPv6 advertisements hand out a DNS server that is not one of the Pis, which a router firmware update can do without telling you.
 * **Devices.** New devices, devices that stopped asking the Pis (most likely DNS over HTTPS or a hardcoded resolver), and devices that never asked, with the Pis comparing notes through a shared key.
-* **Quarantine.** One button puts a device into a Pi-hole group where every name is blocked except a short allow list, on every Pi, and lets it out again into exactly its old groups.
+* **Quarantine.** One button puts a device into a Pi-hole group where every name is blocked except a short allow list, on every Pi, and lets it out again into exactly its old groups. A device is caught on every address the Pis know for its MAC address and followed to a new one, and `*.example.com` in the allow list lets through a name and every name below it.
 * **Canary names.** Made up names nothing legitimate asks for. Any query for one is an alert.
 * **Threat Intelligence blocklists** and the encrypted DNS blocklist from HaGeZi, one press to add or remove on every Pi.
 * **Domain reputation** from URLhaus, ThreatFox and VirusTotal in Lookup, with your own free keys.
 * **Evidence export.** Every query of one device over up to 31 days, as a zip whose SHA-256 is written into the audit trail.
 * **Vulnerability scan** of your own networks with nmap, private ranges only and only after you confirm you own them or have written permission, with optional CVE lookup.
+* **Link to ResSec Control.** Resilience Guard's security posture product reads the devices and findings, sends names for the devices, downloads evidence and puts a device in quarantine, through a link API under `/api/link/v1` that answers only over HTTPS and only to a link token. Tokens are made on the Security page with their own scopes, end date and allowed source addresses, kept only as a SHA-256 fingerprint, limited to 60 requests a minute, and every use that changes something is in the audit trail.
 * **SIEM feeds.** Every audit entry, alert and finding as JSON or CEF over syslog, to Splunk's HTTP Event Collector, or to a JSON lines file for a Wazuh or Elastic agent. A Wazuh decoder and rules are in `contrib/wazuh`.
 * **Central view.** Watch several homes or offices from one dashboard with read only tokens, with an alert when one cannot be reached.
 * **The same users on every Pi**, compared by fingerprint, with one button to copy users, passwords and two factor sign in to a new or replaced Pi.
@@ -167,6 +168,7 @@ DNS Pair Watch is built for a private home network.
 * **Optional two factor sign in** with Microsoft Authenticator or any app that shows six digit codes, with one time recovery codes.
 * **Tamper evident audit trail.** Every sign in, task, change and download is recorded with who, when, from where and the result. Each entry carries the hash of the one before, so an edited, removed or inserted entry is detected. Past 10 MB it is sealed into compressed archives whose fingerprints are checked too, so it never fills the card. Export it as CSV or JSON lines.
 * **Signed releases.** The Update dashboard button installs only a release signed with the release key the Pi already holds.
+* **Link tokens open the link API and nothing else**, and a signed in session never opens the link API. The link API is never served over plain HTTP, and the Security page shows the certificate's SHA-256 fingerprint for the linked system to pin.
 * **Web hardening.** A strict Content Security Policy lets only the page's own script run and only talk to your Pis and GitHub. The page cannot be framed, and no referrer leaves it.
 * The web server runs as the unprivileged user `nobody`. Tasks that need administrator rights are run by separate system services, which only accept a fixed list of tasks.
 * **Let's Encrypt** for Pis reached under a name of your own, proven through Cloudflare DNS so no port is opened, and renewed by certbot.

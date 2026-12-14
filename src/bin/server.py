@@ -6,6 +6,7 @@
 # Read endpoints: /api/config, /api/ca, /api/me, /api/users, /api/audit, /api/stats, /api/latest, /api/raw, /api/hourly, /api/events, /api/upstreams, /api/backups, /info.json
 # Sign in: /api/login, /api/logout, /api/password. Operators: /api/gravity, /api/action, /api/backup (download).
 # Admins: /api/config (save), /api/cert, /api/users, /api/unlock. /api/refresh needs no sign in.
+# Linked systems such as ResSec Control: /api/link/v1/*, over HTTPS only, with a link token (see dpw_link.py).
 # Every change and every sign in is written to the hash chained audit trail.
 import base64
 import bisect
@@ -40,6 +41,7 @@ import dpw_threat  # noqa: E402  machine generated names and DNS tunnelling
 import dpw_fleet  # noqa: E402  one central view across several installations
 import dpw_secview  # noqa: E402  rogue DHCP, new devices, bypass, canary names and the Pi watch
 import dpw_siem  # noqa: E402  alerts and findings to a SIEM
+import dpw_link  # noqa: E402  link tokens and the link API for ResSec Control
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -112,6 +114,25 @@ def cert_info():
     return {"expires": expires, "names": names, "self_signed": self_signed,
             "by_ca": bool(ca and ca["name"] and ca["name"] in issuer), "ca": ca,
             "acme": "Let's Encrypt" in issuer or "(STAGING)" in issuer, "acme_set": os.path.exists(ACME)}
+
+
+_cert_fp = {"key": None, "fp": ""}
+
+
+def cert_fp():
+    """The SHA-256 of the served certificate's DER encoding, as 64 lowercase hexadecimal characters: what a linked
+    system pins and what a person compares on the Security page."""
+    cert, _ = cert_paths()
+    try:
+        st = os.stat(cert)
+        key = (st.st_mtime_ns, st.st_size)
+        if _cert_fp["key"] != key:
+            pem = open(cert).read()
+            first = re.search(r"-----BEGIN CERTIFICATE-----.+?-----END CERTIFICATE-----", pem, re.S)
+            _cert_fp.update(key=key, fp=hashlib.sha256(ssl.PEM_cert_to_DER_cert(first.group(0))).hexdigest() if first else "")
+        return _cert_fp["fp"]
+    except (OSError, ValueError):
+        return ""
 
 
 def pair_addresses(c):
@@ -494,7 +515,9 @@ def security_view(refresh=False):
                       "pihole": g.get("pihole", {}), "ssh_sources": g.get("ssh_sources")},
             "dhcp": dv and {"bad": dv[0], "text": dv[1]}, "ra": rv and {"bad": rv[0], "text": rv[1]},
             "devices": {"count": len(merged), "new": recent, "bypass": sus[:30], "never": never[:40]},
-            "quarantine": {k: {kk: v.get(kk) for kk in ("label", "since", "by", "allow")} for k, v in q.items()},
+            "quarantine": {k: {kk: v.get(kk) for kk in ("label", "since", "by", "allow", "reason", "ref", "via")} for k, v in q.items()},
+            "link": {"https": SERVING_HTTPS, "fingerprint": cert_fp() if SERVING_HTTPS else "", "tokens": dpw_link.listing()},
+            "ressec": dpw_link.names_index(),
             "blocklists": blocklist_state(), "nrd": nrd, "canary_hits": [{"ts": t, "client": cl, "domain": d} for t, cl, d in hits][-30:],
             "scan": scan_view(brief=True)}
 
@@ -560,9 +583,10 @@ def reputation(name):
     return out
 
 
-def evidence(ip, frm, to, user, ipaddr):
+def evidence(ip, frm, to, user, ipaddr, more_ips=None, mac_hint=None):
     """Every query of one device over a period, as a zip with the queries, a manifest and the fingerprint that is also
-    written into the audit trail, where the hash chain keeps it from being changed later."""
+    written into the audit trail, where the hash chain keeps it from being changed later. more_ips and mac_hint come
+    from the link API, which may name the device by its MAC address."""
     import csv
     import io
     import zipfile
@@ -576,7 +600,8 @@ def evidence(ip, frm, to, user, ipaddr):
             ips = [x for (x,) in con.execute("select a.ip from network_addresses a join network n on a.network_id = n.id where n.hwaddr = ?", (mac,))] if mac else [ip]
         except sqlite3.Error:
             ips = [ip]
-        ips = sorted(set(ips) | {ip})
+        mac = mac or mac_hint
+        ips = sorted(set(ips) | {ip} | set(more_ips or []))
         buf = io.StringIO()
         w = csv.writer(buf)
         w.writerow(["time_utc", "time_local", "client", "domain", "type", "status", "reply_type", "upstream"])
@@ -888,7 +913,8 @@ def alert_loop():
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
             try:
                 cond_, events_ = watch.evaluate(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers)
-                dpw_siem.feed(sec.integrations(), c["pis"][me]["name"], cond_, events_)
+                found = dpw_siem.feed(sec.integrations(), c["pis"][me]["name"], cond_, events_)
+                dpw_link.record(found, c["pis"][me]["name"])
             except Exception:
                 pass
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
@@ -1058,6 +1084,144 @@ def security_findings(c, me, alive, now):
     return cond, events
 
 
+# ---- devices for the link API and for quarantine: every address the Pis know for each device
+
+def devices_merged(refresh=False):
+    c = load_config()
+    return dpw_secview.merge(peer_views(c, whoami(c), refresh))
+
+
+def load_quarantine():
+    try:
+        q = json.load(open(QUARANTINE))
+        return q if isinstance(q, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def ftl_mac(ip):
+    """(the MAC address Pi-hole's network table holds for an address or None, the name it holds)."""
+    try:
+        con = sqlite3.connect(f"file:{ftl_path()}?mode=ro", uri=True, timeout=5)
+        try:
+            r = con.execute("select n.hwaddr, a.name from network n join network_addresses a on a.network_id = n.id where a.ip = ?", (ip,)).fetchone()
+        finally:
+            con.close()
+    except sqlite3.Error:
+        return None, ""
+    mac = (r[0] or "").lower() if r else ""
+    return (mac if dpw_secview.MAC_RE.fullmatch(mac) else None), (r[1] if r and r[1] else "")
+
+
+def resolve_client(target, merged=None):
+    """(the quarantine key, the MAC address or None, every IP address known for the device, its name) for a MAC or an IP
+    address. The key is the MAC address whenever one is known, so a quarantine follows the device to a new address."""
+    merged = devices_merged() if merged is None else merged
+    t = str(target).strip().lower()
+    if dpw_secview.MAC_RE.fullmatch(t):
+        d = merged.get(t) or {}
+        return t, t, list(d.get("ips") or []), d.get("name") or ""
+    ip = str(ipaddress.ip_address(t))
+    mac, name = ftl_mac(ip)
+    if not mac:
+        mac = next((m for m, d in merged.items() if ip in (d.get("ips") or [])), None)
+    if not mac:
+        return ip, None, [ip], name
+    d = merged.get(mac) or {}
+    return mac, mac, [ip] + [a for a in d.get("ips") or [] if a != ip], name or d.get("name") or ""
+
+
+def quarantine_refused(c, idents):
+    """The ones among these addresses that are one of the Pis, a shared address, a trusted DNS server or the router."""
+    st = dpw_secview.settings()
+    refuse = dpw_secview.allowed_dns(c, st) | {(dpw_secview.guard().get("net") or {}).get("gateway") or ""}
+    return sorted(set(idents) & refuse)
+
+
+_q24 = {"t": 0, "v": {}}
+
+
+def queries_24h():
+    """Questions per client address over the last 24 hours, from Pi-hole's query database, read at most every 5 minutes."""
+    now = time.time()
+    if now - _q24["t"] > 300:
+        try:
+            con = sqlite3.connect(f"file:{ftl_path()}?mode=ro", uri=True, timeout=10)
+            try:
+                _q24["v"] = dict(con.execute("select client, count(*) from queries where timestamp >= ? group by client", (int(now) - 86400,)).fetchall())
+            finally:
+                con.close()
+        except sqlite3.Error:
+            _q24["v"] = {}
+        _q24["t"] = now
+    return _q24["v"]
+
+
+def _ip_key(a):
+    try:
+        x = ipaddress.ip_address(a)
+        return (x.version, int(x))
+    except (ValueError, TypeError):
+        return (9, 0)
+
+
+def link_devices(now=None):
+    """Every device the Pis know, with the state the link API's contract describes."""
+    c = load_config()
+    s = dpw_secview.settings()
+    merged = devices_merged()
+    now = now or time.time()
+    exclude = dpw_secview.allowed_dns(c, s)
+    gw = (dpw_secview.guard().get("net") or {}).get("gateway")
+    if gw:
+        exclude.add(gw)
+    sus, never = dpw_secview.bypass(merged, s, exclude, now)
+    sus, never = {d["mac"] for d in sus}, {d["mac"] for d in never}
+    known = dpw_secview._load(dpw_secview.KNOWN, {}).get("macs", {})
+    q, idx, q24, ign = load_quarantine(), dpw_link.names_index(), queries_24h(), set(s["bypass_ignore"])
+    out = []
+    for mac, d in merged.items():
+        ips = d.get("ips") or []
+        v4, v6 = [a for a in ips if ":" not in a], [a for a in ips if ":" in a]
+        firsts = [x for x in (d.get("first"), d.get("present_first"), known.get(mac)) if x]
+        first = int(min(firsts)) if firsts else None
+        if mac in ign:
+            state = "ignored"
+        elif first and now - first < 86400:
+            state = "new"
+        elif mac in sus:
+            state = "stopped"
+        elif mac in never or not d.get("queries"):
+            state = "never"
+        else:
+            state = "ok"
+        seen = [x for x in (d.get("present_last"), d.get("last_query"), d.get("neigh")) if x]
+        out.append({"mac": mac, "ip": (v4 or v6 or [None])[0], "ipv6": v6, "name": d.get("name") or "", "vendor": d.get("vendor") or "",
+                    "first_seen": first, "last_seen": int(max(seen)) if seen else None, "last_query": d.get("last_query") or None,
+                    "queries_24h": sum(q24.get(a, 0) for a in ips), "state": state,
+                    "quarantined": mac in q or any(a in q for a in ips), "label": dpw_link.label_for(idx, mac, ips)})
+    out.sort(key=lambda x: (_ip_key(x["ip"]), x["mac"]))
+    return {"generated": int(now), "devices": out}
+
+
+def queue_quarantine(c, req, now):
+    """Hands a quarantine request to the root side: at once through the action spool when this Pi is free, otherwise into
+    the link queue that the Pi watch works through on its next tick, every two minutes. Answers (state, detail)."""
+    me = whoami(c)
+    req = dict(req, action="quarantine", peer=",".join(c["pis"][j]["ip"] for j in cfgm.mates(c, me)), shared_ip=cfgm.shared_of(c, me))
+    if not busy(now):
+        with open(os.path.join(SPOOLDIR, "action.request"), "w") as f:
+            json.dump(req, f)
+        return "queued", "applied within 10 seconds"
+    qd = os.path.join(SPOOLDIR, "link-q")
+    os.makedirs(qd, mode=0o700, exist_ok=True)
+    if len(os.listdir(qd)) >= 50:
+        raise OSError("too many quarantine requests waiting")
+    with open(os.path.join(qd, f"{int(now * 1000)}-{os.urandom(3).hex()}.json"), "w") as f:
+        json.dump(req, f)
+    return "queued", "this Pi is busy with another task, applied within 2 minutes of it finishing"
+
+
 _stats_lock = threading.Lock()
 
 
@@ -1225,7 +1389,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
     def _token(self):
         h = self.headers.get("Authorization", "")
-        return h[7:].strip() if h.startswith("Bearer ") else ""
+        tok = h[7:].strip() if h.startswith("Bearer ") else ""
+        # a link token opens the link API and nothing else, not even what a session or another token could open
+        return "" if tok.startswith("dpwl_") else tok
 
     def _auth(self, need):
         """The signed in user if their role is at least `need`, otherwise answers 401 or 403 and returns None."""
@@ -1260,8 +1426,221 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         except ValueError:
             return {}
 
+    # ---- the link API for ResSec Control: /api/link/v1, HTTPS only, link tokens only
+
+    LINK_ROUTES = {("GET", "/info"): "read", ("GET", "/devices"): "read", ("GET", "/findings"): "read",
+                   ("GET", "/quarantine"): "read", ("POST", "/quarantine"): "quarantine", ("POST", "/names"): "names",
+                   ("GET", "/evidence"): "evidence"}
+
+    def _link_fail(self, code, why, name, detail):
+        """A refused link request: counted against the source address and written to the audit trail, at most ten
+        entries a minute from one address so a flood cannot fill the trail."""
+        ip = self._ip()
+        LINK_FAILS.hit(ip)
+        if LINK_AUDIT.hit(ip):
+            sec.audit("link.auth", "failed", "link:" + (name or "unknown"), ip, detail, name or "")
+        return self._json(code, {"error": why})
+
+    def _link(self, method):
+        if not SERVING_HTTPS:
+            # never over plain HTTP: no answer at all, so nothing can be read or sent in the clear
+            self.close_connection = True
+            return None
+        u = urllib.parse.urlparse(self.path)
+        ip = self._ip()
+        # a body up to 1 MB is read before anything is answered, so a refusal does not cut the connection mid request
+        raw, too_big, bad_len = b"", False, False
+        if method in ("POST", "PUT", "PATCH", "DELETE"):
+            try:
+                n = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                n = -1
+            if n < 0 or n > dpw_link.MAX_BODY:
+                too_big, bad_len = n > dpw_link.MAX_BODY, n < 0
+                self.close_connection = True
+            else:
+                raw = self.rfile.read(n)
+        if LINK_FAILS.blocked(ip):
+            return self._json(429, {"error": "Too many refused requests from this address, wait a minute"})
+        h = self.headers.get("Authorization", "")
+        given = h[7:].strip() if h.startswith("Bearer ") else ""
+        tid, rec = dpw_link.find(given)
+        if not rec:
+            return self._link_fail(401, "Send a link token as a Bearer token", None,
+                                   "no token" if not given else "a token this Pi does not know, or one that was withdrawn")
+        now = time.time()
+        if rec["expires"] and rec["expires"] <= now:
+            return self._link_fail(401, "This link token has expired", rec["name"], "expired token")
+        if not dpw_link.source_ok(rec, ip):
+            return self._link_fail(403, f"This link token may not be used from {ip}", rec["name"], f"source address {ip} not allowed")
+        if not LINK_LIMIT.hit(tid):
+            return self._json(429, {"error": f"More than {dpw_link.PER_MINUTE} requests a minute with this token"})
+        sub = u.path[len("/api/link/v1"):] if u.path.startswith("/api/link/v1/") else ""
+        scope = self.LINK_ROUTES.get((method, sub))
+        if not scope:
+            return self._json(404, {"error": "No such link API path"})
+        if scope not in rec["scopes"]:
+            return self._json(403, {"error": f"This link token does not have the {scope} scope"})
+        body = None
+        if method == "POST":
+            if too_big:
+                return self._json(413, {"error": "The body is larger than 1 MB"})
+            if bad_len:
+                return self._json(400, {"error": "Bad Content-Length"})
+            try:
+                body = json.loads(raw or b"{}")
+            except ValueError:
+                return self._json(400, {"error": "The body is not JSON"})
+            if not isinstance(body, dict):
+                return self._json(400, {"error": "The body must be a JSON object"})
+        dpw_link.touch(tid, ip, now)
+        q = urllib.parse.parse_qs(u.query)
+        try:
+            return getattr(self, "_link_" + sub[1:] + ("_post" if method == "POST" else ""))(rec, q, body, now)
+        except Exception as e:
+            sec.audit("link.error", "failed", "link:" + rec["name"], ip, f"{method} {sub}: {e}"[:250])
+            return self._json(500, {"error": "Something went wrong on this Pi, see its audit trail"})
+
+    def _link_info(self, rec, q, body, now):
+        c = load_config()
+        try:
+            ver = str(json.load(open(os.path.join(WWW, "version.json"))).get("version", ""))
+        except (OSError, ValueError):
+            ver = ""
+        return self._json(200, {"product": "DNS Pair Watch", "version": ver, "pi": c["pis"][whoami(c)]["name"], "api": 1,
+                                "scopes": rec["scopes"], "token": rec["name"]})
+
+    def _link_devices(self, rec, q, body, now):
+        return self._json(200, cached(("link-devices",), 30, link_devices))
+
+    def _link_findings(self, rec, q, body, now):
+        try:
+            since = int(q.get("since", ["0"])[0])
+            limit = int(q.get("limit", ["500"])[0])
+        except ValueError:
+            return self._json(400, {"error": "since and limit must be whole numbers"})
+        if since < 0 or not 1 <= limit <= 1000:
+            return self._json(400, {"error": "since must be 0 or more and limit between 1 and 1000"})
+        merged = {}
+
+        def mac_of(ip):
+            if not merged:
+                merged.update({a: m for m, d in devices_merged().items() for a in d.get("ips") or []} or {"": ""})
+            return merged.get(ip)
+        items, nxt = dpw_link.read(since, limit, mac_of)
+        return self._json(200, {"findings": items, "next": nxt})
+
+    def _link_quarantine(self, rec, q, body, now):
+        out = [{"client": k, "label": v.get("label", ""), "since": v.get("since"), "by": v.get("by", ""), "reason": v.get("reason", "")}
+               for k, v in load_quarantine().items()]
+        return self._json(200, {"clients": sorted(out, key=lambda x: x["since"] or 0)})
+
+    def _link_quarantine_post(self, rec, q, body, now):
+        op, client = body.get("op"), body.get("client")
+        if op not in ("add", "remove"):
+            return self._json(400, {"error": "op must be add or remove"})
+        if not isinstance(client, str) or not (dpw_link.is_mac(client.strip().lower()) or dpw_link.ip_or_none(client)):
+            return self._json(400, {"error": "client must be a MAC address like 3a:1f:00:12:ab:cd or an IP address"})
+        try:
+            label = dpw_link.text(body.get("label"), 80, "label")
+            by = dpw_link.text(body.get("by"), 40, "by")
+            reason = dpw_link.text(body.get("reason"), 200, "reason")
+            ref = dpw_link.text(body.get("ref"), 80, "ref")
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        allow = body.get("allow") or []
+        if not isinstance(allow, list) or len(allow) > 100:
+            return self._json(400, {"error": "allow must be a list of at most 100 names"})
+        clean = []
+        for a in allow:
+            x = dpw_link.allow_entry(a)
+            if not x:
+                return self._json(400, {"error": f"{str(a)[:80]} is not a name like nas.lan or *.push.apple.com"})
+            clean.append(x)
+        c = load_config()
+        key, mac, ips, name = resolve_client(client)
+        who = f"{by} (ResSec)" if by else "ResSec"
+        cur = load_quarantine()
+        inside = next((k for k in [key] + ips if k in cur), None)
+        if op == "remove":
+            if not inside:
+                return self._json(200, {"ok": True, "state": "done", "detail": f"{client} is not in quarantine"})
+            req = {"op": "q-remove", "client": inside, "user": "link"}
+        else:
+            bad = quarantine_refused(c, [key] + ips)
+            if bad:
+                return self._json(400, {"error": f"{', '.join(bad)} is one of the Pis, the shared address or the router, which cannot be put in quarantine"})
+            if inside:
+                return self._json(200, {"ok": True, "state": "done", "detail": f"{client} is already in quarantine"})
+            merged_allow = sorted(set(dpw_secview.settings()["quarantine_allow"]) | set(clean))
+            req = {"op": "q-add", "client": key, "ips": ips, "label": label or name or client, "allow": merged_allow,
+                   "user": "link", "by": who, "reason": reason, "ref": ref, "via": rec["name"]}
+        try:
+            state, detail = queue_quarantine(c, req, now)
+        except OSError as e:
+            return self._json(500, {"error": f"The request could not be queued: {e}"[:200]})
+        sec.audit("link.quarantine", "queued", "link:" + rec["name"], self._ip(),
+                  f"{op} {key}{' (' + ', '.join(ips) + ')' if ips and ips != [key] else ''} by {who}" + (f", reason: {reason}" if reason else "")
+                  + (f", ref {ref}" if ref else "") + (f", allow {', '.join(clean)}" if clean else ""), key)
+        return self._json(202, {"ok": True, "state": state, "detail": detail})
+
+    def _link_names_post(self, rec, q, body, now):
+        try:
+            devs = dpw_link.clean_names(body)
+        except ValueError as e:
+            return self._json(400, {"error": str(e)})
+        changed = dpw_link.save_names(devs, rec["name"], now)
+        merged = devices_merged()
+        ips = {a for d in merged.values() for a in d.get("ips") or []}
+        matched = sum(1 for d in devs if set(d["macs"]) & set(merged) or set(d["ips"]) & ips)
+        if changed:
+            sec.audit("link.names", "ok", "link:" + rec["name"], self._ip(), f"{len(devs)} names, {matched} of them devices this Pi knows")
+        return self._json(200, {"ok": True, "matched": matched})
+
+    def _link_evidence(self, rec, q, body, now):
+        client = q.get("client", [""])[0].strip().lower()
+        try:
+            frm, to = int(q.get("from", [""])[0]), int(q.get("to", [""])[0])
+        except ValueError:
+            return self._json(400, {"error": "Give client, from and to"})
+        if to <= frm or to - frm > 31 * 86400:
+            return self._json(400, {"error": "The period must be at most 31 days"})
+        if not (dpw_link.is_mac(client) or dpw_link.ip_or_none(client)):
+            return self._json(400, {"error": "client must be a MAC address or an IP address"})
+        key, mac, ips, _ = resolve_client(client)
+        if not ips:
+            return self._json(404, {"error": "This Pi knows no address for that device"})
+        try:
+            data, man = evidence(ips[0], frm, to, "link:" + rec["name"], self._ip(), more_ips=ips[1:], mac_hint=mac)
+        except sqlite3.Error as e:
+            return self._json(500, {"error": f"The query database cannot be read: {e}"[:200]})
+        zsha = hashlib.sha256(data).hexdigest()
+        sec.audit("link.evidence", "ok", "link:" + rec["name"], self._ip(), f"{key}, {man['rows']} queries, zip sha256 {zsha}, queries sha256 {man['sha256']}", key)
+        self.send_response(200)
+        self.send_header("Content-Type", "application/zip")
+        self.send_header("Content-Disposition", f'attachment; filename="evidence-{key.replace(":", "-")}-{time.strftime("%Y%m%d", time.localtime(frm))}.zip"')
+        self.send_header("X-Evidence-SHA256", zsha)
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+        return None
+
+    def do_HEAD(self):
+        if urllib.parse.urlparse(self.path).path.startswith("/api/link/"):
+            return self._link("HEAD")
+        return super().do_HEAD()
+
+    def _other_method(self):
+        if urllib.parse.urlparse(self.path).path.startswith("/api/link/"):
+            return self._link(self.command)
+        return self.send_error(501)
+
+    do_PUT = do_DELETE = do_PATCH = _other_method
+
     def do_GET(self):
         u = urllib.parse.urlparse(self.path)
+        if u.path.startswith("/api/link/") or u.path == "/api/link":
+            return self._link("GET")
         if u.path == "/metrics":
             tok = sec.integrations().get("metrics_token", "")
             if load_config()["login_to_view"] or tok:
@@ -1441,7 +1820,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if u.path == "/api/threats":
                 ign = dpw_threat.load_ignore()
                 r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: run_threats(frm, to, ign))
-                return self._json(200, dict(r, ignore=ign))
+                return self._json(200, dict(r, ignore=ign, ressec=dpw_link.names_index()))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
             if u.path == "/api/health":
@@ -1611,36 +1990,22 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             req["domain"], req["op"] = dom, op
         if action == "quarantine":
             op = body.get("op")
-            target = str(body.get("ip", "")).strip()
-            try:
-                ipaddress.ip_address(target)
-            except ValueError:
+            target = str(body.get("ip", "")).strip().lower()
+            if not (dpw_secview.MAC_RE.fullmatch(target) or dpw_link.ip_or_none(target)):
                 return self._json(400, {"error": "That is not a device address"})
             st = dpw_secview.settings()
-            refuse = dpw_secview.allowed_dns(c, st) | {(dpw_secview.guard().get("net") or {}).get("gateway") or ""}
-            if op == "add" and target in refuse:
+            if op == "add" and quarantine_refused(c, [target]):
                 return self._json(400, {"error": "That is one of the Pis, the shared address or the router, which cannot be put in quarantine"})
-            client, label = target, target
-            try:
-                con = sqlite3.connect(f"file:{ftl_path()}?mode=ro", uri=True, timeout=5)
-                try:
-                    r = con.execute("select n.hwaddr, a.name from network n join network_addresses a on a.network_id = n.id where a.ip = ?", (target,)).fetchone()
-                finally:
-                    con.close()
-                if r and r[0] and dpw_secview.MAC_RE.fullmatch(r[0].lower()):
-                    client = r[0].lower()
-                label = (r[1] if r and r[1] else target) + (f" ({target})" if r and r[1] else "")
-            except sqlite3.Error:
-                pass
+            client, _mac, ips, name = resolve_client(target)
+            label = f"{name} ({target})" if name else target
+            if op == "add" and quarantine_refused(c, ips):
+                return self._json(400, {"error": "That device also holds the address of one of the Pis, the shared address or the router"})
             if op == "remove":
-                try:
-                    qd = json.load(open(QUARANTINE))
-                except (OSError, ValueError):
-                    qd = {}
-                client = next((k for k in (client, target) if k in qd), client)
+                qd = load_quarantine()
+                client = next((k for k in [client, target] + ips if k in qd), client)
             elif op != "add":
                 return self._json(400, {"error": "Unknown request"})
-            req.update(op="q-" + op, client=client, label=label, allow=st["quarantine_allow"])
+            req.update(op="q-" + op, client=client, ips=ips, label=label, allow=st["quarantine_allow"])
         if action == "blocklists":
             if body.get("list") not in BLOCKLISTS or body.get("op") not in ("add", "remove"):
                 return self._json(400, {"error": "Unknown list"})
@@ -1694,6 +2059,8 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def do_POST(self):
         path = urllib.parse.urlparse(self.path).path
         now = time.time()
+        if path.startswith("/api/link/") or path == "/api/link":
+            return self._link("POST")
         if path == "/api/refresh":
             # no PIN needed: it only takes a fresh reading, and is limited to once every 15 seconds
             if now - _last_refresh[0] < 15:
@@ -1804,6 +2171,36 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 PEER_VIEWS.clear()
                 sec.audit("pair.key", "ok", s["user"], self._ip(), "pair key set, this Pi now compares devices with the others")
                 return self._json(200, {"fp": dpw_secview.pair_fp()})
+            if op == "link-create":
+                exp = body.get("expires")
+                try:
+                    exp = None if exp in (None, "", 0) else int(exp)
+                    token, tid, rec = dpw_link.create(body.get("name"), body.get("scopes"), exp, body.get("sources"), s["user"])
+                except (ValueError, TypeError) as e:
+                    return self._json(400, {"error": f"Not made: {e}"})
+                sec.audit("link.token", "ok", s["user"], self._ip(), f"made, scopes {', '.join(rec['scopes'])}, "
+                          + (f"from {', '.join(rec['sources'])}" if rec["sources"] else "from any address")
+                          + (f", ends {time.strftime('%Y-%m-%d', time.localtime(rec['expires']))}" if rec["expires"] else ", no end date"), rec["name"])
+                return self._json(200, {"token": token, "id": tid, "tokens": dpw_link.listing()})
+            if op == "link-withdraw":
+                rec = dpw_link.withdraw(str(body.get("id", "")))
+                if not rec:
+                    return self._json(404, {"error": "No such link token on this Pi"})
+                sec.audit("link.token", "ok", s["user"], self._ip(), "withdrawn", rec["name"])
+                return self._json(200, {"tokens": dpw_link.listing()})
+            if op == "link-export":
+                rec = dpw_link.export(str(body.get("id", "")))
+                if not rec:
+                    return self._json(404, {"error": "No such link token on this Pi"})
+                sec.audit("link.token", "ok", s["user"], self._ip(), "read to copy it to another Pi", rec["name"])
+                return self._json(200, {"token": rec})
+            if op == "link-import":
+                try:
+                    tid, rec = dpw_link.import_token(body.get("token"))
+                except (ValueError, TypeError) as e:
+                    return self._json(400, {"error": f"Not copied: {e}"})
+                sec.audit("link.token", "ok", s["user"], self._ip(), f"copied from {str(body.get('source', 'another Pi'))[:40]}", rec["name"])
+                return self._json(200, {"tokens": dpw_link.listing()})
             if op in ("bypass-ignore", "bypass-watch"):
                 mac = str(body.get("mac", "")).lower()
                 if not dpw_secview.MAC_RE.fullmatch(mac):
@@ -2026,6 +2423,9 @@ class Handler(http.server.SimpleHTTPRequestHandler):
 
 SERVING_HTTPS = False
 LOGIN_LOCK = threading.Lock()
+LINK_LIMIT = dpw_link.Limiter()                  # 60 requests a minute per link token
+LINK_FAILS = dpw_link.Limiter(per=20)            # refused link requests per source address, then 429 for a minute
+LINK_AUDIT = dpw_link.Limiter(per=10)            # audit entries for refused link requests per source address
 
 
 class Server(http.server.ThreadingHTTPServer):

@@ -191,7 +191,7 @@
   .afs label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--muted); margin-top: 6px; }
   .afs label.chk { flex-direction: row; align-items: center; gap: 6px; font-size: 13px; color: var(--text); }
   label.chk input[type=checkbox] { width: 22px; height: 22px; margin: 1px; flex: none; }
-  .afs input[type=text], .afs input[type=password], .afs input[type=number], .afs select { border: 1px solid var(--line); background: var(--card); color: var(--text);
+  .afs input[type=text], .afs input[type=password], .afs input[type=number], .afs input[type=date], .afs select { border: 1px solid var(--line); background: var(--card); color: var(--text);
                    border-radius: 6px; padding: 5px 8px; font: inherit; width: 100%; max-width: 320px; }
   .afs .wide { grid-column: 1 / -1; }
   .afs textarea { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 5px 8px; font: inherit;
@@ -199,6 +199,9 @@
   .secgrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 24px; }
   @media (max-width: 760px) { .secgrid { grid-template-columns: minmax(0, 1fr); } }
   .secpart h4 { margin: 14px 0 6px; font-size: 14px; }
+  .rstag { border-color: var(--ok); color: var(--text); }
+  #lk_exp { max-width: 220px; }
+  .lkonce { display: block; margin: 6px 0; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 6px; word-break: break-all; font-size: 13px; }
   .tag { display: inline-block; font-size: 11px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); margin: 1px 2px 1px 0; white-space: nowrap; }
   .pair { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px 24px; }
   @media (max-width: 760px) { .pair { grid-template-columns: minmax(0, 1fr); } }
@@ -595,6 +598,21 @@
         </fieldset>
       </form>
       <div class="note">Only private networks (10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16), none wider than a /20 and at most 4096 addresses at a time, at a gentle pace. It looks for open ports that are risky on a home or office network and, if you allow it, known vulnerabilities. Scanning networks or devices you do not own or manage is against the law in many countries.</div>
+      <h4>Linked systems</h4>
+      <div id="sec_link" class="muted">Looking…</div>
+      <form id="linkform" class="afs" autocomplete="off">
+        <fieldset class="wide"><legend>New link token</legend>
+          <label>Name <input type="text" id="lk_name" maxlength="40" placeholder="ResSec on NAS"></label>
+          <label>Ends on, empty for no end <input type="date" id="lk_exp"></label>
+          <label class="chk"><input type="checkbox" id="lk_s_read" checked> <code class="notr">read</code> devices, findings and the quarantine list</label>
+          <label class="chk"><input type="checkbox" id="lk_s_names" checked> <code class="notr">names</code> send names for the devices</label>
+          <label class="chk"><input type="checkbox" id="lk_s_evidence" checked> <code class="notr">evidence</code> download the evidence export of one device</label>
+          <label class="chk"><input type="checkbox" id="lk_s_quarantine" checked> <code class="notr">quarantine</code> put a device in quarantine and let it out</label>
+          <label>Addresses or networks it may be used from, one per line, for example the NAS at 192.168.2.10. Empty for any address. <textarea id="lk_src" spellcheck="false"></textarea></label>
+          <div class="pinform"><button type="submit" class="gbtn">Make the token</button></div>
+        </fieldset>
+      </form>
+      <div class="note" id="lk_msg">A link token lets another system, such as ResSec Control, read this Pi's devices and findings and act on them through the link API, over HTTPS only. It opens nothing else on the Pi. The token is shown once, and the Pi keeps only its fingerprint.</div>
       <h4>Settings</h4>
       <form id="secform" class="afs" autocomplete="off">
         <fieldset><legend>Canary names and trusted DNS servers</legend>
@@ -602,7 +620,7 @@
           <label>Other DNS servers that are fine, one per line, for example the IPv6 addresses of the Pis <textarea id="s_trusted" spellcheck="false"></textarea></label>
         </fieldset>
         <fieldset><legend>Quarantine and devices</legend>
-          <label>Names a device in quarantine may still reach, one per line <textarea id="s_qallow" spellcheck="false"></textarea></label>
+          <label>Names a device in quarantine may still reach, one per line. *.example.com stands for the name and every name below it. <textarea id="s_qallow" spellcheck="false"></textarea></label>
           <label>A device counts as gone around the Pis after this many hours without a question <input type="number" id="s_bypass" min="2" max="72"></label>
           <label>Failed SSH sign ins in 10 minutes before an alert <input type="number" id="s_fail" min="3" max="100"></label>
         </fieldset>
@@ -791,7 +809,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "34", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "35", APP_DATE = "2026-12-14";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;
@@ -1369,6 +1387,7 @@ async function loadNoisy() {
     if (!p.base) return null;
     try { const r = await fetch(`${p.base}/api/noisy?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
   }));
+  res.forEach(x => addRsn(x && x.ressec));
   const m = new Map();
   res.forEach(x => (x && x.items || []).forEach(it => {
     const k = it.ip + "|" + it.domain, o = m.get(k);
@@ -1377,7 +1396,7 @@ async function loadNoisy() {
   const items = [...m.values()].sort((a, b) => b.per_day - a.per_day).slice(0, 12);
   if (!res.some(x => x && !x.error)) { $("noisy").innerHTML = `<span class="muted">${res.some(x => x && x.error) ? "the Pis cannot read the query database yet" : "no answer from the Pis, or they run an older version"}</span>`; return; }
   $("noisy").innerHTML = items.length ? `<table class="ulist"><tr><th>Device</th><th>Keeps asking for</th><th>A day</th><th>What usually causes it</th><th>What to do</th></tr>` +
-    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
+    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button>${rsTag(null, [it.ip])}<br><span class="muted">${esc(it.ip)}</span></td>` +
       `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span> <button type="button" class="linkbtn lkgo" data-d="${esc(it.domain)}">look up</button>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
     : `<span class="ok">No device keeps hammering a blocked name in this period.</span>`;
 }
@@ -1395,6 +1414,7 @@ async function loadThreats() {
     try { const r = await fetch(`${p.base}/api/threats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
   }));
   if (!res.some(Boolean)) { $("threats").innerHTML = `<span class="muted">no answer from the Pis, or they run an older version</span>`; return; }
+  res.forEach(x => addRsn(x && x.ressec));
   const m = new Map();
   res.forEach(x => (x && x.items || []).forEach(it => {
     const k = it.kind + "|" + it.ip + "|" + it.domain, o = m.get(k);
@@ -1404,7 +1424,7 @@ async function loadThreats() {
   const ign = [...new Set(res.flatMap(x => x && x.ignore || []))];
   const admin = PIS.some((p, i) => can("admin", i));
   $("threats").innerHTML = (items.length ? `<table class="ulist"><tr><th>Device</th><th>What it does</th><th>Examples</th><th></th></tr>` +
-    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
+    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button>${rsTag(null, [it.ip])}<br><span class="muted">${esc(it.ip)}</span></td>` +
       `<td><b class="${THREAT_KIND[it.kind] ? THREAT_KIND[it.kind][1] : "warn"}">${THREAT_KIND[it.kind] ? THREAT_KIND[it.kind][0] : esc(it.kind)}</b> ${mitreTags(it.mitre)}<br>${esc(it.why)}</td>` +
       `<td class="muted">${(it.examples || []).slice(0, 3).map(esc).join("<br>")}</td>` +
       `<td>${(it.examples || []).length ? `<button type="button" class="linkbtn lkgo" data-d="${esc(it.examples[0])}">look up</button>` : ""}` +
@@ -1768,7 +1788,15 @@ const SPECIAL = { mozillaCanary: "Firefox's canary domain, which tells Firefox n
                   designatedResolver: "Designated resolvers, which let Windows and Android upgrade to another encrypted resolver" };
 let SEC = [];
 const mitreTags = m => (m || []).map(t => `<a class="tag" href="https://attack.mitre.org/techniques/${esc(t.replace(".", "/"))}/" target="_blank" rel="noopener">${esc(t)}</a>`).join("");
-const devLabel = d => `${esc(d.name || d.vendor || "a device")}<br><span class="muted">${esc((d.ips || [])[0] || "")} · ${esc(d.mac)}${d.vendor && d.name ? " · " + esc(d.vendor) : ""}</span>`;
+// names sent by a linked ResSec Control, shown next to the address wherever a device is listed. They never change Pi-hole.
+let RSN = { macs: {}, ips: {} };
+const addRsn = x => { if (x) { Object.assign(RSN.macs, x.macs || {}); Object.assign(RSN.ips, x.ips || {}); } };
+const rsOf = (mac, ips) => (mac && RSN.macs[mac]) || (ips || []).map(a => RSN.ips[a]).find(Boolean);
+const rsTag = (mac, ips) => {
+  const e = rsOf(mac, ips); if (!e) return "";
+  return ` <b>${esc(e.name)}</b>` + (e.managed ? ` <span class="tag rstag">${e.level ? `managed by ResSec · ${esc(e.level)}` : "managed by ResSec"}</span>` : "");
+};
+const devLabel = d => `${esc(d.name || d.vendor || "a device")}${rsTag(d.mac, d.ips)}<br><span class="muted">${esc((d.ips || [])[0] || "")} · ${esc(d.mac)}${d.vendor && d.name ? " · " + esc(d.vendor) : ""}</span>`;
 async function loadSecurity(now) {
   SEC = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base || !can("admin", i)) return null;
@@ -1777,7 +1805,8 @@ async function loadSecurity(now) {
           return r.ok ? { i, b: await r.json() } : { i, err: "refused" }; } catch (e) { return { i, err: "cannot reach" }; }
   }));
   const ok = SEC.filter(x => x && x.b), first = ok[0];
-  if (!first) { ["sec_host", "sec_net", "sec_dev", "sec_q", "sec_lists", "sec_canary", "sec_scan"].forEach(id => $(id).innerHTML = `<span class="bad">No answer from the Pis.</span>`); return; }
+  if (!first) { ["sec_host", "sec_net", "sec_dev", "sec_q", "sec_lists", "sec_canary", "sec_scan", "sec_link"].forEach(id => $(id).innerHTML = `<span class="bad">No answer from the Pis.</span>`); return; }
+  RSN = { macs: {}, ips: {} }; ok.forEach(x => addRsn(x.b.ressec));
   const piName = x => esc(PIS[x.i].name);
   // the Pi watch: each Pi about itself
   $("sec_host").innerHTML = SEC.filter(Boolean).map(x => {
@@ -1823,8 +1852,9 @@ async function loadSecurity(now) {
   const qs = new Map();
   ok.forEach(x => Object.entries(x.b.quarantine || {}).forEach(([k, v]) => { const o = qs.get(k) || { ...v, client: k, on: [] }; o.on.push(PIS[x.i].short); qs.set(k, o); }));
   $("sec_q").innerHTML = (qs.size ? `<table class="ulist"><tr><th>Device</th><th>Since</th><th>Put in by</th><th>On the Pis</th><th></th></tr>` + [...qs.values()].map(q =>
-    `<tr><td>${esc(q.label || q.client)}<br><span class="muted">${esc(q.client)}</span></td><td>${fmtTime(q.since)}</td><td>${esc(q.by || "")}</td><td>${q.on.map(esc).join(", ")}</td>` +
-    `<td><button type="button" class="linkbtn secqrm" data-ip="${esc((/\(([0-9a-f.:]+)\)$/i.exec(q.label || "") || [])[1] || q.client)}">Let out</button></td></tr>`).join("") + `</table>` :
+    `<tr><td>${esc(q.label || q.client)}${rsTag(q.client, [q.client])}<br><span class="muted">${esc(q.client)}</span></td><td>${fmtTime(q.since)}</td>` +
+    `<td>${esc(q.by || "")}${q.reason ? `<br><span class="muted">${esc(q.reason)}</span>` : ""}${q.ref ? ` <span class="tag">${esc(q.ref)}</span>` : ""}</td><td>${q.on.map(esc).join(", ")}</td>` +
+    `<td><button type="button" class="linkbtn secqrm" data-ip="${esc(q.client)}">Let out</button></td></tr>`).join("") + `</table>` :
     `<div class="muted">No device is in quarantine.</div>`) +
     `<div class="note">Quarantine puts a device into a Pi-hole group of its own, where every name is blocked except the short allow list in the settings below. It stops a device finding its servers by name. It does not stop a device that uses addresses directly or another DNS server, so pull its plug or block it on the router too when it matters.</div>` +
     `<form id="secqform" class="pinform" autocomplete="off"><label>Device address <input type="text" id="secqip" placeholder="192.168.2.40" maxlength="45"></label><button type="submit" class="gbtn">Put in quarantine on every Pi</button></form>`;
@@ -1842,7 +1872,7 @@ async function loadSecurity(now) {
   $("sec_canary").innerHTML = (can_.length ? `<div>Watching ${can_.map(c => `<code>${esc(c)}</code>`).join(", ")}</div>` :
       `<div class="warn">No canary names yet. Add two or three in the settings below, names that sound worth a look to an intruder, such as backup-nas.home or vpn-admin.home.</div>`) +
     (hits.length ? `<table class="ulist"><tr><th>When</th><th>Device</th><th>Name</th><th>Pi</th></tr>` + hits.slice(0, 20).map(h =>
-      `<tr><td>${fmtTime(h.ts)}</td><td><button type="button" class="devlink" data-ip="${esc(h.client)}">${esc(h.client)}</button></td><td class="bad">${esc(h.domain)}</td><td>${esc(h.pi)}</td></tr>`).join("") + `</table>` :
+      `<tr><td>${fmtTime(h.ts)}</td><td><button type="button" class="devlink" data-ip="${esc(h.client)}">${esc(h.client)}</button>${rsTag(null, [h.client])}</td><td class="bad">${esc(h.domain)}</td><td>${esc(h.pi)}</td></tr>`).join("") + `</table>` :
       can_.length ? `<div class="ok">Nobody asked for them in the last 7 days.</div>` : "");
   // the scan, on the Pi that holds the page
   const sc = first.b.scan || {}, st = sc.state || {}, rs = sc.result;
@@ -1850,6 +1880,29 @@ async function loadSecurity(now) {
   $("sec_scan").innerHTML = (st.state === "running" ? `<span class="warn">Scanning…</span>${st.pct != null ? ` <span>${st.pct}%</span>` : ""} <span class="muted">${esc(st.note || "")}</span>` :
       st.state ? `<span class="${st.state === "done" ? "ok" : "bad"}">${esc(SCAN_STATE[st.state] || st.state)}</span> <span>${st.finished ? fmtTime(st.finished) : ""}</span> <span class="muted">${esc(st.note || "")}</span>` :
       `<span class="muted">No scan yet.</span>`) + (rs && rs.hosts ? ` <button type="button" class="linkbtn" id="secscanres">Show the results</button>` : "") + `<div id="secscanbox"></div>`;
+  // linked systems: the link tokens of each Pi and its certificate's fingerprint
+  const linked = ok.length > 1 && first.b.pair && ok.every(x => x.b.pair === first.b.pair);
+  const allIds = new Map();
+  ok.forEach(x => ((x.b.link || {}).tokens || []).forEach(tk => { const o = allIds.get(tk.id) || { tk, on: [] }; o.on.push(x.i); allIds.set(tk.id, o); }));
+  $("sec_link").innerHTML = SEC.filter(Boolean).map(x => {
+    if (x.err) return `<div><b>${piName(x)}</b> <span class="bad">${esc(x.err)}</span></div>`;
+    const L = x.b.link;
+    if (!L) return `<div><b>${piName(x)}</b> <span class="warn">an older version, update this Pi</span></div>`;
+    const head = `<div><b>${piName(x)}</b> ` + (L.https ? `<span class="ok">HTTPS</span> <span>Certificate fingerprint, SHA-256:</span> <code class="notr">${esc(L.fingerprint)}</code> ` +
+      `<button type="button" class="linkbtn lkcopy" data-v="${esc(L.fingerprint)}">Copy</button>` :
+      `<span class="warn">Switch on HTTPS first, under Settings. The link API answers only over HTTPS.</span>`) + `</div>`;
+    const rows = (L.tokens || []).map(tk => {
+      const missing = linked ? ok.filter(y => y.i !== x.i && !(allIds.get(tk.id) || { on: [] }).on.includes(y.i)) : [];
+      return `<tr><td>${esc(tk.name)}<br><span class="muted notr">${esc(tk.fp)}</span></td><td>${tk.scopes.map(s => `<code class="notr">${esc(s)}</code>`).join(" ")}</td>` +
+        `<td>${tk.sources.length ? tk.sources.map(esc).join("<br>") : `<span class="muted">any address</span>`}</td>` +
+        `<td>${tk.expires ? (tk.expired ? `<span class="bad">ended ${fmtDay(tk.expires)}</span>` : fmtDay(tk.expires)) : `<span class="muted">no end</span>`}</td>` +
+        `<td>${tk.last_used ? `${fmtTime(tk.last_used)}<br><span class="muted">${esc(tk.last_ip || "")}</span>` : `<span class="muted">not used yet</span>`}</td>` +
+        `<td><button type="button" class="linkbtn lkdel" data-i="${x.i}" data-id="${esc(tk.id)}" data-n="${esc(tk.name)}">Withdraw</button>` +
+        missing.map(y => ` <button type="button" class="linkbtn lkdup" data-from="${x.i}" data-to="${y.i}" data-id="${esc(tk.id)}" data-n="${esc(tk.name)}">Copy to ${esc(PIS[y.i].name)}</button>`).join("") + `</td></tr>`;
+    }).join("");
+    return head + (rows ? `<table class="ulist"><tr><th>Token</th><th>Scopes</th><th>From</th><th>Ends</th><th>Last used</th><th></th></tr>${rows}</table>` :
+      `<div class="muted">No link tokens on this Pi.</div>`);
+  }).join("") + (ok.length > 1 && !linked ? `<div class="muted">Link the Pis below to copy a token from one Pi to the other, so a linked system can use one token for both.</div>` : "");
   if ((sc.conf || {}).targets) { $("sc_nets").value = sc.conf.targets.join("\n"); $("sc_ports").value = String(sc.conf.ports || 300); $("sc_vulners").checked = !!sc.conf.vulners; }
   // the settings, from the first Pi
   const se = first.b.settings;
@@ -1922,6 +1975,40 @@ $("secpanel").addEventListener("click", async e => {
     await postBoth("/api/security", { op: t.classList.contains("secbign") ? "bypass-ignore" : "bypass-watch", mac: t.dataset.mac });
     loadSecurity();
   } else if (t.id === "secscanres") showScan();
+  else if (t.classList.contains("lkcopy")) {
+    try { await navigator.clipboard.writeText(t.dataset.v); notice("Copied.", "ok"); } catch (err) { notice("Select it and copy it by hand.", "bad"); }
+  } else if (t.classList.contains("lkdel")) {
+    const i = +t.dataset.i;
+    if (!confirm(`Withdraw the link token ${t.dataset.n} on ${PIS[i].name}? A system that uses it is refused from now on.`)) return;
+    const r = await api(i, "/api/security", { op: "link-withdraw", id: t.dataset.id }); if (!r) return;
+    const b = await r.json().catch(() => ({}));
+    notice(r.ok ? `Withdrawn on ${PIS[i].name}.` : b.error || "refused", r.ok ? "ok" : "bad");
+    loadSecurity();
+  } else if (t.classList.contains("lkdup")) {
+    const from = +t.dataset.from, to = +t.dataset.to;
+    if (!confirm(`Copy the link token ${t.dataset.n} from ${PIS[from].name} to ${PIS[to].name}? The same token then works on both, with the same scopes, addresses and end date.`)) return;
+    const r = await api(from, "/api/security", { op: "link-export", id: t.dataset.id }); if (!r) return;
+    const b = await r.json().catch(() => ({}));
+    if (!r.ok) { notice(b.error || "refused", "bad"); return; }
+    const r2 = await api(to, "/api/security", { op: "link-import", token: b.token, source: PIS[from].name }); if (!r2) return;
+    const b2 = await r2.json().catch(() => ({}));
+    notice(r2.ok ? `Copied to ${PIS[to].name}.` : b2.error || "refused", r2.ok ? "ok" : "bad");
+    loadSecurity();
+  }
+});
+$("linkform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const i = repPi(); if (i == null) return;
+  const scopes = ["read", "names", "evidence", "quarantine"].filter(s => $("lk_s_" + s).checked);
+  const d = $("lk_exp").value, expires = d ? Math.floor(new Date(d + "T23:59:59").getTime() / 1000) : null;
+  const r = await api(i, "/api/security", { op: "link-create", name: $("lk_name").value.trim(), scopes, sources: lineList("lk_src"), expires }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  if (!r.ok) { $("lk_msg").innerHTML = `<span class="bad">${esc(b.error || "refused")}</span>`; return; }
+  $("lk_msg").innerHTML = `<span class="ok">Made on ${esc(PIS[i].name)}.</span> <span>Copy the token now. It is shown only this once.</span>` +
+    `<code class="lkonce notr">${esc(b.token)}</code><button type="button" class="linkbtn lkcopy" data-v="${esc(b.token)}">Copy the token</button>` +
+    ` <span class="muted">Give ResSec Control this Pi's address, the token and the certificate fingerprint shown above.</span>`;
+  $("lk_name").value = ""; $("lk_src").value = ""; $("lk_exp").value = "";
+  loadSecurity();
 });
 $("secpanel").addEventListener("submit", e => {
   if (e.target.id !== "secqform") return;

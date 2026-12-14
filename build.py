@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "34", "2026-12-14"
+VERSION, DATE = "35", "2026-12-14"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # the translations are made from i18n/strings.py first
 import subprocess as _sp  # noqa: E402
@@ -164,6 +164,11 @@ touch "$D/audit/audit.jsonl"
 chown nobody:nogroup "$D/audit" "$D/audit/audit.jsonl"
 chmod 700 "$D/audit"
 chmod 600 "$D/audit/audit.jsonl"
+# the SIEM's JSON lines file and the findings a linked system reads, both written by the web service
+mkdir -p "$D/events" "$D/findings"
+chown nobody:nogroup "$D/events" "$D/findings"
+chmod 755 "$D/events"
+chmod 750 "$D/findings"
 # machine specific settings that only the installer may change (never the web page)
 printf '{{"pihole_container": "%s"}}\\n' "$PHC" > "$D/local.json"
 chown root:root "$D/local.json"
@@ -176,7 +181,7 @@ files = block("/usr/local/lib/dnspairwatch/common.sh", src("bin/common.sh"), "DP
 files += block("/usr/local/lib/dnspairwatch/dpw_sec.py", src("bin/dpw_sec.py"), "DPW_SEC")
 # the Python modules the services share, each written from its own heredoc
 MODULES = ["dpw_watch", "dpw_backup", "dpw_qr", "dpw_pdf", "dpw_report", "dpw_maint", "dpw_cfg", "dpw_mqtt", "dpw_threat", "dpw_fleet", "dpw_acme",
-           "dpw_guard", "dpw_secview", "dpw_siem", "dpw_respond", "dpw_scan"]
+           "dpw_guard", "dpw_secview", "dpw_siem", "dpw_respond", "dpw_scan", "dpw_link"]
 for m in MODULES:
     if os.path.exists(os.path.join(SRC, "bin", m + ".py")):
         files += block(f"/usr/local/lib/dnspairwatch/{m}.py", src(f"bin/{m}.py"), m.upper() + "_PY_EOF")

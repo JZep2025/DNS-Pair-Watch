@@ -46,6 +46,13 @@ def seed_security(base, now):
     json.dump({"aa:bb:cc:00:00:09": {"label": "old-laptop (192.168.2.40)", "since": now - 7200, "by": "john", "allow": []}},
               open(os.path.join(base, "quarantine.json"), "w"))
     json.dump({"canaries": ["backup-nas.home"]}, open(os.path.join(base, "conf", "guard.json"), "w"))
+    # a link token and the names a linked ResSec Control sent, so the Linked systems block and the name marks show
+    json.dump({"0a1b2c3d": {"name": "ResSec on NAS", "scopes": ["read", "names", "evidence", "quarantine"], "expires": None,
+                            "sources": ["192.168.2.10/32"], "hash": "ab" * 32, "created": now - 86400, "by": "admin",
+                            "last_used": now - 120, "last_ip": "192.168.2.10"}}, open(os.path.join(base, "auth", "link_tokens.json"), "w"))
+    json.dump({"ts": now, "by": "ResSec on NAS", "devices": [{"macs": ["aa:bb:cc:00:00:02"], "ips": [], "name": "living room TV",
+                                                             "owner": "John", "platform": "tvos", "managed": True, "level": "enhanced",
+                                                             "target_met": True}]}, open(os.path.join(base, "conf", "ressec_names.json"), "w"))
     os.makedirs(os.path.join(base, "scan"))
     json.dump({"state": "done", "started": now - 900, "finished": now - 300, "note": "12 devices answered, 2 findings", "findings": 2},
               open(os.path.join(base, "scan", "state.json"), "w"))

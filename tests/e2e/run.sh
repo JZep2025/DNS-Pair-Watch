@@ -132,6 +132,84 @@ for _ in $(seq 1 90); do sleep 10; grep -qE '"state": "(done|failed|refused)"' /
 cat /var/lib/dnspairwatch/scan/state.json; echo
 check "the scan finds Pi-hole's own ports" python3 -c "import json; r=json.load(open('/var/lib/dnspairwatch/scan/result.json')); h=[x for x in r['hosts'] if x['ip']=='$ME']; ports={p['port'] for p in h[0]['ports']}; print(ports); assert 53 in ports or 80 in ports, r"
 
+step "Linking ResSec Control"
+# the link API gives no answer at all over plain HTTP: curl sees an empty reply
+check "no answer from the link API over plain HTTP" sh -c "curl -sS -m 5 -o /dev/null $URL/api/link/v1/info 2>/dev/null; [ \$? -eq 52 ]"
+curl -fsS -H "$A" "$URL/api/config" | python3 -c 'import json,sys; c=json.load(sys.stdin); c.pop("tls",None); c.pop("serving",None); c["https"]=True; print(json.dumps(c))' > /tmp/cfg-https.json
+curl -fsS -X POST -H 'Content-Type: application/json' -H "$A" --data @/tmp/cfg-https.json "$URL/api/config" > /dev/null
+HURL="https://127.0.0.1:8099"
+for _ in $(seq 1 30); do sleep 2; curl -fsSk "$HURL/version.json" > /dev/null 2>&1 && break; done
+check "the dashboard now answers over HTTPS" curl -fsSk "$HURL/version.json"
+hj() { curl -sSk -H "Content-Type: application/json" "$@"; }
+FPR=$(hj -H "$A" "$HURL/api/security" | j 'd["link"]["fingerprint"]')
+REAL=$(openssl s_client -connect 127.0.0.1:8099 </dev/null 2>/dev/null | openssl x509 -outform DER | sha256sum | cut -d' ' -f1)
+check "the Security page shows the served certificate's SHA-256 fingerprint ($FPR)" test "$FPR" = "$REAL"
+LT=$(hj -X POST -H "$A" -d '{"op":"link-create","name":"ResSec e2e","scopes":["read","names","evidence","quarantine"],"sources":["127.0.0.1"]}' "$HURL/api/security" | j 'd["token"]')
+check "a link token is made and shown once" sh -c "echo '$LT' | grep -qE '^dpwl_[A-Za-z0-9_-]{40}$' && ! grep -q '$LT' /var/lib/dnspairwatch/auth/link_tokens.json"
+L="Authorization: Bearer $LT"
+check "GET /info with the token" sh -c "curl -fsSk -H '$L' $HURL/api/link/v1/info | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d[\"product\"] == \"DNS Pair Watch\" and d[\"api\"] == 1 and d[\"token\"] == \"ResSec e2e\", d'"
+check "a session does not open the link API" sh -c "[ \"\$(curl -sSk -o /dev/null -w '%{http_code}' -H '$A' $HURL/api/link/v1/info)\" = 401 ]"
+check "the token opens nothing else" sh -c "[ \"\$(curl -sSk -o /dev/null -w '%{http_code}' -H '$L' $HURL/api/security)\" = 401 ]"
+# a device of its own: a network namespace behind a veth pair, with a MAC address we know
+DMAC=02:00:00:e2:e2:02
+ip netns add dpwdev
+ip link add dpwh type veth peer name dpwd
+ip link set dpwd netns dpwdev
+ip addr add 10.200.0.1/24 dev dpwh && ip link set dpwh up
+DEV="ip netns exec dpwdev"
+$DEV ip link set dpwd address $DMAC
+$DEV ip addr add 10.200.0.2/24 dev dpwd
+$DEV ip link set dpwd up
+$DEV ip link set lo up
+check "the test device reaches Pi-hole" sh -c "$DEV dig +time=3 @10.200.0.1 example.com | grep -q 'status: NOERROR'"
+python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick > /dev/null
+check "the Pi watch knows the device's address from the neighbour table" python3 -c "import json; d=json.load(open('$G')); assert '10.200.0.2' in d['neigh'].get('$DMAC', []), d['neigh']"
+check "POST /names" sh -c "curl -sSk -H 'Content-Type: application/json' -X POST -H '$L' -d '{\"devices\":[{\"macs\":[\"$DMAC\"],\"ips\":[],\"name\":\"e2e-laptop\",\"managed\":true,\"level\":\"enhanced\"}]}' $HURL/api/link/v1/names | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d == {\"ok\": True, \"matched\": 1}, d'"
+check "GET /devices lists it with its state and the name from ResSec" sh -c "curl -fsSk -H '$L' $HURL/api/link/v1/devices | python3 -c 'import json,sys; d=[x for x in json.load(sys.stdin)[\"devices\"] if x[\"mac\"] == \"$DMAC\"]; assert d and d[0][\"ip\"] == \"10.200.0.2\" and d[0][\"label\"] == \"e2e-laptop\" and d[0][\"state\"] in (\"ok\", \"new\", \"never\"), d'"
+before=$(gsnap)
+code=$(hj -o /tmp/lq.json -w '%{http_code}' -X POST -H "$L" -d "{\"op\":\"add\",\"client\":\"$DMAC\",\"label\":\"e2e-laptop\",\"allow\":[\"*.example.com\"],\"by\":\"e2e\",\"reason\":\"end to end test\",\"ref\":\"e2e:1\"}" "$HURL/api/link/v1/quarantine")
+cat /tmp/lq.json; echo
+check "POST /quarantine by MAC address is accepted" test "$code" = 202
+for _ in $(seq 1 30); do sleep 2; curl -fsSk -H "$L" "$HURL/api/link/v1/quarantine" | grep -q "$DMAC" && break; done
+check "GET /quarantine lists it, put in by e2e (ResSec)" sh -c "curl -fsSk -H '$L' $HURL/api/link/v1/quarantine | python3 -c 'import json,sys; c=json.load(sys.stdin)[\"clients\"]; assert c and c[0][\"client\"] == \"$DMAC\" and c[0][\"by\"] == \"e2e (ResSec)\" and c[0][\"reason\"] == \"end to end test\", c'"
+check "its address and its MAC address both have an entry in the quarantine group" sh -c "pihole-FTL sqlite3 /etc/pihole/gravity.db \"select c.ip from client c join client_by_group b on b.client_id = c.id join \\\"group\\\" g on g.id = b.group_id where g.name = 'dpw_quarantine'\" | tee /dev/stderr | grep -q '10.200.0.2' && pihole-FTL sqlite3 /etc/pihole/gravity.db \"select ip from client\" | grep -q '$DMAC'"
+check "*.example.com is a regex allow entry" sh -c "pihole-FTL sqlite3 /etc/pihole/gravity.db \"select domain from domainlist where type = 2\" | tee /dev/stderr | grep -qF '(^|\\.)example\\.com\$'"
+sleep 3
+check "in quarantine, www.example.com is still answered" sh -c "$DEV dig +short +time=3 @10.200.0.1 www.example.com | tee /dev/stderr | grep -E '^[0-9]' | grep -qvE '^0\.0\.0\.0$'"
+check "and so is example.com itself" sh -c "$DEV dig +short +time=3 @10.200.0.1 example.com | grep -E '^[0-9]' | grep -qvE '^0\.0\.0\.0$'"
+check "another name is blocked" sh -c "$DEV dig +short +time=3 @10.200.0.1 en.wikipedia.org | tee /dev/stderr | grep -q '^0\.0\.0\.0$'"
+check "this Pi itself is not affected" sh -c "dig +short +time=3 @127.0.0.1 en.wikipedia.org | grep -E '^[0-9]' | grep -qvE '^0\.0\.0\.0$'"
+check "the audit trail names the token and the reason" sh -c "grep '\"link.quarantine\"' /var/lib/dnspairwatch/audit/audit.jsonl | grep 'link:ResSec e2e' | grep -q 'e2e:1'"
+# the device moves to another address: the Pi watch follows it
+$DEV ip addr add 10.200.0.3/24 dev dpwd
+$DEV ip addr del 10.200.0.2/24 dev dpwd
+$DEV dig +time=2 -b 10.200.0.3 @10.200.0.1 example.org > /dev/null 2>&1
+python3 /usr/local/lib/dnspairwatch/dpw_guard.py tick > /dev/null
+check "the quarantine follows the device to its new address" sh -c "pihole-FTL sqlite3 /etc/pihole/gravity.db \"select ip from client\" | grep -q '10.200.0.3'"
+sleep 3
+check "and blocks it there" sh -c "$DEV dig +short +time=3 @10.200.0.1 en.wikipedia.org | grep -q '^0\.0\.0\.0$'"
+now=$(date +%s)
+code=$(curl -sSk -o /tmp/lev.zip -D /tmp/lev.h -w '%{http_code}' -H "$L" "$HURL/api/link/v1/evidence?client=$DMAC&from=$((now - 3600))&to=$((now + 60))")
+check "GET /evidence by MAC address, with the zip's SHA-256 in its header" sh -c "[ $code = 200 ] && grep -i '^x-evidence-sha256:' /tmp/lev.h | tr -d '\r' | grep -qi \"\$(sha256sum < /tmp/lev.zip | cut -d' ' -f1)\" && python3 -c 'import zipfile; z=zipfile.ZipFile(\"/tmp/lev.zip\"); assert {\"queries.csv\", \"manifest.json\"} <= set(z.namelist())'"
+for _ in $(seq 1 12); do curl -fsSk -H "$L" "$HURL/api/link/v1/findings?since=0" | grep -q '"canary"' && break; sleep 10; done
+check "GET /findings holds the canary alert with its syslog key" sh -c "curl -fsSk -H '$L' '$HURL/api/link/v1/findings?since=0&limit=1000' | python3 -c 'import json,sys; d=json.load(sys.stdin); f=[x for x in d[\"findings\"] if x[\"kind\"] == \"canary\"]; assert f and f[0][\"key\"].startswith(\"canary:\") and f[0][\"client_ip\"] and isinstance(d[\"next\"], int), d'"
+code=$(hj -o /tmp/lq.json -w '%{http_code}' -X POST -H "$L" -d "{\"op\":\"remove\",\"client\":\"$DMAC\"}" "$HURL/api/link/v1/quarantine")
+check "POST /quarantine remove is accepted" test "$code" = 202
+for _ in $(seq 1 30); do sleep 2; curl -fsSk -H "$L" "$HURL/api/link/v1/quarantine" | grep -q "$DMAC" || break; done
+sleep 3
+check "let out, names are answered again" sh -c "$DEV dig +short +time=3 @10.200.0.1 en.wikipedia.org | tee /dev/stderr | grep -E '^[0-9]' | grep -qvE '^0\.0\.0\.0$'"
+after=$(gsnap)
+check "Pi-hole's groups, clients and rules are exactly as before the link quarantine" test "$before" = "$after"
+TID=$(hj -H "$A" "$HURL/api/security" | j '[t["id"] for t in d["link"]["tokens"] if t["name"] == "ResSec e2e"][0]')
+hj -X POST -H "$A" -d "{\"op\":\"link-withdraw\",\"id\":\"$TID\"}" "$HURL/api/security" > /dev/null
+check "a withdrawn token is refused" sh -c "[ \"\$(curl -sSk -o /dev/null -w '%{http_code}' -H '$L' $HURL/api/link/v1/info)\" = 401 ]"
+ip netns del dpwdev 2>/dev/null; ip link del dpwh 2>/dev/null
+# back to plain HTTP for the steps that follow
+hj -H "$A" "$HURL/api/config" | python3 -c 'import json,sys; c=json.load(sys.stdin); c.pop("tls",None); c.pop("serving",None); c["https"]=False; print(json.dumps(c))' > /tmp/cfg-http.json
+hj -X POST -H "$A" --data @/tmp/cfg-http.json "$HURL/api/config" > /dev/null
+for _ in $(seq 1 30); do sleep 2; curl -fsS "$URL/version.json" > /dev/null 2>&1 && break; done
+check "plain HTTP again" curl -fsS "$URL/version.json"
+
 step "Install again: everything stays"
 users_before=$(md5sum < /var/lib/dnspairwatch/auth/users.json)
 DPW_PI1_IP="$ME" timeout 900 bash install.sh > /tmp/install2.log 2>&1; code=$?

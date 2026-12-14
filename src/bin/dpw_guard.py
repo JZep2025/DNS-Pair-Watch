@@ -521,6 +521,103 @@ def pihole_devices(phdir):
     return out
 
 
+def neighbours():
+    """Every MAC address in this Pi's neighbour tables (ARP for IPv4, NDP for IPv6) with its addresses. Read on every
+    tick, which costs nothing: it is the table the kernel already keeps."""
+    out = {}
+    try:
+        for e in json.loads(sh(["ip", "-j", "neigh", "show"]) or "[]"):
+            mac, ip = (e.get("lladdr") or "").lower(), e.get("dst") or ""
+            if not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) or mac == "00:00:00:00:00:00":
+                continue
+            if set(e.get("state") or []) & {"FAILED", "INCOMPLETE"}:
+                continue
+            try:
+                a = ipaddress.ip_address(ip)
+            except ValueError:
+                continue
+            if a.is_link_local or a.is_multicast:
+                continue
+            out.setdefault(mac, [])
+            if ip not in out[mac] and len(out[mac]) < 8:
+                out[mac].append(ip)
+    except ValueError:
+        pass
+    return out
+
+
+def leases(phdir):
+    """Pi-hole's DHCP leases, when Pi-hole is the DHCP server: {mac: {ip, name, expires}}."""
+    out = {}
+    try:
+        with open(os.path.join(phdir, "dhcp.leases")) as f:
+            for line in f:
+                p = line.split()
+                if len(p) < 4 or not re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", p[1].lower()):
+                    continue
+                try:
+                    ipaddress.ip_address(p[2])
+                except ValueError:
+                    continue
+                out[p[1].lower()] = {"ip": p[2], "name": "" if p[3] == "*" else p[3][:64], "expires": int(p[0]) if p[0].isdigit() else 0}
+    except OSError:
+        pass
+    return out
+
+
+def addresses_by_mac(res):
+    """Every IP address this Pi knows for each MAC address, from Pi-hole's network table, the sweep, the neighbour
+    tables and the DHCP leases."""
+    out = {}
+    for mac, d in (res.get("devices") or {}).items():
+        out.setdefault(mac, set()).update(d.get("ips") or [])
+    for mac, p in (res.get("present") or {}).items():
+        if p.get("ip"):
+            out.setdefault(mac, set()).add(p["ip"])
+    for mac, ips in (res.get("neigh") or {}).items():
+        out.setdefault(mac, set()).update(ips)
+    for mac, le in (res.get("leases") or {}).items():
+        out.setdefault(mac, set()).add(le["ip"])
+    return {m: sorted(v) for m, v in out.items()}
+
+
+def _busy(now):
+    for name in ("www/action.json", "www/gravity.json"):
+        s = load(os.path.join(BASE, name), {})
+        if s.get("state") in ("running", "queued") and now - s.get("started", 0) < 2700:
+            return True
+    return os.path.exists(os.path.join(BASE, "spool", "action.request")) or os.path.exists(os.path.join(BASE, "spool", "gravity.request"))
+
+
+def quarantine_work(res, now):
+    """Quarantine requests from a linked system that arrived while the Pi was busy, then keeps every device that is in
+    quarantine by its MAC address in quarantine on whatever addresses it has now. Never while gravity or a task runs,
+    because gravity rebuilds the database those changes go into."""
+    if _busy(now):
+        return []
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    import dpw_respond
+    notes = []
+    qdir = os.path.join(BASE, "spool", "link-q")
+    for p in sorted(glob.glob(os.path.join(qdir, "*.json")))[:20]:
+        try:
+            with open(p) as f:
+                raw = f.read(200000)
+            os.remove(p)
+            r = json.loads(dpw_respond.run(raw, only=("q-add", "q-remove")))
+            notes.append(("from the link queue: " + str(r.get("note", "")), bool(r.get("ok"))))
+        except (OSError, ValueError, KeyError):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+    if load(os.path.join(BASE, "quarantine.json"), {}):
+        ok, note = dpw_respond.quarantine_follow(addresses_by_mac(res))
+        if note:
+            notes.append((note, ok))
+    return notes
+
+
 def ev(kind, sub, text, key="", ts=None, alert=True, detail=None):
     return {"kind": kind, "sub": sub, "text": text, "key": key or f"{sub}:{text[:60]}", "ts": int(ts or time.time()),
             "mitre": MITRE.get(sub, []), "alert": alert, "detail": detail or {}}
@@ -566,10 +663,16 @@ def tick(now=None):
            "present": st.get("present", {}), "devices": pihole_devices(phdir),
            "pihole": {"dhcp_active": ph["dhcp_active"], "special": ph["special"], "upstreams": ph["upstreams"],
                       "adlists_fp": fp(ph["adlists"]) if ph["adlists"] is not None else None},
-           "ssh_sources": len(st.get("ssh_known", []))}
+           "ssh_sources": len(st.get("ssh_known", [])), "neigh": neighbours(), "leases": leases(phdir)}
     st.setdefault("baseline", int(now))
     save(STATE, st, 0o600)
     save(OUT, res, 0o644)
+    try:
+        for note, ok in quarantine_work(res, now):
+            subprocess.run([sys.executable, os.path.join(os.path.dirname(os.path.abspath(__file__)), "dpw_sec.py"), "audit",
+                            "quarantine.follow", "ok" if ok else "failed", "system", note[:280]], timeout=30)
+    except Exception:
+        pass                       # the watch itself must never stop because of the quarantine
     return res
 
 

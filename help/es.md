@@ -436,6 +436,8 @@ Pulse una vez **Vincular las Pi**. Las Pi comparten entonces una clave que solo 
 
 **Quarantine**, junto a un dispositivo de estas listas, junto a un hallazgo sospechoso o para cualquier dirección que escriba, pone el dispositivo en un grupo de Pi-hole propio en cada Pi. Cada nombre que pida queda bloqueado, salvo una breve allowlist en los ajustes, por ejemplo el servidor de actualizaciones de su antivirus. **Liberar** lo devuelve exactamente a los grupos en los que estaba. Quarantine impide que un dispositivo encuentre sus servidores por nombre. No detiene a un dispositivo que usa direcciones directamente u otro servidor DNS, así que desenchúfelo o bloquéelo también en el router cuando importe. Las Pi, la dirección compartida y el router no se pueden poner en quarantine, y la desinstalación libera antes cada dispositivo.
 
+Una entrada de la Allowlist que empieza por `*.`, como `*.push.apple.com`, deja pasar el nombre y todos los nombres que cuelgan de él. Un dispositivo en Quarantine queda atrapado en cada dirección que las Pi conocen para su dirección MAC, y sigue atrapado cuando recibe una dirección nueva, porque cada Pi lo comprueba cada dos minutos.
+
 ### Blocklists de Threat Intelligence
 
 Una pulsación añade una lista mantenida a cada Pi y actualiza gravity. Los Threat Intelligence Feeds de HaGeZi reúnen las fuentes de abuse.ch, de phishing, estafas y malware en una lista: mini sirve para una Pi 3 o una Zero 2 W, medium es la opción habitual, full necesita una Pi 4 o 5. Elija una, se incluyen entre sí. La lista de servidores DNS cifrados (DoH, DoT, DoQ) impide que los dispositivos se salten Pi-hole con su propio DNS cifrado. Pi-hole sigue respondiendo mientras se reconstruye gravity.
@@ -455,6 +457,25 @@ Elija un dispositivo y hasta 31 días y pulse **Descargar las pruebas**. El zip 
 ### Vulnerability scan
 
 Solo para sus propias redes. Indique las redes que escanear, o déjelo vacío para las redes de la Pi, elija cuántos puertos y marque la casilla que confirma que estas redes y cada dispositivo en ellas son suyos, o que tiene el permiso por escrito del propietario. En una oficina, consiga antes ese permiso por escrito. Escanear redes o dispositivos que no son suyos o que no administra es ilegal en muchos países. El escaneo usa nmap, lo instala la primera vez y se limita a rangos privados, nada más amplio que una /20 y 4096 direcciones a la vez, a un ritmo suave. Lista los puertos abiertos arriesgados en una red doméstica o de oficina, como Telnet, SMB, RDP, VNC, una API de Docker abierta o un dispositivo que responde al DNS por sí mismo. Con la casilla CVE marcada, el script vulners de nmap busca también vulnerabilidades conocidas de las versiones encontradas, lo que envía nombres de producto y versiones a vulners.com.
+
+## Vincular ResSec Control {#ressec}
+
+ResSec Control, el producto de Resilience Guard para la postura de seguridad, puede leer lo que ven las Pi y actuar sobre ello mediante la link API. Lee los dispositivos y los hallazgos, envía nombres para los dispositivos, descarga la exportación de pruebas de un dispositivo, y pone un dispositivo en Quarantine o lo saca. La link API solo responde por HTTPS, en el puerto y con el certificado del Dashboard, y solo a un token de enlace. Un token de enlace no abre nada más en la Pi, y un usuario que ha iniciado sesión no puede usar la link API.
+
+1. Active HTTPS en **Ajustes**, vea [HTTPS](#https). Sin HTTPS la link API no responde en absoluto.
+2. En **Seguridad**, en **Sistemas vinculados**, dé al token un nombre como `ResSec on NAS`, deje marcados los cuatro scopes e indique la dirección del NAS donde funciona ResSec Control, por ejemplo `192.168.2.10`, para que el token solo sirva desde esa dirección. La fecha de fin es opcional.
+3. Pulse **Crear el token** y cópielo. Solo se muestra esta vez, y la Pi solo guarda su huella. Si se pierde, retírelo y cree otro.
+4. Dé a ResSec Control la dirección de la Pi, el token y la huella del certificado que aparece junto al nombre de la Pi. ResSec compara esa huella con el certificado que lee y no envía nada si no coinciden.
+5. Con las Pi vinculadas, pulse **Copiar a** junto al token, para que el mismo token sirva también en la otra Pi.
+
+Lo que permite cada scope:
+
+- `read`: los dispositivos con su estado, los hallazgos y alertas, y los dispositivos en Quarantine.
+- `names`: enviar los nombres, propietarios y niveles de protección que ResSec lleva para los dispositivos. Las Pi muestran el nombre junto a la dirección con la marca **gestionado por ResSec** y nunca cambian Pi-hole por ello.
+- `evidence`: descargar la exportación de pruebas de un dispositivo de hasta 31 días, el mismo zip que **Descargar las pruebas**. El audit trail nombra el token.
+- `quarantine`: poner un dispositivo en Quarantine y sacarlo. La Allowlist de ResSec se suma a la de los ajustes, y la lista muestra quién lo pidió y por qué, por ejemplo by john (ResSec).
+
+**Retirar** detiene un token al momento. Cada token creado, cada Quarantine mediante un token, cada petición rechazada y cada retirada va al audit trail con el nombre del token. Un token puede hacer 60 peticiones por minuto.
 
 ## HTTPS y la autoridad de certificación privada {#https}
 

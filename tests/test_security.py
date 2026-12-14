@@ -134,6 +134,68 @@ class Quarantine(Base):
         self.assertEqual(r.main(["x", json.dumps({"op": "q-release-all"})]), 0)
         self.assertEqual(r.load_q(), {})
 
+    def test_mac_with_its_addresses_names_below_a_domain_and_following(self):
+        """Version 35: a device named by its MAC address is caught on every address the Pi knows for it, an allow entry
+        *.example.com becomes a regex for the name and every name below it, and the quarantine follows a new address."""
+        import re
+        r = mod("dpw_respond")
+        con = self.gdb()
+        con.execute("insert into client (ip, comment) values ('192.168.2.60', 'phone')")
+        cid = con.execute("select id from client where ip = '192.168.2.60'").fetchone()[0]
+        con.execute("insert into client_by_group values (?, 1)", (cid,))       # Default and kids
+        con.commit()
+        con.close()
+        before = self.snapshot()
+        mac = "3a:1f:00:12:ab:cd"
+        out = json.loads(r.run(json.dumps({"op": "q-add", "client": mac, "ips": ["192.168.2.60", "fd00::60", "bad; drop"], "label": "studio-mac",
+                                           "allow": ["*.push.apple.com", "gdmf.apple.com", "*.bad name"], "by": "john (ResSec)",
+                                           "reason": "canary name asked", "ref": "alert:42", "via": "ResSec on NAS"})))
+        self.assertTrue(out["ok"], out)
+        con = self.gdb()
+        gid = con.execute('select id from "group" where name = ?', (r.GROUP,)).fetchone()[0]
+        for ident in (mac, "192.168.2.60", "fd00::60"):
+            c = con.execute("select id from client where ip = ?", (ident,)).fetchone()
+            self.assertIsNotNone(c, ident)
+            self.assertEqual(con.execute("select group_id from client_by_group where client_id = ?", (c[0],)).fetchall(), [(gid,)], ident)
+        self.assertIsNone(con.execute("select id from client where ip like 'bad%'").fetchone())
+        rx = con.execute("select id, domain from domainlist where type = 2").fetchall()
+        self.assertEqual([d for _, d in rx], [r"(^|\.)push\.apple\.com$"])
+        self.assertEqual(con.execute("select group_id from domainlist_by_group where domainlist_id = ?", (rx[0][0],)).fetchall(), [(gid,)])
+        self.assertIsNone(con.execute("select id from domainlist where domain like '%bad%'").fetchone())
+        con.close()
+        pat = re.compile(r"(^|\.)push\.apple\.com$")
+        self.assertTrue(all(pat.search(n) for n in ("push.apple.com", "a.b.push.apple.com")))
+        self.assertFalse(any(pat.search(n) for n in ("xpush.apple.com", "push.apple.com.evil")))
+        item = r.load_q()[mac]
+        self.assertEqual((item["by"], item["reason"], item["ref"], item["via"]), ("john (ResSec)", "canary name asked", "alert:42", "ResSec on NAS"))
+        # the device moves from .60 to .61: .60 gets its own groups back, .61 is caught
+        ok, note = r.quarantine_follow({mac: ["192.168.2.61", "fd00::60"], "aa:aa:aa:aa:aa:aa": ["192.168.2.9"]})
+        self.assertTrue(ok, note)
+        self.assertIn("+192.168.2.61", note)
+        con = self.gdb()
+        self.assertEqual(sorted(g for (g,) in con.execute("select group_id from client_by_group where client_id = ?", (cid,))), [0, 1])
+        c61 = con.execute("select id from client where ip = '192.168.2.61'").fetchone()[0]
+        self.assertEqual(con.execute("select group_id from client_by_group where client_id = ?", (c61,)).fetchall(), [(gid,)])
+        con.close()
+        self.assertEqual(r.quarantine_follow({mac: ["192.168.2.61", "fd00::60"]}), (True, ""), "nothing changed, nothing done")
+        self.assertTrue(r.quarantine_remove(mac)[0])
+        self.assertEqual(self.snapshot(), before)
+        # requests from the link queue may only put in quarantine or let out
+        self.assertFalse(json.loads(r.run(json.dumps({"op": "list-add", "list": "tif"}), only=("q-add", "q-remove")))["ok"])
+        self.assertFalse(json.loads(r.run("not json", only=("q-add",)))["ok"])
+
+    def test_record_from_before_version_35_still_lets_out(self):
+        r = mod("dpw_respond")
+        before = self.snapshot()
+        self.assertTrue(r.quarantine_add("aa:bb:cc:dd:ee:09", "old", [], "john")[0])
+        q = r.load_q()
+        c = q["aa:bb:cc:dd:ee:09"]["undo"].pop("clients")[0]
+        q["aa:bb:cc:dd:ee:09"]["undo"].update(client_id=c["id"], client_new=c["new"], groups=c["groups"])
+        r.save_q(q)
+        self.assertEqual(r.quarantine_follow({"aa:bb:cc:dd:ee:09": ["192.168.2.70"]}), (True, ""))
+        self.assertTrue(r.quarantine_remove("aa:bb:cc:dd:ee:09")[0])
+        self.assertEqual(self.snapshot(), before)
+
     def test_blocklists(self):
         r = mod("dpw_respond")
         ok, note = r.blocklist("add", "tif-medium")

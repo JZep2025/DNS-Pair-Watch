@@ -1,5 +1,16 @@
 # Changes
 
+## Version 35, 14 December 2026
+
+* **Link to ResSec Control.** A link API under `/api/link/v1` for Resilience Guard's security posture product: `GET /info`, `GET /devices`, `GET /findings` with a cursor, `GET /evidence`, `GET` and `POST /quarantine`, and `POST /names`. It answers only over HTTPS, on the dashboard's own port and certificate, and gives no answer at all over plain HTTP. Errors are JSON with 400, 401, 403, 404, 413, 429 or 500.
+* **Link tokens** on the Security page, under **Linked systems**: `dpwl_` and 40 random characters, shown once and kept only as their SHA-256, with a name, the scopes `read`, `names`, `evidence` and `quarantine`, an optional end date and an optional list of source addresses or networks. Compared in constant time, limited to 60 requests a minute each, never valid anywhere outside the link API. Making, using for quarantine, refused requests and withdrawing are written to the audit trail with the token's name. With the Pis linked, a token is copied to the other Pi so one token works on both. The block shows the certificate's SHA-256 fingerprint with a copy button, or says that HTTPS comes first.
+* **Quarantine by MAC address.** A device is caught on every IPv4 and IPv6 address the Pis know for its MAC address, because Pi-hole matches an address entry before a MAC address entry, and the Pi watch moves the quarantine along when the device gets a new address. **Let out** gives every address back what it had. The dashboard's own Quarantine button works the same way now.
+* **Names below a domain in the allow list.** `*.push.apple.com` lets through the name and every name below it, stored as a Pi-hole regex allow entry linked only to the quarantine group and removed on **Let out**. ResSec's allow list is added to the one in the settings, and the quarantine list shows who asked and why, for example by john (ResSec).
+* **Names from ResSec** are shown next to the address in the device lists, the quarantine list, canary hits and suspicious traffic, with a managed by ResSec mark and its level. They never change Pi-hole.
+* **Findings kept for 35 days** with the same key as the syslog JSON, so a linked system stores each once. Findings are now worked out even when sending them to a SIEM is switched off.
+* The Pi watch reads the neighbour tables (ARP and IPv6) on every tick and Pi-hole's DHCP leases, so the device list knows more addresses.
+* Fixed: the installer now creates the folder for the SIEM's JSON lines file, which the web service could not create by itself, so that file stayed empty on a real Pi.
+
 ## Version 34, 14 December 2026
 
 * **New release signing key.** The previous private key was lost before any release was signed with it, so releases are now signed with a new key, fingerprint `SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI`. A Pi running version 33 or older still trusts the old key, so install this version once by hand with `sudo bash install.sh` on each Pi. The Update dashboard button works again from then on.

@@ -436,6 +436,8 @@ Press **Link the Pis** once. The Pis then share a key that only they know and co
 
 **Quarantine**, next to a device in these lists, next to a suspicious finding, or for any address you type, puts the device into a Pi-hole group of its own on every Pi. Every name it asks for is then blocked, except a short allow list in the settings, for example the update server of your antivirus. **Let out** puts it back into exactly the groups it was in before. Quarantine stops a device finding its servers by name. It does not stop a device that uses addresses directly or another DNS server, so pull its plug or block it on the router too when it matters. The Pis, the shared address and the router cannot be put in quarantine, and uninstalling lets every device out first.
 
+An allow entry that starts with `*.`, such as `*.push.apple.com`, lets through the name and every name below it. A device put in quarantine is caught on every address the Pis know for its MAC address, and stays caught when it gets a new address, because each Pi checks every two minutes.
+
 ### Threat Intelligence blocklists
 
 One press adds a maintained list to every Pi and updates gravity. HaGeZi's Threat Intelligence Feeds gather abuse.ch, phishing, scam and malware feeds into one list: mini suits a Pi 3 or Zero 2 W, medium is the usual choice, full needs a Pi 4 or 5. Pick one, they include each other. The list of encrypted DNS servers (DoH, DoT, DoQ) stops devices going around Pi-hole with their own encrypted DNS. Pi-hole keeps answering while gravity is rebuilt.
@@ -455,6 +457,25 @@ Choose a device and up to 31 days and press **Download the evidence**. The zip h
 ### Vulnerability scan
 
 For your own networks only. Give the networks to scan, or leave them empty for the networks the Pi sits on, choose how many ports, and tick the box that you own these networks and every device on them, or have the owner's written permission. In an office, get that permission in writing first. Scanning networks or devices you do not own or manage is against the law in many countries. The scan uses nmap, installs it the first time, and is limited to private ranges, nothing wider than a /20 and 4096 addresses at a time, at a gentle pace. It lists open ports that are risky on a home or office network, such as Telnet, SMB, RDP, VNC, an open Docker API or a device that answers DNS itself. With the CVE box ticked, nmap's vulners script also looks up known vulnerabilities of the versions found, which sends product names and versions to vulners.com.
+
+## Linking ResSec Control {#ressec}
+
+ResSec Control, Resilience Guard's security posture product, can read what the Pis see and act on it through the link API. It reads the devices and the findings, sends names for the devices, downloads the evidence export of one device, and puts a device in quarantine or lets it out. The link API answers only over HTTPS, on the dashboard's own port and certificate, and only to a link token. A link token opens nothing else on the Pi, and a signed in user cannot use the link API.
+
+1. Switch on HTTPS under **Settings**, see [HTTPS](#https). Without it the link API does not answer at all.
+2. In **Security**, under **Linked systems**, give the token a name such as `ResSec on NAS`, keep the four scopes ticked, and enter the address of the NAS that runs ResSec Control, for example `192.168.2.10`, so the token works from that address only. An end date is optional.
+3. Press **Make the token** and copy it. It is shown only this once, and the Pi keeps only its fingerprint. If it is lost, withdraw it and make a new one.
+4. Give ResSec Control the address of the Pi, the token and the certificate fingerprint shown next to the Pi's name. ResSec compares that fingerprint with the certificate it reads and sends nothing if they differ.
+5. With the Pis linked, press **Copy to** next to the token, so the same token works on the other Pi too.
+
+What each scope allows:
+
+- `read`: the devices with their state, the findings and alerts, and the devices in quarantine.
+- `names`: send the names, owners and protection levels ResSec keeps for the devices. The Pis show the name next to the address with a **managed by ResSec** mark and never change Pi-hole because of it.
+- `evidence`: download the evidence export of one device for up to 31 days, the same zip as **Download the evidence**. The audit trail names the token.
+- `quarantine`: put a device in quarantine and let it out. ResSec's allow list is added to the one in the settings, and the quarantine list shows who asked and why, for example by john (ResSec).
+
+**Withdraw** stops a token at once. Every token made, every quarantine through a token, every refused request and every withdrawal goes into the audit trail with the token's name. A token may make 60 requests a minute.
 
 ## HTTPS and the private certificate authority {#https}
 

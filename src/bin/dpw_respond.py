@@ -129,10 +129,54 @@ def _entry(con, gid, kind, domain, added):
     return eid
 
 
-def quarantine_add(client, label, allow, user):
+def allow_pattern(name):
+    """(type, domain) for one allow entry: an exact name, or for *.example.com a regex that matches the name and every
+    name below it, such as (^|\\.)example\\.com$, as Pi-hole's own regex allow list writes it."""
+    if name.startswith("*."):
+        return 2, "(^|\\.)" + re.escape(name[2:]).replace("\\-", "-") + "$"
+    return 0, name
+
+
+def _client_row(con, gid, ident, undo):
+    """Puts one client entry (a MAC or an IP address) into the quarantine group alone, noting what to restore."""
+    r = con.execute("select id from client where lower(ip) = ?", (ident,)).fetchone()
+    if r:
+        cid, new = r[0], False
+        groups = [g for (g,) in con.execute("select group_id from client_by_group where client_id = ?", (cid,))]
+    else:
+        con.execute("insert into client (ip, comment) values (?, ?)", (ident, TAG))
+        cid, new, groups = con.execute("select id from client where ip = ?", (ident,)).fetchone()[0], True, []
+    con.execute("delete from client_by_group where client_id = ?", (cid,))
+    con.execute("insert into client_by_group (client_id, group_id) values (?, ?)", (cid, gid))
+    undo["clients"].append({"ident": ident, "id": cid, "new": new, "groups": groups})
+
+
+def _restore_client(con, c):
+    """Undoes _client_row for one entry: a client the quarantine added goes, any other gets its groups back."""
+    if c.get("new"):
+        con.execute("delete from client where id = ? and comment = ?", (c["id"], TAG))
+    else:
+        con.execute("delete from client_by_group where client_id = ?", (c["id"],))
+        for g in c.get("groups") or [0]:
+            con.execute("insert or ignore into client_by_group (client_id, group_id) values (?, ?)", (c["id"], g))
+
+
+def _clients_of(undo):
+    """The client entries of an undo record. Records written before version 35 hold one client_id."""
+    if "clients" in undo:
+        return undo["clients"]
+    if undo.get("client_id") is not None:
+        return [{"ident": None, "id": undo["client_id"], "new": undo.get("client_new"), "groups": undo.get("groups")}]
+    return []
+
+
+def quarantine_add(client, label, allow, user, ips=None, meta=None):
+    """client is a MAC address or an IP address. For a MAC address, ips are the addresses this Pi knows for it: each gets
+    an entry of its own too, because Pi-hole matches an IP address entry before a MAC address entry."""
     client = client.lower()
     if not (MAC_RE.fullmatch(client) or IP_RE.fullmatch(client)):
         return False, "not a MAC or IP address"
+    idents = [client] + sorted({a.lower() for a in ips or [] if IP_RE.fullmatch(a or "") and a.lower() != client})[:16]
     q = load_q()
     if client in q:
         return True, f"{label or client} is already in quarantine"
@@ -140,24 +184,16 @@ def quarantine_add(client, label, allow, user):
     try:
         with con:
             gid = _group(con)
-            undo = {"entries": [], "client_new": False, "groups": []}
+            undo = {"entries": [], "clients": []}
             _entry(con, gid, 3, ".*", undo["entries"])                     # block every name (a regex)
             for d in allow:
-                _entry(con, gid, 0, d, undo["entries"])                   # an exact allow wins over a regex block
-            r = con.execute("select id from client where lower(ip) = ?", (client,)).fetchone()
-            if r:
-                cid = r[0]
-                undo["groups"] = [g for (g,) in con.execute("select group_id from client_by_group where client_id = ?", (cid,))]
-            else:
-                con.execute("insert into client (ip, comment) values (?, ?)", (client, TAG))
-                cid = con.execute("select id from client where ip = ?", (client,)).fetchone()[0]
-                undo["client_new"] = True
-            con.execute("delete from client_by_group where client_id = ?", (cid,))
-            con.execute("insert into client_by_group (client_id, group_id) values (?, ?)", (cid, gid))
-            undo["client_id"] = cid
+                kind, dom = allow_pattern(d)
+                _entry(con, gid, kind, dom, undo["entries"])              # an allow entry wins over a block, regex or not
+            for ident in idents:
+                _client_row(con, gid, ident, undo)
     finally:
         con.close()
-    q[client] = {"label": label, "since": int(time.time()), "by": user, "allow": allow, "undo": undo}
+    q[client] = dict({"label": label, "since": int(time.time()), "by": user, "allow": allow, "undo": undo}, **(meta or {}))
     save_q(q)
     rc, out = pihole("reloadlists", timeout=120)
     return rc == 0, f"{label or client} is in quarantine, every name it asks for is blocked" + ("" if rc == 0 else ", but pihole reloadlists failed: " + out[-200:])
@@ -175,14 +211,8 @@ def quarantine_remove(client):
         with con:
             gid = con.execute('select id from "group" where name = ?', (GROUP,)).fetchone()
             gid = gid[0] if gid else None
-            cid = undo.get("client_id")
-            if cid is not None:
-                if undo.get("client_new"):
-                    con.execute("delete from client where id = ? and comment = ?", (cid, TAG))
-                else:
-                    con.execute("delete from client_by_group where client_id = ?", (cid,))
-                    for g in undo.get("groups") or [0]:
-                        con.execute("insert or ignore into client_by_group (client_id, group_id) values (?, ?)", (cid, g))
+            for c in _clients_of(undo):
+                _restore_client(con, c)
             # the shared block and allow entries stay while another device is still in quarantine
             if len(q) == 1 and gid is not None:
                 for kind, eid in sorted({tuple(e) for d in q.values() for e in d.get("undo", {}).get("entries", [])}):
@@ -205,6 +235,46 @@ def quarantine_remove(client):
     save_q(q)
     rc, out = pihole("reloadlists", timeout=120)
     return rc == 0, f"{item.get('label') or client} is out of quarantine and back in its groups" + ("" if rc == 0 else ", but pihole reloadlists failed")
+
+
+def quarantine_follow(current):
+    """Keeps a device that is in quarantine by its MAC address in quarantine when its IP addresses change. current is
+    {mac: [the IP addresses this Pi knows for it now]}. An address it no longer holds gets back what it had before."""
+    q = load_q()
+    changed = []
+    con = None
+    try:
+        for mac, item in q.items():
+            if not MAC_RE.fullmatch(mac) or mac not in current:
+                continue
+            undo = item.setdefault("undo", {})
+            if "clients" not in undo:
+                continue                 # a record from before version 35 follows the MAC address entry alone
+            now_ips = {a.lower() for a in current[mac] if IP_RE.fullmatch(a or "")}
+            have = {c["ident"] for c in undo["clients"] if c.get("ident") and c["ident"] != mac}
+            add, gone = sorted(now_ips - have)[:16], have - now_ips
+            if not add and not gone:
+                continue
+            if con is None:
+                con = db()
+            gid = con.execute('select id from "group" where name = ?', (GROUP,)).fetchone()
+            if not gid:
+                continue
+            with con:
+                for c in [c for c in undo["clients"] if c.get("ident") in gone]:
+                    _restore_client(con, c)
+                    undo["clients"].remove(c)
+                for a in add:
+                    _client_row(con, gid[0], a, undo)
+            changed.append(f"{item.get('label') or mac}: " + ", ".join([f"+{a}" for a in add] + [f"-{a}" for a in sorted(gone)]))
+    finally:
+        if con is not None:
+            con.close()
+    if not changed:
+        return True, ""
+    save_q(q)
+    rc, _ = pihole("reloadlists", timeout=120)
+    return rc == 0, "quarantine follows new addresses: " + "; ".join(changed)
 
 
 def blocklist(op, lid):
@@ -255,13 +325,23 @@ def special(name):
     return rc == 0, f"dns.specialDomains.{name} switched on" + ("" if rc == 0 else ": " + out)
 
 
-def main(argv):
-    req = json.loads(argv[1]) if len(argv) > 1 else {}
+def run(raw, only=None):
+    """Carries out one request given as JSON text and answers {"ok": ..., "note": ...} as JSON text. only limits the
+    operations accepted, for requests that come from the link queue."""
+    try:
+        req = json.loads(raw)
+    except ValueError:
+        req = {}
+    if not isinstance(req, dict) or (only and req.get("op") not in only):
+        return json.dumps({"ok": False, "note": "unknown request"})
     op = req.get("op", "")
     try:
         if op == "q-add":
-            allow = [d for d in req.get("allow", []) if isinstance(d, str) and re.fullmatch(r"[a-z0-9._-]{1,253}", d)][:20]
-            ok, note = quarantine_add(req.get("client", ""), str(req.get("label", ""))[:80], allow, str(req.get("user", ""))[:40])
+            allow = [d for d in req.get("allow", []) if isinstance(d, str) and re.fullmatch(r"(\*\.)?[a-z0-9_-][a-z0-9._-]{0,252}", d)][:100]
+            ips = [a for a in req.get("ips") or [] if isinstance(a, str)]
+            meta = {k: str(req[k])[:200] for k in ("reason", "ref", "via") if isinstance(req.get(k), str) and req[k]}
+            ok, note = quarantine_add(req.get("client", ""), str(req.get("label", ""))[:80], allow, str(req.get("by") or req.get("user", ""))[:60],
+                                      ips, meta)
         elif op == "q-remove":
             ok, note = quarantine_remove(req.get("client", ""))
         elif op == "q-release-all":
@@ -272,14 +352,18 @@ def main(argv):
         elif op == "special":
             ok, note = special(req.get("name", ""))
         elif op == "state":
-            print(json.dumps({"lists": blocklist_state(), "quarantine": load_q()}))
-            return 0
+            return json.dumps({"lists": blocklist_state(), "quarantine": load_q()})
         else:
             ok, note = False, "unknown request"
     except (sqlite3.Error, OSError, subprocess.SubprocessError) as e:
         ok, note = False, f"Pi-hole's database could not be changed: {e}"[:300]
-    print(json.dumps({"ok": ok, "note": note}))
-    return 0 if ok else 1
+    return json.dumps({"ok": ok, "note": note})
+
+
+def main(argv):
+    out = run(argv[1] if len(argv) > 1 else "{}")
+    print(out)
+    return 0 if json.loads(out).get("ok", True) else 1
 
 
 if __name__ == "__main__":
