@@ -48,7 +48,7 @@ The committed `install.sh` must be exactly what `build.py` makes, so run the bui
 
 ## Translations
 
-Every text the dashboard shows in German, French or Italian is one line in `i18n/strings.py`: the English text, then the three translations. The Spanish texts are in `i18n/es.py`, keyed by the English text. `{0}`, `{1}` stand for names, times and numbers and must appear in every translation. Run `python3 build.py`, which writes `src/www/i18n.js`, and `python3 -m unittest tests/test_i18n.py`. A text missing from the list simply stays in English. To add a language, add a column to every line and the language to the switch in `src/www/index.html`.
+Every text the dashboard shows in German, French or Italian is one line in `i18n/strings.py`: the English text, then the three translations. The Spanish texts are in `i18n/es.py` and the Greek ones in `i18n/el.py`, both keyed by the English text. Greek writes its question mark as U+037E, never as a semicolon. `{0}`, `{1}` stand for names, times and numbers and must appear in every translation. Run `python3 build.py`, which writes `src/www/i18n.js`, and `python3 -m unittest tests/test_i18n.py`. A text missing from the list simply stays in English. To add a language, add a file like `el.py`, the language to `build_i18n.py`, `help/build_help.py`, `src/www/help.js` and the switch in `src/www/index.html`, and a help page `help/<code>.md` with the same sections as `help/en.md`.
 
 ## The help
 

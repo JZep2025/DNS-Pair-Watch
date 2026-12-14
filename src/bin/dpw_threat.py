@@ -117,10 +117,12 @@ def analyse(path, frm, to, ignore=None):
             names = dict(con.execute("select ip, name from network_addresses where name is not null and name != ''").fetchall())
         except sqlite3.Error:
             pass
+        have_nx = True
         try:
             rows = con.execute("select client, domain, count(*), sum(type = 7), sum(reply_type = 2) from queries "
                                "where timestamp >= ? and timestamp < ? group by client, domain", (frm, to)).fetchall()
         except sqlite3.OperationalError:
+            have_nx = False
             rows = [(c, d, n, 0, 0) for c, d, n in con.execute(
                 "select client, domain, count(*) from queries where timestamp >= ? and timestamp < ? group by client, domain", (frm, to))]
     finally:
@@ -150,7 +152,9 @@ def analyse(path, frm, to, ignore=None):
     for client, found in gen.items():
         distinct = {d for d, _, _ in found}
         nx = sum(1 for _, _, x in found if x)
-        if len(distinct) >= 10 * min(days, 1) and (nx >= 0.5 * len(found) or len(distinct) >= 40 * min(days, 1)):
+        # most generated names do not exist, which is what tells them from odd but real names. Without the answer
+        # codes (an older database) only a very large number of them counts.
+        if (have_nx and nx >= 10 * min(days, 1) and nx >= 0.5 * len(found)) or (not have_nx and len(distinct) >= 100 * min(days, 1)):
             ex = [d for d, _, _ in sorted(found, key=lambda x: -x[1])[:5]]
             items.append({"kind": "generated", "ip": client, "name": names.get(client, client), "domain": "", "count": len(distinct),
                           "nxdomain": nx, "examples": ex, "per_day": round(len(distinct) / days),

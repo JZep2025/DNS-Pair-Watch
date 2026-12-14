@@ -26,12 +26,25 @@ El servidor web nunca ejecuta nada como administrador. Deja una solicitud en una
 
 ## Qué necesita {#need}
 
-- Dos o más máquinas con Pi-hole versión 6, hasta ocho. Una Raspberry Pi 4 o Pi 5 es ideal. También sirve cualquier máquina con Debian o Ubuntu, como un mini PC o una máquina virtual. Una sola máquina también funciona, pero entonces nada puede cubrirla.
+- Dos o más máquinas con Pi-hole versión 6, hasta ocho. Una sola máquina también funciona, pero entonces nada puede sustituirla.
+- Raspberry Pi OS, Debian o Ubuntu en una versión que aún reciba actualizaciones, con systemd y Python 3.9 o posterior. Pi-hole también funciona en sistemas como Fedora o Alpine, que DNS Pair Watch no admite.
 - Pi-hole instalado directamente o en un contenedor Docker. El instalador encuentra el contenedor, o usted lo indica con `DPW_PIHOLE_CONTAINER`.
 - Una dirección fija para cada Pi, IPv4 o IPv6.
-- Extras opcionales que el panel muestra cuando los encuentra: una dirección compartida con keepalived, nebula-sync para copiar ajustes entre las Pi, dnscrypt-proxy para DNS cifrado, un SSD NVMe y un ventilador. Una fila para algo que no tiene muestra un guion.
+- Extras opcionales que el panel muestra cuando los encuentra: una dirección compartida con keepalived, nebula-sync para copiar ajustes entre las Pi, dnscrypt-proxy para DNS cifrado, un SSD NVMe y un ventilador. Una fila de algo que no tiene muestra un guion.
 
-Algunas mediciones solo existen en cierto hardware. Una Pi 5 mide su tensión de entrada y su consumo, una Pi 4 no puede. Las tarjetas SD no tienen sensor de temperatura.
+### Hardware
+
+| Parte | Mínimo | Recomendado |
+|---|---|---|
+| Placa | Raspberry Pi 3 B o Zero 2 W, o cualquier máquina de 64 bits con Debian o Ubuntu | Raspberry Pi 4 con 2 GB o más, o Raspberry Pi 5 |
+| Memoria | 1 GB | 2 GB, y 4 GB para la red de una oficina o una vista central de muchas instalaciones |
+| Almacenamiento | una tarjeta SD de 8 GB con 4 GB libres | un SSD NVMe o USB, o una tarjeta SD A2 de alta resistencia de 32 GB |
+| Red | Wi-Fi | Ethernet por cable |
+| Alimentación | la fuente oficial | la fuente oficial, cada Pi en su propio enchufe, y un pequeño SAI para el router y una Pi |
+
+DNS Pair Watch es ligero: su servicio web usa unos 30 MB de memoria, una lectura cuesta unos segundos de procesador cada dos minutos, y el historial, las copias y el registro de auditoría se quedan muy por debajo de 300 MB en un año. Pi-hole por sí solo pide 512 MB de memoria y 2 GB de espacio libre. La parte más pesada es la búsqueda de tráfico sospechoso, que lee un día de consultas cada diez minutos. Con 200.000 consultas al día tardó unos 4 segundos en una pequeña máquina x86: cuente con varias veces más en una Pi 3 y prefiera una Pi 4 o Pi 5 para una red con mucho tráfico.
+
+Algunas lecturas solo existen en cierto hardware. Una Pi 5 mide su tensión de entrada y su consumo, una Pi 4 no puede. Las tarjetas SD no tienen sensor de temperatura.
 
 ## Instalar {#install}
 
@@ -72,6 +85,19 @@ Al terminar, el instalador muestra la dirección del panel, por ejemplo `http://
 Instale DNS Pair Watch en cada Pi con la misma contraseña de admin. Después abra **Ajustes**, pulse **Añadir una Pi** para cada Pi adicional, indique su dirección y su sede, y guarde en cada Pi. Cierre sesión y vuelva a iniciarla para tener sesión también en las Pi nuevas, y guarde una vez más para que reciban los mismos ajustes.
 
 Una sede es un lugar cuyas Pi sirven a los mismos dispositivos, normalmente una casa o una oficina. Las Pi de una misma sede se cubren entre sí: una tarea que interrumpe el DNS en una de ellas solo empieza mientras otra Pi de esa sede responde. Cada sede puede tener su propia dirección compartida.
+
+### Instalar desde el repositorio apt
+
+DNS Pair Watch también es un paquete Debian en un repositorio apt firmado. Las actualizaciones llegan entonces con sus actualizaciones normales del sistema, y apt comprueba la firma de cada paquete.
+
+```
+curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./" | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update && sudo apt install dnspairwatch
+sudo dnspairwatch-setup
+```
+
+`dnspairwatch-setup` hace las mismas preguntas que `install.sh` y acepta las mismas opciones. Una Pi que ya ejecuta DNS Pair Watch se actualiza en el sitio cuando llega el paquete. El repositorio contiene exactamente el instalador firmado por la clave de versiones, así que ambos caminos instalan lo mismo. `sudo apt remove dnspairwatch` lo quita y conserva su historial, `sudo apt purge dnspairwatch` borra también este.
 
 ## Primeros pasos tras instalar {#first}
 
@@ -151,15 +177,28 @@ Toda tarea que puede interrumpir el DNS solo empieza cuando otra Pi de la misma 
 
 Actualice una Pi, espere a que su tarjeta muestre hecho, y solo entonces actualice la siguiente. La página rechaza una segunda tarea mientras una está en marcha. Una Pi sola en su sede puede seguir haciendo copias y actualizando el panel, pero las tareas que interrumpen el DNS esperan a que tenga compañera. El botón **Pi-hole** de cada tarjeta abre la interfaz web de Pi-hole de esa Pi. **Terminal** abre el terminal de su ordenador con `ssh` hacia esa Pi, con el usuario SSH de los ajustes.
 
+Si no ha iniciado sesión cuando pulsa un botón de tarea, se abre el inicio de sesión y dice qué tarea espera. La tarea empieza en cuanto inicia sesión, y un mensaje arriba de la página confirma que ha empezado.
+
 ## Consultar, permitir y bloquear un nombre {#lookup}
 
 En **Consultar un nombre**, escriba un nombre como example.com y pulse **Consultar**. Cada Pi responde entonces por sí misma: si bloquea el nombre o lo responde, cuánto tardó, y cuáles de sus listas de bloqueo, listas de permitidos y reglas propias contienen el nombre, reglas regex incluidas. Una diferencia entre las Pi se ve al momento, por ejemplo cuando solo una de ellas tiene una regla.
 
 Un operador o un admin ve botones bajo la respuesta. **Permitir en cada Pi** y **Bloquear en cada Pi** añaden el nombre con las órdenes propias de Pi-hole, `pihole allow` y `pihole deny`, en cada Pi. Cuando una Pi ya tiene esa regla, un botón la quita de nuevo en cada Pi. Pi-hole recarga sus listas sin detener el DNS, así que funciona también en una Pi sola en su sede, y cada cambio figura en el registro de auditoría. En **Dispositivos ruidosos**, **consultar** junto a un nombre bloqueado rellena el nombre por usted.
 
+## Tráfico sospechoso {#threats}
+
+Debajo de los dispositivos ruidosos, **Tráfico sospechoso en este periodo** lista los dispositivos cuyas preguntas DNS se parecen a dos comportamientos de software malicioso.
+
+- **Nombres generados por máquina.** El malware que busca su servidor de control prueba cada día muchos nombres de aspecto aleatorio, la mayoría de los cuales no existen. Un dispositivo aparece cuando en un día pidió al menos diez nombres así y la mayoría resultaron inexistentes.
+- **Posible túnel DNS.** Los datos pueden salir de una red escondidos en preguntas DNS, como una serie de nombres largos, aleatorios y siempre distintos bajo un mismo dominio, a menudo pidiendo registros TXT. Un dispositivo aparece cuando envió muchos nombres así bajo un mismo dominio.
+
+Los antivirus, filtros de correo, redes de distribución de contenidos y búsquedas inversas hacen cosas parecidas a propósito y se excluyen. Un hallazgo merece una mirada, no es un veredicto: abra el dispositivo para ver todo lo que pidió y busque el nombre. Cuando sepa que un dominio es inofensivo, un admin pulsa **Ignorar** y desde entonces cada Pi lo deja fuera. **vigilar de nuevo** lo deshace.
+
+Se puede enviar una alerta cuando un dispositivo muestra tráfico sospechoso, una vez al mes por dispositivo y comportamiento. En Home Assistant el número de hallazgos del último día es un sensor.
+
 ## Idioma y colores {#language}
 
-El panel y esta ayuda están en inglés, alemán, francés, italiano y español. Elija el idioma al final del menú, y cada navegador recuerda su elección. La primera vez, la página sigue el idioma de su navegador. Fechas, números y duraciones siguen el idioma. Los nombres, dominios y direcciones que vienen de las Pi quedan tal cual. Claro, Oscuro o Sistema fija los colores.
+El panel y esta ayuda están en inglés, alemán, francés, italiano, español y griego, y cada idioma tiene su propia página de ayuda. Elija el idioma al final del menú, y cada navegador recuerda su elección. La primera vez, la página sigue el idioma de su navegador. Fechas, números y duraciones siguen el idioma. Los nombres, dominios y direcciones que vienen de las Pi quedan tal cual. Claro, Oscuro o Sistema fija los colores.
 
 @ Administración
 
@@ -172,6 +211,7 @@ Abra **Ajustes** en el menú. Guardar requiere un admin. Cada Pi guarda su propi
 | Nombre | Cómo se llama la Pi en su tarjeta y en los gráficos. |
 | Función | Una etiqueta corta como Master o Backup, usada en leyendas, botones y la tabla de eventos. |
 | Dirección | La dirección IPv4 o IPv6 fija de la Pi. Las direcciones IPv6 se escriben como de costumbre, por ejemplo `fd00::10`. |
+| Nombre DNS | Solo para un certificado de Let's Encrypt: un nombre completo como pihole.example.org, vea [HTTPS](#https). |
 | Usuario SSH | El usuario para el botón Terminal, por ejemplo `pi`. |
 | Sede | El lugar al que pertenece la Pi. Las Pi de una misma sede se cubren entre sí. |
 | Dirección compartida | Una por sede: la dirección de keepalived que su router reparte como servidor DNS y que pasa a otra Pi de la sede cuando una falla. Déjela vacía si no usa ninguna. |
@@ -209,6 +249,10 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin
 ```
 
+### Los mismos usuarios en cada Pi
+
+Cada cambio en un usuario se envía a cada Pi en la que haya iniciado sesión. El panel **Usuarios** también compara una huella de los usuarios, contraseñas, roles y ajustes de dos pasos de cada Pi. Si difieren, por ejemplo tras instalar una Pi nueva o sustituida con su propia contraseña de admin, el panel lo dice y ofrece **copiar los usuarios** de la primera Pi **a cada una de las demás**. Inicie sesión primero en la Pi nueva con la contraseña de su instalación y después pulse el botón. La copia incluye las huellas de las contraseñas y los secretos de dos pasos, así que todos entran en todas partes como antes. Los usuarios que solo existían en la otra Pi se eliminan allí y se cierra su sesión. La copia se rechaza si dejara una Pi sin admin o le quitara su propio rol de admin.
+
 ## Alertas {#alerts}
 
 Un admin configura las alertas en **Alertas** y las guarda en cada Pi. Cada Pi comprueba una vez por minuto si el DNS responde en ella misma y en cada otra Pi, si supera la línea de alarma, si la dirección compartida pasó a ella, si nebula-sync falló, si su almacenamiento indica desgaste o errores, si una ventana de mantenimiento falló y si un certificado caduca en menos de tres semanas. Como cada Pi vigila a las demás, la alerta llega aunque una Pi esté del todo caída, y solo una Pi la envía: la primera de la lista que aún responde.
@@ -225,6 +269,38 @@ Dos opciones más: una alerta cuando las listas de bloqueo de Pi-hole no se actu
 | WhatsApp | Usa CallMeBot, una pasarela gratuita para uso personal § Añada +34 644 66 32 62 a sus contactos y envíele: I allow callmebot to send me messages § Escriba la clave API de su respuesta y su número con el prefijo del país |
 
 Tokens, contraseñas y claves se quedan en las Pi y se ven como asteriscos en la página. Cada alerta enviada, y cada fallo al enviarla, figura en el registro de auditoría.
+
+### Más canales
+
+| Canal | Cómo configurarlo |
+|---|---|
+| Viber | La API de bots de Viber necesita un bot propio, que Viber aprueba bajo solicitud § Viber cobra una cuota mensual por los bots creados desde febrero de 2024 § Introduzca el token del bot y su id de usuario de Viber, que el bot recibe cuando le escribe por primera vez |
+| Slack | En Slack, cree una app con Incoming Webhooks para el canal § Pegue la dirección del webhook, que empieza por https://hooks.slack.com |
+| Microsoft Teams | En el canal, abra Workflows y añada la plantilla Post to a channel when a webhook request is received § Pegue la dirección que le da § La alerta llega como tarjeta |
+| Discord | Ajustes del canal, Integraciones, Webhooks, Nuevo webhook § Pegue su dirección |
+| Gotify | Cree una aplicación en su servidor Gotify § Introduzca la dirección del servidor y el token de la aplicación |
+| Pushover | Introduzca su clave de usuario y el token de una aplicación creada en pushover.net |
+| PagerDuty | Añada a un servicio una integración Events API v2 § Introduzca su clave de integración § Un problema abre un incidente y su mensaje de vuelta a la normalidad resuelve el mismo incidente |
+| Webhook | Cualquier cosa que acepte un POST JSON, como n8n, Node-RED o un script propio § El mensaje lleva el título, el texto, la urgencia, el tipo de problema y la hora § Se puede añadir un token Bearer |
+| Home Assistant | Envía también cada alerta por MQTT, vea [Home Assistant y otros sistemas](#integrations) |
+
+## Home Assistant y otros sistemas {#integrations}
+
+Un admin los configura en **Integraciones** y los guarda en cada Pi.
+
+### Home Assistant por MQTT
+
+Indique el broker, normalmente el complemento Mosquitto de Home Assistant, con su usuario y contraseña, y pulse **Probar el broker**. Cada Pi aparece entonces sola en Home Assistant como dispositivo, por el descubrimiento MQTT, con estos sensores: DNS responde, tiene la dirección compartida, problema (con los problemas actuales como atributos), temperatura del procesador, tiempo de respuesta DNS, consultas y bloqueadas hoy, parte bloqueada, actualizaciones del sistema pendientes, activa desde, nombres sospechosos hoy y la última alerta. Cada Pi informa cada dos minutos, y sus sensores pasan a no disponibles diez minutos después de su último informe: así aparece allí una Pi caída.
+
+Marque **Enviar las alertas también por MQTT** en **Alertas**, y cada alerta llega también al tema `dnspairwatch/<Pi>/alert` como JSON, lista para una automatización, por ejemplo hacer parpadear una luz o hablar por un altavoz.
+
+### Latido
+
+Una Pi sin corriente o sin línea no puede enviar una alerta. El **latido** cubre eso: cada dos minutos, mientras el DNS responda, cada Pi llama a una dirección que usted le da, por ejemplo una comprobación en healthchecks.io o un monitor push en Uptime Kuma. Cuando las llamadas se detienen, ese servicio le avisa. Dé a cada Pi su propia comprobación para saber cuál se detuvo.
+
+### Monitores de disponibilidad, Prometheus y Grafana
+
+`/api/health` responde 200 en cada Pi mientras responda al DNS y su última lectura sea reciente, y 503 si no, sin iniciar sesión. `/metrics` da las lecturas en formato Prometheus. El repositorio tiene un panel listo para Grafana, `contrib/grafana-dashboard.json`, y reglas de alerta para Prometheus, `contrib/prometheus-rules.yml`. El syslog hacia un SIEM se describe en [El registro de auditoría](#audit).
 
 ## Copias en más de un lugar {#backups}
 
@@ -254,6 +330,16 @@ En cada sede las Pi van una tras otra. Primero las Pi que no sirven la red, la q
 ## Historial de ajustes {#history}
 
 Cada cambio guardado en Ajustes, Alertas, Copias de seguridad, Mantenimiento e Integraciones conserva una versión, las últimas 60 en cada Pi. En **Historial de ajustes** ve quién cambió qué y cuándo, compara cualquier versión con ahora y la restaura. Restaurar guarda antes los ajustes actuales como versión, así que siempre puede volver atrás. **Exportar los ajustes** los descarga como archivo, e **Importar un archivo** aplica ese archivo a cada Pi, que es también la forma más rápida de configurar Pi nuevas igual. Contraseñas, tokens y claves nunca salen de las Pi: un archivo exportado lleva asteriscos en su lugar, y restaurar o importar conserva los que están puestos ahora. Los usuarios no forman parte.
+
+## Vista central {#central}
+
+La **Vista central** muestra varias instalaciones una al lado de otra, por ejemplo las casas de su familia o las oficinas que atiende, cada una con sus Pi, si responden al DNS, sus problemas, las consultas al día y la versión.
+
+1. En cada instalación que quiera vigilar, inicie sesión como admin, abra **Integraciones** y pulse **Crear un token para una vista central**. Copie la dirección y el token que aparecen. El token solo lee un resumen y no puede hacer nada más.
+2. En su propia instalación, abra **Vista central**, pulse **Añadir una instalación**, dé un nombre, la dirección y el token, y pulse **Guardar en esta Pi**.
+3. Pulse **Preguntarles ahora** para verlas enseguida. Desde entonces esta Pi pregunta a cada una cada dos minutos.
+
+Pregunta esta Pi, no su navegador, así que la página funciona desde cualquier lugar donde llegue a su propio panel. La primera vez que llega a una instalación por HTTPS recuerda su certificado, y se niega a enviar el token a una máquina que después muestre otro. Si cambia los certificados allí a propósito, pulse **Olvidar su certificado**. Llegue a las instalaciones de otros lugares por una VPN como WireGuard o Tailscale, nunca abriendo un puerto a internet. Se puede enviar una alerta cuando una instalación no responde o una de sus Pi deja de responder al DNS.
 
 @ Resiliencia y pruebas
 
@@ -321,6 +407,16 @@ Después de cambiar la dirección de una Pi, pulse **Crear certificados nuevos**
 
 Para usar su propio certificado, instálelo con `DPW_CERT` y `DPW_KEY`. Una Pi que no puede cargar su certificado vuelve al HTTP simple, así que siempre puede llegar a ella.
 
+### Let's Encrypt para un nombre propio
+
+Cuando llega al panel con un nombre propio, como pihole.example.org, cualquier navegador confía en un certificado de Let's Encrypt sin instalar nada. DNS Pair Watch lo obtiene con un registro DNS, así que no hay que abrir ningún puerto a internet. La zona del nombre debe estar en Cloudflare.
+
+1. En Cloudflare, cree un token de API con permiso para editar el DNS de esa zona.
+2. En **Ajustes**, dé a cada Pi su **nombre DNS**, active HTTPS y guarde en cada Pi.
+3. En **Let's Encrypt**, introduzca el token y, si quiere, un correo para los avisos de caducidad, marque el Subscriber Agreement después de leerlo y pulse **Obtener certificados de Let's Encrypt**. Pruebe antes el servicio de pruebas si quiere comprobar la configuración sin gastar los límites de Let's Encrypt.
+
+Cada Pi instala certbot si hace falta, demuestra su nombre y reinicia su panel. Desde entonces ábralo con su nombre. certbot renueva el certificado por sí solo, y llega una alerta si falla una renovación. Las Pi también se comunican entre sí por esos nombres y comprueban los certificados como en cualquier web.
+
 ## Versiones firmadas {#signed}
 
 Cada versión lleva una firma, `install.sh.sig`, hecha con la clave de publicación de DNS Pair Watch. Cada Pi guarda la mitad pública de esa clave, y **Actualizar panel** y la ventana de mantenimiento solo instalan una descarga cuando su firma coincide. Para comprobar a mano un instalador descargado:
@@ -340,9 +436,9 @@ Para abrir el panel como aplicación: en Safari en Mac **Archivo**, **Añadir al
 
 ## Sus datos {#data}
 
-- Todo se queda en sus Pi, en `/var/lib/dnspairwatch`. No se envía nada al autor ni a ningún otro servicio.
+- Todo se queda en sus Pi, en `/var/lib/dnspairwatch`. No se envía nada al autor ni a ningún otro servicio, salvo lo que usted active: alertas, copias de seguridad en otro lugar, syslog, MQTT, el latido y la vista central.
 - Las mediciones se guardan unos 13 meses, menos de 20 MB por Pi.
-- Los recuentos de consultas se leen de la base de datos de Pi-hole sin cambiarla. El servicio web puede leer ese único archivo y nada más de Pi-hole.
+- Los recuentos de consultas se leen de la base de datos de Pi-hole sin cambiarla. El servicio web puede leer ese único archivo, las listas de bloqueo de Pi-hole para las búsquedas, y nada más de Pi-hole.
 - El único tráfico que las Pi crean fuera de su red es una consulta de prueba cada 2 minutos y las pruebas de tres servicios DNS públicos cada 5 minutos. Solo contactan con GitHub cuando actualiza el panel.
 - Su navegador pregunta a GitHub, una vez por carga de página, si existe una versión más nueva, sin ninguna información sobre usted o sus Pi.
 
@@ -392,18 +488,26 @@ Escríbala entre corchetes en el navegador, por ejemplo `http://[fd00::10]:8099`
 
 Para actualizar, pulse **Actualizar panel** en cada tarjeta cuando salga una versión nueva, o ejecute el nuevo `install.sh` en cada Pi, una tras otra. Todo lo que configuró se mantiene. Para quitarlo, ejecute `sudo bash install.sh --uninstall`. Quita los servicios y los programas, y una configuración de keepalived que haya creado. Su historial y sus copias quedan en `/var/lib/dnspairwatch` hasta que borre esa carpeta.
 
+Si DNS Pair Watch vino del repositorio apt, **Actualizar panel** lo actualiza con apt, igual que su habitual `sudo apt upgrade`.
+
 ## Sustituir una Pi {#replace}
 
 Cuando una Pi se estropea o falla su tarjeta SD o su SSD, las demás Pi de su sitio siguen respondiendo al DNS y el panel la muestra caída. Para poner una sustituta en su lugar:
 
 1. Instale Raspberry Pi OS en el nuevo equipo y dele la dirección de la Pi antigua, con una reserva en el router o una dirección fija. Si recibe una dirección nueva, cámbiela después en **Ajustes** en las demás Pi.
 2. Instale Pi-hole. Si nebula-sync funciona en la Pi principal, trae las listas, las reglas y los ajustes en su siguiente pasada. Si no, restaure la última copia de Teleporter, que está en `/var/lib/dnspairwatch/backups` en las demás Pi y en cada lugar indicado en **Copias de seguridad**.
-3. Ejecute el instalador con las mismas respuestas y la misma contraseña de admin que en las demás Pi. Los usuarios y el inicio de sesión en dos pasos se guardan en cada Pi, así que créelos de nuevo en **Usuarios** o copie `/var/lib/dnspairwatch/auth/users.json` desde otra Pi.
+3. Ejecute el instalador con las mismas respuestas y la misma contraseña de admin que en las demás Pi. Después inicie sesión, abra **Usuarios** y pulse **Copiar los usuarios de** otra Pi **a cada una de las demás**, para que la Pi nueva reciba los usuarios, contraseñas e inicio de sesión en dos pasos de las otras.
 4. Si HTTPS está activado, la nueva Pi ha creado una nueva autoridad de certificación. Confíe en ella en sus dispositivos, vea [HTTPS](#https), y ejecute en cada una de las demás Pi `sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem` para que aprendan la nueva en su siguiente lectura.
 5. Si DNS Pair Watch configuró keepalived, ejecute el instalador con `DPW_FAILOVER=1` para que la nueva Pi ocupe su antiguo puesto en el orden.
 6. Ejecute `sudo dnspairwatch-doctor` en cada Pi del sitio y después el **Simulacro de conmutación**.
 
 El historial de la Pi antigua se pierde con su tarjeta, salvo que guardara una copia de `/var/lib/dnspairwatch`. Lo mismo ocurre con su registro de auditoría, salvo que se enviara a un SIEM por syslog, lo que es un buen motivo para activar syslog.
+
+## Accesibilidad {#a11y}
+
+El panel y esta ayuda apuntan al nivel AA de las WCAG 2.1 y 2.2, el nivel que se pide a los organismos públicos europeos. Cada cambio se comprueba automáticamente con axe-core, en claro y en oscuro y en cada idioma, y la comprobación falla ante cualquier hallazgo. El texto tiene contraste suficiente en ambos temas, cada campo tiene una etiqueta, un anillo visible muestra dónde está el teclado, un enlace arriba del todo lleva directamente al panel, las secciones plegables en el móvil funcionan con el teclado y con un lector de pantalla, el idioma de la página sigue su elección, y el movimiento se detiene cuando su sistema pide menos animaciones. Los gráficos llevan una breve descripción, y sus valores aparecen escritos en la leyenda.
+
+Una comprobación automática no lo encuentra todo. Si algo le estorba, abra una incidencia en GitHub y diga qué usa, por ejemplo VoiceOver en un iPhone.
 
 ## Referencia de órdenes {#commands}
 

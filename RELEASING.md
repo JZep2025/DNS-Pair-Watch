@@ -25,6 +25,10 @@ Releases are built here and signed by the maintainer on his own computer, where 
 
    Every open dashboard asks GitHub for the newest release when it loads and offers the update, and the **Update dashboard** button installs it only when this check passes on the Pi.
 
+## The apt repository
+
+Publishing the release starts the **apt** workflow. It downloads `install.sh` and `install.sh.sig` from the release, checks the signature against `keys/release-signing.pub`, wraps exactly that file into `dnspairwatch_<version>_all.deb` and adds it to the signed apt repository on the `apt` branch, keeping the three newest versions. It signs the repository with the key in the repository secret `APT_SIGNING_KEY`, whose public half is `keys/dnspairwatch-archive-keyring.gpg` (fingerprint `6E89 E5BE F971 7272 274E  D12A 4296 8A32 D87F 2F7C`). Without that secret the workflow stops and says so. To run it again for an existing release, start the workflow by hand with the tag.
+
 ## If the key is lost or exposed
 
 Make a new key pair with `ssh-keygen -t ed25519 -f ~/.ssh/dpw-release -C "DNS Pair Watch release signing key"`, put the new public key in `keys/release-signing.pub` and in `tools/sign-release.sh`, rebuild, and publish a release signed with the old key if you still have it, so existing installations accept the change. With an exposed key, say so in a security advisory and ask everyone to install the next release by hand with `sudo bash install.sh`, because their dashboards would trust a file signed by whoever holds the old key.

@@ -8,7 +8,7 @@ import base64
 import json
 import os
 
-VERSION, DATE = "32", "2026-12-13"
+VERSION, DATE = "33", "2026-12-14"
 HERE = os.path.dirname(os.path.abspath(__file__))
 # the translations are made from i18n/strings.py first
 import subprocess as _sp  # noqa: E402
@@ -32,7 +32,7 @@ BINS = {"collect": "collect.sh", "web": "server.py", "info": "info.py", "gravity
 UNITS = ["dnspairwatch-web.service", "dnspairwatch-gravity.path", "dnspairwatch-gravity.service",
          "dnspairwatch-refresh.path", "dnspairwatch-refresh.service", "dnspairwatch-action.path",
          "dnspairwatch-action.service"]
-TEXT_WWW = ["index.html", "help.html", "help.de.html", "help.fr.html", "help.it.html", "help.es.html", "help.js", "i18n.js", "favicon.svg", "manifest.json"]
+TEXT_WWW = ["index.html", "help.html", "help.de.html", "help.fr.html", "help.it.html", "help.es.html", "help.el.html", "help.js", "i18n.js", "favicon.svg", "manifest.json"]
 BIN_WWW = ["apple-touch-icon.png", "icon-192.png", "icon-512.png", "favicon.ico", "favicon-32.png"]
 
 head = f'''#!/bin/bash

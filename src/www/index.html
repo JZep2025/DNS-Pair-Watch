@@ -46,6 +46,8 @@
   .sstat { font-size: 12px; display: flex; flex-direction: column; gap: 5px; border-top: 1px solid var(--line); padding-top: 12px; }
   .sstat .k { color: var(--muted); }
   .sstat .row2 { display: flex; justify-content: space-between; gap: 8px; }
+  .sstat .row2 > span:first-child { white-space: nowrap; flex: none; }
+  .sstat .row2 > span:last-child { text-align: right; }
   .nav { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 10px; }
   .nav button, .nav a { display: flex; align-items: center; gap: 9px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px;
                         padding: 7px 8px; border-radius: 6px; cursor: pointer; text-decoration: none; text-align: left; }
@@ -246,7 +248,7 @@
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
     <a href="help.html" id="helplink" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
-  <label class="langpick"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option></select></label>
+  <label class="langpick"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option><option value="el">Ελληνικά</option></select></label>
   <div class="theme" id="theme" role="group" aria-label="Colour theme">
     <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
   </div>
@@ -699,7 +701,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "32", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "33", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;

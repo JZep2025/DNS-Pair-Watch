@@ -29,22 +29,39 @@ The full user guide is built in: open **Help** at the top of the dashboard, or r
 
 ## Looking after the network for you
 
-* **Alerts** to ntfy, Telegram, email or WhatsApp when DNS stops answering on either Pi, the shared address moves, nebula-sync fails, a Pi runs hot or storage shows wear. Each Pi also watches the other, every problem gets a back to normal message, and a quiet period stops floods.
+* **Alerts** to ntfy, Telegram, email, WhatsApp, Viber, Slack, Microsoft Teams, Discord, Gotify, Pushover, PagerDuty, any webhook or Home Assistant, when DNS stops answering on a Pi, the shared address moves, nebula-sync fails, a Pi runs hot, storage shows wear or a device shows suspicious traffic. Each Pi also watches the others, every problem gets a back to normal message, and a quiet period stops floods.
+* **Home Assistant over MQTT.** Every Pi appears in Home Assistant by itself, with DNS, the shared address, problems, temperature, queries, updates, suspicious names and the last alert as sensors.
+* **Heartbeat** to healthchecks.io or an Uptime Kuma push monitor every two minutes while DNS answers, so a power cut or a dead line is noticed too.
+* **Suspicious traffic.** Flags devices that ask for many random names that do not exist, as malware does when it hunts for its control server, and long streams of random names under one domain, which is how data leaves through DNS tunnelling.
+* **Central view.** Watch several homes or offices from one dashboard with read only tokens, with an alert when one cannot be reached.
+* **The same users on every Pi**, compared by fingerprint, with one button to copy users, passwords and two factor sign in to a new or replaced Pi.
 * **Noisy device finder.** Spots a device asking for the same blocked name hundreds of times a day, or scanning every address, names the likely cause in plain words and says what to do. Click any device to see what it asks for.
 * **Backups in more than one place.** Each nightly backup also goes to a NAS share, another machine over rsync, cloud storage through rclone (SharePoint, OneDrive, Google Drive, S3 and more) or a USB disk, up to six at once, each copy checked after it arrives and optionally encrypted.
 * **Failover drill.** One button pauses keepalived on the Pi that serves the network, times the handover to the other Pi and the way back, and records the result.
 * **Monthly availability report** as a PDF: DNS availability of the pair, outages and time to recover, failovers, drills and every maintenance task, with a fingerprint in the audit trail.
-* **Prometheus metrics** at `/metrics` and **syslog** of every audit entry to a SIEM such as Wazuh or Splunk.
+* **Prometheus metrics** at `/metrics`, a ready Grafana dashboard and Prometheus alert rules in `contrib/`, `/api/health` for uptime monitors, and **syslog** of every audit entry to a SIEM such as Wazuh or Splunk.
 * **Maintenance window with rolling updates.** Pick a day and time. The Pi that does not serve the network updates first, the other follows only when the first came back healthy.
 * **Settings as files.** Every change keeps a version you can compare and restore, and the settings export to a file and import on another pair, secrets left out.
 * **Drift check.** Compares blocklists, allow and deny rules, groups, local DNS records and DNS servers on both Pis, and lists exactly what only one of them has.
 
 ## What you need
 
-* Two Raspberry Pis (a Pi 4 or Pi 5 is ideal) with Pi-hole 6 on Raspberry Pi OS or Debian, or any other Debian or Ubuntu machine. One works too, the second card then stays empty.
+* Two or more machines with Pi-hole 6, up to eight, on Raspberry Pi OS, Debian or Ubuntu with systemd and Python 3.9 or newer. One works too, but then nothing covers for it.
 * Pi-hole installed directly or in a Docker container, which the installer finds by itself.
 * A fixed address for each Pi on your network.
 * Optional, and shown when present: keepalived, nebula-sync, dnscrypt-proxy, an NVMe SSD and a fan.
+
+### Hardware
+
+| Part | Minimum | Recommended |
+|---|---|---|
+| Board | Raspberry Pi 3 B or Zero 2 W, or any 64 bit machine with Debian or Ubuntu | Raspberry Pi 4 with 2 GB or more, or Raspberry Pi 5 |
+| Memory | 1 GB | 2 GB, and 4 GB for an office network or a Central view of many installations |
+| Storage | an 8 GB SD card with 4 GB free | an NVMe or USB SSD, or a high endurance A2 SD card of 32 GB |
+| Network | Wi-Fi | wired Ethernet |
+| Power | the official power supply | the official power supply, each Pi on its own socket, and a small UPS for the router and one Pi |
+
+DNS Pair Watch itself uses about 30 MB of memory, a few seconds of processor time every two minutes, and well under 300 MB of disk a year. Pi-hole on its own asks for 512 MB of memory and 2 GB of free space. The heaviest part is the suspicious traffic check, which reads a day of queries every ten minutes: with 200,000 queries a day it took about 4 seconds on a small x86 machine, so prefer a Pi 4 or Pi 5 for a busy network.
 
 ## Installing
 
@@ -87,6 +104,17 @@ sudo DPW_PASSWORD='a-strong-password' \
 
 Running the installer again updates the dashboard and keeps your settings, users, audit trail, history and backups. To remove it, run `sudo bash install.sh --uninstall`. Your history stays in `/var/lib/dnspairwatch` until you delete it.
 
+### From the apt repository
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg > /dev/null
+echo "deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./" | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update && sudo apt install dnspairwatch
+sudo dnspairwatch-setup
+```
+
+The package carries exactly the installer the release key signed, and updates then come with `sudo apt upgrade`. The repository key's fingerprint is `6E89 E5BE F971 7272 274E  D12A 4296 8A32 D87F 2F7C`.
+
 ## Settings
 
 Everything that differs from one home to the next is a setting, changed from the **Settings** panel on the dashboard and saved to both Pis at once: names and addresses of the Pis, the shared address, the temperature limits, the port and HTTPS.
@@ -95,7 +123,7 @@ Everything that differs from one home to the next is a setting, changed from the
 
 ## Languages
 
-The dashboard and its help are in English, German, French, Italian and Spanish. The language switch sits at the bottom of the left menu and each browser remembers its own choice, so one person can read it in German while another reads it in Italian. Dates, numbers and durations follow the language, and the Help link opens the manual in the same language.
+The dashboard and its help are in English, German, French, Italian, Spanish and Greek, and every language has a help page of its own. The language switch sits at the bottom of the left menu and each browser remembers its own choice, so one person can read it in German while another reads it in Italian. Dates, numbers and durations follow the language, and the Help link opens the manual in the same language.
 
 ## More Pis, more places, and failover
 
@@ -126,6 +154,8 @@ DNS Pair Watch is built for a private home network.
 * **Signed releases.** The Update dashboard button installs only a release signed with the release key the Pi already holds.
 * **Web hardening.** A strict Content Security Policy lets only the page's own script run and only talk to your Pis and GitHub. The page cannot be framed, and no referrer leaves it.
 * The web server runs as the unprivileged user `nobody`. Tasks that need administrator rights are run by separate system services, which only accept a fixed list of tasks.
+* **Let's Encrypt** for Pis reached under a name of your own, proven through Cloudflare DNS so no port is opened, and renewed by certbot.
+* **Accessible.** The dashboard and help aim at WCAG 2.1 and 2.2 level AA and are checked with axe-core on every change, in light and dark and in every language.
 * **HTTPS from a private certificate authority.** Switch HTTPS on in Settings and each Pi creates its own authority, limited by name constraints to your home networks and its own names, so a stolen authority cannot fake other websites. Trust each Pi's authority once on each device and the browser never warns again. The Pi renews its certificate by itself.
 * Nothing is sent to the author or any other service. The Pis create outside traffic only for a test lookup every 2 minutes, the tests of three public DNS services every 5 minutes, and the updates you start. Your browser asks GitHub whether a newer release exists.
 
@@ -146,7 +176,7 @@ python3 build.py
 | `src/bin` | The sampler, the details collector, the web server and the task runners |
 | `src/systemd` | The web service and the services that carry out the tasks |
 | `src/www` | The dashboard, the help page and the icons |
-| `i18n` | The German, French, Italian (`strings.py`) and Spanish (`es.py`) texts of the dashboard, turned into `src/www/i18n.js` by the build |
+| `i18n` | The German, French, Italian (`strings.py`), Spanish (`es.py`) and Greek (`el.py`) texts of the dashboard, turned into `src/www/i18n.js` by the build |
 | `help` | The manual in five languages (`en.md`, `de.md`, `fr.md`, `it.md`, `es.md`), turned into the help pages by the build |
 
 ## Contributing

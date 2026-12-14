@@ -18,13 +18,14 @@ import re
 HERE = os.path.dirname(os.path.abspath(__file__))
 WWW = os.path.join(HERE, "..", "src", "www")
 LANGS = [("en", "English", "help.html"), ("de", "Deutsch", "help.de.html"), ("fr", "Français", "help.fr.html"),
-         ("it", "Italiano", "help.it.html"), ("es", "Español", "help.es.html")]
+         ("it", "Italiano", "help.it.html"), ("es", "Español", "help.es.html"), ("el", "Ελληνικά", "help.el.html")]
 UI = {
     "en": ("Help and user guide", "Contents", "Search the help", "No section matches", "Back to the dashboard", "Print", "for Pi-hole"),
     "de": ("Hilfe und Anleitung", "Inhalt", "Hilfe durchsuchen", "Kein Abschnitt passt", "Zurück zum Dashboard", "Drucken", "für Pi-hole"),
     "fr": ("Aide et guide d'utilisation", "Sommaire", "Rechercher dans l'aide", "Aucune section ne correspond", "Retour au tableau de bord", "Imprimer", "pour Pi-hole"),
     "it": ("Guida e manuale d'uso", "Indice", "Cerca nella guida", "Nessuna sezione corrisponde", "Torna al pannello", "Stampa", "per Pi-hole"),
     "es": ("Ayuda y guía de uso", "Contenido", "Buscar en la ayuda", "Ninguna sección coincide", "Volver al panel", "Imprimir", "para Pi-hole"),
+    "el": ("Βοήθεια και οδηγός χρήσης", "Περιεχόμενα", "Αναζήτηση στη βοήθεια", "Καμία ενότητα δεν ταιριάζει", "Πίσω στον πίνακα", "Εκτύπωση", "για Pi-hole"),
 }
 
 

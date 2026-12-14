@@ -1,5 +1,5 @@
 #!/bin/bash
-# DNS Pair Watch for Pi-hole, installer version 32 (2026-12-13).
+# DNS Pair Watch for Pi-hole, installer version 33 (2026-12-14).
 # Copyright (c) 2026 John Zeppos. Released under the MIT licence, see the LICENSE file.
 # Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.
 #
@@ -22,7 +22,7 @@
 # Remove it with:  sudo bash install.sh --uninstall
 set -e
 if [ "$(id -u)" != 0 ]; then echo "Please run with sudo"; exit 1; fi
-VERSION=32
+VERSION=33
 D=/var/lib/dnspairwatch
 OLD=/var/lib/piwatch
 BINS="dnspairwatch-collect dnspairwatch-web dnspairwatch-info dnspairwatch-gravity dnspairwatch-refresh dnspairwatch-action dnspairwatch-backup dnspairwatch-doctor"
@@ -3079,10 +3079,12 @@ def analyse(path, frm, to, ignore=None):
             names = dict(con.execute("select ip, name from network_addresses where name is not null and name != ''").fetchall())
         except sqlite3.Error:
             pass
+        have_nx = True
         try:
             rows = con.execute("select client, domain, count(*), sum(type = 7), sum(reply_type = 2) from queries "
                                "where timestamp >= ? and timestamp < ? group by client, domain", (frm, to)).fetchall()
         except sqlite3.OperationalError:
+            have_nx = False
             rows = [(c, d, n, 0, 0) for c, d, n in con.execute(
                 "select client, domain, count(*) from queries where timestamp >= ? and timestamp < ? group by client, domain", (frm, to))]
     finally:
@@ -3112,7 +3114,9 @@ def analyse(path, frm, to, ignore=None):
     for client, found in gen.items():
         distinct = {d for d, _, _ in found}
         nx = sum(1 for _, _, x in found if x)
-        if len(distinct) >= 10 * min(days, 1) and (nx >= 0.5 * len(found) or len(distinct) >= 40 * min(days, 1)):
+        # most generated names do not exist, which is what tells them from odd but real names. Without the answer
+        # codes (an older database) only a very large number of them counts.
+        if (have_nx and nx >= 10 * min(days, 1) and nx >= 0.5 * len(found)) or (not have_nx and len(distinct) >= 100 * min(days, 1)):
             ex = [d for d, _, _ in sorted(found, key=lambda x: -x[1])[:5]]
             items.append({"kind": "generated", "ip": client, "name": names.get(client, client), "domain": "", "count": len(distinct),
                           "nxdomain": nx, "examples": ex, "per_day": round(len(distinct) / days),
@@ -4514,7 +4518,7 @@ def busy(now):
     return any(n.endswith(".request") and n != "refresh.request" for n in os.listdir(SPOOLDIR)) if os.path.isdir(SPOOLDIR) else False
 
 
-PUBLIC_FILES = {"/api/health", "/", "/index.html", "/help.html", "/help.de.html", "/help.fr.html", "/help.it.html", "/help.es.html", "/help.js", "/i18n.js", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
+PUBLIC_FILES = {"/api/health", "/", "/index.html", "/help.html", "/help.de.html", "/help.fr.html", "/help.it.html", "/help.es.html", "/help.el.html", "/help.js", "/i18n.js", "/maint.json", "/favicon.ico", "/favicon.svg", "/favicon-32.png", "/manifest.json",
                 "/apple-touch-icon.png", "/icon-192.png", "/icon-512.png"}
 _csp = [None]
 
@@ -6796,8 +6800,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 <meta name="apple-mobile-web-app-capable" content="yes">
 <style>
   :root {
-    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec;
-    --ok: #1f9d55; --bad: #d64545; --warn: #d98a14; --gap: #b8bdc8;
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec;
+    --ok: #1a7f4b; --bad: #c53030; --warn: #9a5a00; --gap: #b8bdc8;
     --s0: #2f6fdf; --s1: #c2410c; --s2: #15803d; --s3: #be185d; --s4: #0e7490; --s5: #a16207; --s6: #6d28d9; --s7: #4d7c0f; --p0: #7c3aed; --p1: #0f9d8a; --p2: #d97706;
   }
   :root { color-scheme: light; }
@@ -6825,6 +6829,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   .sstat { font-size: 12px; display: flex; flex-direction: column; gap: 5px; border-top: 1px solid var(--line); padding-top: 12px; }
   .sstat .k { color: var(--muted); }
   .sstat .row2 { display: flex; justify-content: space-between; gap: 8px; }
+  .sstat .row2 > span:first-child { white-space: nowrap; flex: none; }
+  .sstat .row2 > span:last-child { text-align: right; }
   .nav { display: flex; flex-direction: column; gap: 2px; border-top: 1px solid var(--line); padding-top: 10px; }
   .nav button, .nav a { display: flex; align-items: center; gap: 9px; border: 0; background: none; color: var(--text); font: inherit; font-size: 13px;
                         padding: 7px 8px; border-radius: 6px; cursor: pointer; text-decoration: none; text-align: left; }
@@ -6989,9 +6995,14 @@ cat > "$D/www/index.html" <<'DPW_WWW'
 .notice { position: sticky; top: 8px; z-index: 30; margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); box-shadow: 0 2px 10px rgba(0,0,0,.08); }
 .notice.ok { border-color: var(--ok); }
 .notice.warn { border-color: var(--warn); }
+  :focus-visible { outline: 2px solid var(--s0); outline-offset: 2px; border-radius: 4px; }
+  .skip { position: absolute; left: -9999px; top: 8px; z-index: 50; background: var(--card); color: var(--text); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); }
+  .skip:focus { left: 8px; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to the dashboard</a>
 <div class="layout">
 <aside class="side" id="side">
   <div class="sidetop">
@@ -7020,12 +7031,12 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
     <a href="help.html" id="helplink" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
-  <label class="langpick"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option></select></label>
+  <label class="langpick"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M2.5 10h15M10 2.5c2.2 2.3 3.2 4.8 3.2 7.5s-1 5.2-3.2 7.5c-2.2-2.3-3.2-4.8-3.2-7.5s1-5.2 3.2-7.5z"/></svg><select id="langsel" class="bsel" aria-label="Language"><option value="en">English</option><option value="de">Deutsch</option><option value="fr">Français</option><option value="it">Italiano</option><option value="es">Español</option><option value="el">Ελληνικά</option></select></label>
   <div class="theme" id="theme" role="group" aria-label="Colour theme">
     <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
   </div>
 </aside>
-<main>
+<main id="main" tabindex="-1">
   <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
   <header>
     <div>
@@ -7038,7 +7049,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
       </div>
       <form class="custom" id="custom">
         <span>or pick dates</span>
-        <input type="date" id="dfrom" required> <span>to</span> <input type="date" id="dto" required>
+        <input type="date" id="dfrom" required aria-label="First day"> <span>to</span> <input type="date" id="dto" required aria-label="Last day">
         <button type="submit">Show</button>
       </form>
     </div>
@@ -7070,7 +7081,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <label>Email for expiry notices from Let's Encrypt, optional <input type="text" id="le_email" autocomplete="email"></label>
         <label>Cloudflare API token, allowed to edit DNS of that zone <input type="password" id="le_token" autocomplete="off"></label>
         <label class="chk"><input type="checkbox" id="le_staging"> Try the test service first, its certificates are not trusted by browsers</label>
-        <label class="chk"><input type="checkbox" id="le_agree"> I accept the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">Let's Encrypt Subscriber Agreement</a></label>
+        <label class="chk"><input type="checkbox" id="le_agree"> I accept the Let's Encrypt Subscriber Agreement</label>
+        <div class="hint"><a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener" style="display:inline-block;padding:5px 0">Read the Subscriber Agreement</a></div>
         <div class="pinform"><button type="button" class="gbtn" id="le_go">Get Let's Encrypt certificates</button></div>
       </fieldset>
       <div class="wide pinform">
@@ -7472,7 +7484,7 @@ let SITES = [{ name: "Home", shared_ip: "" }];
 const shown = {};                   // the number each live count shows now, so changes can roll over
 let ups = { rows: [], hourly: false, from: 0, to: 0 };
 const $ = id => document.getElementById(id);
-const APP_VERSION = "32", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
+const APP_VERSION = "33", APP_DATE = "2026-12-13";   // shown in the footer, and compared with what each Pi runs
 const COLORS = [0, 1, 2, 3, 4, 5, 6, 7].map(k => `var(--s${k})`);
 // an IPv6 address goes into a URL in square brackets
 const hostOf = ip => ip && ip.includes(":") ? `[${ip}]` : ip;
@@ -7908,7 +7920,8 @@ function cards(now) {
     const body = ROWS.map(r => {
       if (r.cat) {
         sec = typeof r.cat === "function" ? r.cat() : r.cat;
-        const h = `<div class="cat${first ? " first" : ""}${openSecs().includes(r.key || sec) ? " open" : ""}" data-sec="${esc(r.key || sec)}">${sec}</div>`;
+        const isOpen = openSecs().includes(r.key || sec), narrow = window.innerWidth <= 760;
+        const h = `<div class="cat${first ? " first" : ""}${isOpen ? " open" : ""}" data-sec="${esc(r.key || sec)}"${narrow ? ` role="button" tabindex="0" aria-expanded="${isOpen}"` : ""}>${sec}</div>`;
         sec = r.key || sec; first = false; return h;
       }
       return `<div class="row${openSecs().includes(sec) ? "" : " shut"}" data-sec="${esc(sec)}"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
@@ -7935,8 +7948,11 @@ document.getElementById("cards").addEventListener("click", e => {
   const k = h.dataset.sec, l = openSecs(), on = !l.includes(k);
   openSecs.v = on ? [...l, k] : l.filter(x => x !== k);
   try { localStorage.setItem("dpw-open", JSON.stringify(openSecs.v)); } catch (err) {}
-  document.querySelectorAll(`#cards .cat[data-sec="${CSS.escape(k)}"]`).forEach(x => x.classList.toggle("open", on));
+  document.querySelectorAll(`#cards .cat[data-sec="${CSS.escape(k)}"]`).forEach(x => { x.classList.toggle("open", on); x.setAttribute("aria-expanded", on); });
   document.querySelectorAll(`#cards .row[data-sec="${CSS.escape(k)}"]`).forEach(x => x.classList.toggle("shut", !on));
+});
+document.getElementById("cards").addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.closest(".cat[role=button]")) { e.preventDefault(); e.target.click(); }
 });
 // one line per Pi at the top of a phone: answering or not, temperature and waiting updates; a tap goes to its card
 function compactView(C, now) {
@@ -8545,7 +8561,7 @@ function qChart() {
   const st_ = niceStep(mx / 4), hi = Math.ceil(mx / st_) * st_ || 1;
   const x = ts => L + (ts - from) / (to - from) * (W - L - R), y = v => T + (1 - v / hi) * (H - T - B);
   const bw = Math.max(1, (W - L - R) * step / (to - from) - 1);
-  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Chart over time, with its latest values in the legend">`;
   for (let v = 0; v <= hi + 1e-9; v += st_) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v >= 1000 ? (v / 1000) + "k" : v}</text>`;
   timeTicks(from, to).forEach(ts => { s += `<text x="${x(ts)}" y="${H - 6}" text-anchor="middle">${tickLabel(ts, to - from)}</text>`; });
   rows.forEach(([b, [n, k]]) => {
@@ -8607,7 +8623,7 @@ function lineChart(id, legendId, key, maxKey, unit, refs, from, to, only) {
   hi = Math.ceil(hi / step) * step; lo = Math.floor(lo / step) * step;
   const x = ts => L + (ts - from) / (to - from) * (W - L - R);
   const y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Chart over time, with its latest values in the legend">`;
   for (let v = lo; v <= hi + 1e-9; v += step) {
     s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/>`;
     s += `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${+v.toFixed(1)}</text>`;
@@ -8671,7 +8687,7 @@ function strips(from, to) {
       if (b > a) s += `<rect x="${a}" y="0" width="${Math.max(b - a, 0.8)}" height="${H}" fill="${g.c}"/>`;
     });
     return s + `</svg>`;
-  }).join("") + `<svg viewBox="0 0 1000 18">${timeTicks(from, to).map(ts => `<text x="${x(ts)}" y="14" text-anchor="middle">${tickLabel(ts, to - from)}</text>`).join("")}</svg>`;
+  }).join("") + `<svg viewBox="0 0 1000 18" aria-hidden="true">${timeTicks(from, to).map(ts => `<text x="${x(ts)}" y="14" text-anchor="middle">${tickLabel(ts, to - from)}</text>`).join("")}</svg>`;
 }
 
 function events(now) {
@@ -8812,7 +8828,7 @@ function upChart(id, legendId, key, failKey, from, to) {
   const step = niceStep(hi / 5); hi = Math.ceil(hi / step) * step;
   const x = ts => L + (ts - from) / (to - from) * (W - L - R);
   const y = v => T + (1 - v / hi) * (H - T - B);
-  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Chart over time, with its latest values in the legend">`;
   for (let v = 0; v <= hi + 1e-9; v += step) {
     s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${+v.toFixed(1)}</text>`;
   }
@@ -9468,7 +9484,7 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
   :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
@@ -9538,12 +9554,12 @@ cat > "$D/www/help.html" <<'DPW_WWW'
   <div class="sub" id="ver">Help and user guide</div>
   <div class="tools">
     <a href="index.html">Back to the dashboard</a>
-    <select id="lang" aria-label="Language"><option value="help.html" selected>English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html">Italiano</option><option value="help.es.html">Español</option></select>
+    <select id="lang" aria-label="Language"><option value="help.html" selected>English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html">Italiano</option><option value="help.es.html">Español</option><option value="help.el.html">Ελληνικά</option></select>
     <button type="button" id="print">Print</button>
     <button type="button" class="menu" id="menu">Contents</button>
   </div>
   <input type="search" id="q" placeholder="Search the help" aria-label="Search the help" autocomplete="off">
-  <nav aria-label="Contents"><ol id="toc"><li class="part">Getting started</li><li><a href="#what">1. What DNS Pair Watch is</a></li><li><a href="#need">2. What you need</a></li><li><a href="#install">3. Installing</a></li><li><a href="#first">4. First steps after installing</a></li><li class="part">Everyday use</li><li><a href="#read">5. Reading the dashboard</a></li><li><a href="#tasks">6. Tasks and their safeguards</a></li><li><a href="#lookup">7. Looking up, allowing and blocking a name</a></li><li><a href="#language">8. Language and colours</a></li><li class="part">Administration</li><li><a href="#settings">9. Settings</a></li><li><a href="#users">10. Users, roles and two factor sign in</a></li><li><a href="#alerts">11. Alerts</a></li><li><a href="#backups">12. Backups in more than one place</a></li><li><a href="#maint">13. Maintenance window</a></li><li><a href="#history">14. Settings history</a></li><li class="part">Resilience and evidence</li><li><a href="#failover">15. Failover with keepalived</a></li><li><a href="#proof">16. Proving resilience</a></li><li><a href="#audit">17. The audit trail</a></li><li class="part">Security</li><li><a href="#https">18. HTTPS and the private certificate authority</a></li><li><a href="#signed">19. Signed releases</a></li><li><a href="#remote">20. Seeing it away from home</a></li><li><a href="#data">21. Your data</a></li><li class="part">Reference</li><li><a href="#doctor">22. The self check</a></li><li><a href="#trouble">23. Troubleshooting</a></li><li><a href="#update">24. Updating and removing</a></li><li><a href="#replace">25. Replacing a Pi</a></li><li><a href="#commands">26. Command reference</a></li><li><a href="#glossary">27. Glossary</a></li><li><a href="#licence">28. Licence and support</a></li></ol></nav>
+  <nav aria-label="Contents"><ol id="toc"><li class="part">Getting started</li><li><a href="#what">1. What DNS Pair Watch is</a></li><li><a href="#need">2. What you need</a></li><li><a href="#install">3. Installing</a></li><li><a href="#first">4. First steps after installing</a></li><li class="part">Everyday use</li><li><a href="#read">5. Reading the dashboard</a></li><li><a href="#tasks">6. Tasks and their safeguards</a></li><li><a href="#lookup">7. Looking up, allowing and blocking a name</a></li><li><a href="#threats">8. Suspicious traffic</a></li><li><a href="#language">9. Language and colours</a></li><li class="part">Administration</li><li><a href="#settings">10. Settings</a></li><li><a href="#users">11. Users, roles and two factor sign in</a></li><li><a href="#alerts">12. Alerts</a></li><li><a href="#integrations">13. Home Assistant and other systems</a></li><li><a href="#backups">14. Backups in more than one place</a></li><li><a href="#maint">15. Maintenance window</a></li><li><a href="#history">16. Settings history</a></li><li><a href="#central">17. Central view</a></li><li class="part">Resilience and evidence</li><li><a href="#failover">18. Failover with keepalived</a></li><li><a href="#proof">19. Proving resilience</a></li><li><a href="#audit">20. The audit trail</a></li><li class="part">Security</li><li><a href="#https">21. HTTPS and the private certificate authority</a></li><li><a href="#signed">22. Signed releases</a></li><li><a href="#remote">23. Seeing it away from home</a></li><li><a href="#data">24. Your data</a></li><li class="part">Reference</li><li><a href="#doctor">25. The self check</a></li><li><a href="#trouble">26. Troubleshooting</a></li><li><a href="#update">27. Updating and removing</a></li><li><a href="#replace">28. Replacing a Pi</a></li><li><a href="#a11y">29. Accessibility</a></li><li><a href="#commands">30. Command reference</a></li><li><a href="#glossary">31. Glossary</a></li><li><a href="#licence">32. Licence and support</a></li></ol></nav>
 </aside>
 <main id="main" data-empty="No section matches">
 <section class="sec" id="what"><h2><span class="n">1</span> What DNS Pair Watch is</h2>
@@ -9556,14 +9572,17 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <p>The web server never runs anything as administrator. It leaves a request in a folder, and a system service started for that one purpose picks it up. The part that faces the network stays as small and as powerless as possible.</p>
 </section>
 <section class="sec" id="need"><h2><span class="n">2</span> What you need</h2>
-<ul><li>Two or more machines running Pi-hole version 6, up to eight. A Raspberry Pi 4 or Pi 5 is ideal. Any machine with Debian or Ubuntu works too, such as a mini PC or a virtual machine. One machine works as well, but then nothing can cover for it.</li><li>Pi-hole installed directly or in a Docker container. The installer finds the container, or you name it with <code>DPW_PIHOLE_CONTAINER</code>.</li><li>A fixed address for every Pi, IPv4 or IPv6.</li><li>Optional extras the dashboard shows when it finds them: a shared address with keepalived, nebula-sync to copy settings between the Pis, dnscrypt-proxy for encrypted DNS, an NVMe SSD and a fan. A row for something you do not have shows a dash.</li></ul>
+<ul><li>Two or more machines running Pi-hole version 6, up to eight. One machine works as well, but then nothing can cover for it.</li><li>Raspberry Pi OS, Debian or Ubuntu in a version that still gets updates, with systemd and Python 3.9 or newer. Pi-hole also runs on systems such as Fedora or Alpine, which DNS Pair Watch does not support.</li><li>Pi-hole installed directly or in a Docker container. The installer finds the container, or you name it with <code>DPW_PIHOLE_CONTAINER</code>.</li><li>A fixed address for every Pi, IPv4 or IPv6.</li><li>Optional extras the dashboard shows when it finds them: a shared address with keepalived, nebula-sync to copy settings between the Pis, dnscrypt-proxy for encrypted DNS, an NVMe SSD and a fan. A row for something you do not have shows a dash.</li></ul>
+<h3>Hardware</h3>
+<table><tr><th>Part</th><th>Minimum</th><th>Recommended</th></tr><tr><td>Board</td><td>Raspberry Pi 3 B or Zero 2 W, or any 64 bit machine with Debian or Ubuntu</td><td>Raspberry Pi 4 with 2 GB or more, or Raspberry Pi 5</td></tr><tr><td>Memory</td><td>1 GB</td><td>2 GB, and 4 GB for an office network or a Central view of many installations</td></tr><tr><td>Storage</td><td>an 8 GB SD card with 4 GB free</td><td>an NVMe or USB SSD, or a high endurance A2 SD card of 32 GB</td></tr><tr><td>Network</td><td>Wi-Fi</td><td>wired Ethernet</td></tr><tr><td>Power</td><td>the official power supply</td><td>the official power supply, each Pi on its own socket, and a small UPS for the router and one Pi</td></tr></table>
+<p>DNS Pair Watch itself is light: its web service uses about 30 MB of memory, a reading takes a few seconds of processor time every two minutes, and history, backups and the audit trail stay well under 300 MB in a year. Pi-hole asks for 512 MB of memory and 2 GB of free space on its own. The heaviest part is the check for suspicious traffic, which reads a day of queries every ten minutes. With 200,000 queries a day it took about 4 seconds on a small x86 machine, so expect it to take several times longer on a Pi 3 and prefer a Pi 4 or Pi 5 for a busy network.</p>
 <p>Some readings exist only on some hardware. A Pi 5 measures its input voltage and power draw, a Pi 4 cannot. SD cards have no temperature sensor.</p>
 </section>
 <section class="sec" id="install"><h2><span class="n">3</span> Installing</h2>
 <p>Copy <code>install.sh</code> to each Pi and run it there. It asks for the addresses of the first two Pis and the shared address. Give the same answers and the same admin password on every Pi.</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
 <p>You can answer everything up front, which suits a script or a second run:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
      DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
      DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
      DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
@@ -9572,6 +9591,13 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <h3>More than two Pis, and more than one place</h3>
 <p>Install DNS Pair Watch on every Pi with the same admin password. Then open <b>Settings</b>, press <b>Add a Pi</b> for each further Pi, give it its address and its site, and save to every Pi. Sign out and in again so you are signed in on the new Pis too, and save once more so they get the same settings.</p>
 <p>A site is a place whose Pis serve the same devices, usually one home or one office. Pis at the same site cover for each other: a task that interrupts DNS on one of them only starts while another Pi of that site answers. Each site may have its own shared address.</p>
+<h3>Installing from the apt repository</h3>
+<p>DNS Pair Watch is also a Debian package in a signed apt repository. Updates then arrive with your normal system updates, and apt checks the signature of every package.</p>
+<pre tabindex="0">curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./&quot; | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update &amp;&amp; sudo apt install dnspairwatch
+sudo dnspairwatch-setup</pre>
+<p><code>dnspairwatch-setup</code> asks the same questions as <code>install.sh</code> and takes the same options. A Pi that already runs DNS Pair Watch is updated in place when the package arrives. The repository carries exactly the installer the release key signed, so both ways install the same thing. <code>sudo apt remove dnspairwatch</code> removes it and keeps your history, <code>sudo apt purge dnspairwatch</code> deletes that too.</p>
 </section>
 <section class="sec" id="first"><h2><span class="n">4</span> First steps after installing</h2>
 <ol><li>Open the dashboard and press <b>Sign in</b> in the menu on the left. After an update from version 22 or earlier, sign in as admin with your old PIN and choose a password.</li><li>Open <b>Settings</b>, check the names, roles, addresses and sites, and save to every Pi.</li><li>Under <b>My account</b>, switch on two factor sign in.</li><li>If you use HTTPS, trust each Pi's certificate authority once on each device, see <a href="#https">HTTPS</a>.</li><li>Under <b>Alerts</b>, set up at least one channel and send a test.</li><li>Under <b>Backups</b>, add a destination that is not the Pi's own disk.</li><li>On each Pi, run the self check: <code>sudo dnspairwatch-doctor</code>. It should end with nothing broken.</li></ol>
@@ -9597,20 +9623,27 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <p>Every task that can interrupt DNS starts only when another Pi of the same site answers DNS, and only one task runs at a time on a site. The covering Pis are taken from the settings on the Pi itself, so a web page cannot point the check elsewhere. Operators and admins may start tasks, viewers may not.</p>
 <table><tr><th>Button</th><th>What happens</th><th>Safeguards</th></tr><tr><td>Refresh</td><td>A fresh reading of that Pi.</td><td><ul><li>No sign in needed</li><li>At most once every 15 seconds</li></ul></td></tr><tr><td>Update gravity now</td><td>Downloads the blocklists again. DNS keeps working.</td><td><ul><li>Not within 5 minutes of the last update</li><li>Not while another task runs</li></ul></td></tr><tr><td>Upgrade Pi-hole</td><td>Runs <code>pihole -up</code>. DNS on that Pi stops for a minute or two.</td><td><ul><li>Another Pi of the site answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr><tr><td>Check for updates</td><td>Refreshes the package lists, installs nothing.</td><td>Same checks</td></tr><tr><td>Install system updates</td><td>A full system upgrade that keeps your configuration files.</td><td><ul><li>Another Pi of the site answers DNS</li><li>Says when a restart is needed</li></ul></td></tr><tr><td>Update boot firmware</td><td>On a Pi 4 or Pi 5, writes newer boot firmware during a restart. Shown only when an update exists.</td><td><ul><li>Another Pi of the site answers DNS</li><li>Do not cut the power during that restart</li></ul></td></tr><tr><td>Update containers</td><td>Pulls newer images for every Docker Compose container and restarts the changed ones.</td><td><ul><li>Another Pi of the site answers DNS</li><li>Checks DNS again afterwards</li></ul></td></tr><tr><td>Sync now</td><td>On the Pi that runs nebula-sync, copies settings, lists and local DNS records to the other Pis at once.</td><td><ul><li>Waits for nebula-sync to report success</li><li>Checks that every other Pi of the site answers afterwards</li></ul></td></tr><tr><td>Failover drill</td><td>On the Pi that holds the shared address, times the handover, see <a href="#proof">Proving resilience</a>.</td><td>keepalived is always resumed</td></tr><tr><td>Update dashboard</td><td>Installs the latest DNS Pair Watch release from GitHub, keeping everything you set.</td><td><ul><li>Installs only a release signed with the release key</li><li>DNS is not affected</li></ul></td></tr><tr><td>Proxy servers, Apply</td><td>Chooses which encrypted servers dnscrypt-proxy may use.</td><td>Puts the previous list back if DNS does not answer afterwards</td></tr><tr><td>Restart</td><td>Restarts the Pi. It is off the network for about a minute.</td><td>Another Pi of the site answers DNS</td></tr><tr><td>Back up now, Download</td><td>Makes a Teleporter backup, or downloads one of the last 14.</td><td>Backups stay readable only by the dashboard</td></tr></table>
 <p>Update one Pi, wait until its card says done, and only then update the next. The page refuses a second task while one runs. A Pi that is alone at its site can still make backups and update the dashboard, but tasks that interrupt DNS wait until it has a partner. The <b>Pi-hole</b> button in each card opens that Pi's own Pi-hole web interface. <b>Terminal</b> opens your computer's own terminal with <code>ssh</code> to that Pi, using the SSH user from Settings.</p>
+<p>If you are not signed in when you press a task button, Sign in opens and says which task is waiting. The task starts as soon as you are signed in, and a message at the top of the page confirms that it started.</p>
 </section>
 <section class="sec" id="lookup"><h2><span class="n">7</span> Looking up, allowing and blocking a name</h2>
 <p>Under <b>Look up a name</b>, type a name such as example.com and press <b>Look up</b>. Every Pi then answers for itself: whether it blocks the name or answers it, how long that took, and which of its blocklists, allowlists and own rules hold the name, regex rules included. A difference between the Pis shows at once, for example when only one of them has a rule.</p>
 <p>An operator or admin sees buttons under the answer. <b>Allow on every Pi</b> and <b>Block on every Pi</b> add the name with Pi-hole's own commands, <code>pihole allow</code> and <code>pihole deny</code>, on every Pi. When a Pi already has such a rule, a button removes it again on every Pi. Pi-hole reloads its lists without stopping DNS, so this works on a Pi that is alone at its site too, and every change is in the audit trail. In <b>Noisy devices</b>, <b>look up</b> next to a blocked name fills in the name for you.</p>
 </section>
-<section class="sec" id="language"><h2><span class="n">8</span> Language and colours</h2>
-<p>The dashboard and this help are in English, German, French, Italian and Spanish. Choose the language at the bottom of the menu, and each browser remembers its choice. The first time, the page follows your browser's language. Dates, numbers and durations follow the language. Names, domains and addresses that come from the Pis stay as they are. Light, Dark or System sets the colours.</p>
+<section class="sec" id="threats"><h2><span class="n">8</span> Suspicious traffic</h2>
+<p>Below the noisy devices, <b>Suspicious traffic in this period</b> lists devices whose DNS questions look like two patterns of malicious software.</p>
+<ul><li><b>Machine generated names.</b> Malware that searches for its control server tries many random looking names a day, most of which do not exist. A device is listed when it asked for at least ten such names in a day and most of them came back as not existing.</li><li><b>Possible DNS tunnelling.</b> Data can leave a network hidden in DNS questions, as a stream of long, random and ever different names under one domain, often asking for TXT records. A device is listed when it sent many such names under one domain.</li></ul>
+<p>Antivirus products, mail filters, content delivery networks and reverse lookups do similar things on purpose and are left out. A finding is worth a look, not a verdict: open the device to see everything it asked for, and look the name up. When you know a domain is harmless, an admin presses <b>Ignore</b> and every Pi leaves it out from then on. <b>watch again</b> undoes that.</p>
+<p>An alert can be sent when a device shows suspicious traffic, once per device and pattern a month. In Home Assistant the number of findings of the last day is a sensor.</p>
 </section>
-<section class="sec" id="settings"><h2><span class="n">9</span> Settings</h2>
+<section class="sec" id="language"><h2><span class="n">9</span> Language and colours</h2>
+<p>The dashboard and this help are in English, German, French, Italian, Spanish and Greek, and every language has a help page of its own. Choose the language at the bottom of the menu, and each browser remembers its choice. The first time, the page follows your browser's language. Dates, numbers and durations follow the language. Names, domains and addresses that come from the Pis stay as they are. Light, Dark or System sets the colours.</p>
+</section>
+<section class="sec" id="settings"><h2><span class="n">10</span> Settings</h2>
 <p>Open <b>Settings</b> in the menu. Saving needs an admin. Each Pi keeps its own copy of the settings, so save to every Pi.</p>
-<table><tr><th>Setting</th><th>What it is for</th></tr><tr><td>Name</td><td>How the Pi is called on its card and in the charts.</td></tr><tr><td>Role</td><td>A short label such as Master or Backup, used in legends, buttons and the events table.</td></tr><tr><td>Address</td><td>The fixed IPv4 or IPv6 address of the Pi. IPv6 addresses are written as usual, for example <code>fd00::10</code>.</td></tr><tr><td>SSH user</td><td>The user for the Terminal button, for example <code>pi</code>.</td></tr><tr><td>Site</td><td>The place the Pi belongs to. Pis at the same site cover for each other.</td></tr><tr><td>Shared address</td><td>One per site: the keepalived address your router hands out as DNS server, which moves to another Pi of the site when one fails. Leave it empty if you do not use one.</td></tr><tr><td>Warning and alarm temperature</td><td>From the warning temperature readings show in red. The alarm is a line on the chart and the level for alerts. A Pi slows itself down at 80 °C.</td></tr><tr><td>Port and HTTPS</td><td>Where the dashboard listens and whether it encrypts. Changing them restarts the dashboard and the page moves to the new address.</td></tr><tr><td>Everyone must sign in</td><td>Hides the dashboard from anyone who is not signed in.</td></tr></table>
+<table><tr><th>Setting</th><th>What it is for</th></tr><tr><td>Name</td><td>How the Pi is called on its card and in the charts.</td></tr><tr><td>Role</td><td>A short label such as Master or Backup, used in legends, buttons and the events table.</td></tr><tr><td>Address</td><td>The fixed IPv4 or IPv6 address of the Pi. IPv6 addresses are written as usual, for example <code>fd00::10</code>.</td></tr><tr><td>DNS name</td><td>Only for a Let's Encrypt certificate: a full name such as pihole.example.org, see <a href="#https">HTTPS</a>.</td></tr><tr><td>SSH user</td><td>The user for the Terminal button, for example <code>pi</code>.</td></tr><tr><td>Site</td><td>The place the Pi belongs to. Pis at the same site cover for each other.</td></tr><tr><td>Shared address</td><td>One per site: the keepalived address your router hands out as DNS server, which moves to another Pi of the site when one fails. Leave it empty if you do not use one.</td></tr><tr><td>Warning and alarm temperature</td><td>From the warning temperature readings show in red. The alarm is a line on the chart and the level for alerts. A Pi slows itself down at 80 °C.</td></tr><tr><td>Port and HTTPS</td><td>Where the dashboard listens and whether it encrypts. Changing them restarts the dashboard and the page moves to the new address.</td></tr><tr><td>Everyone must sign in</td><td>Hides the dashboard from anyone who is not signed in.</td></tr></table>
 <p><b>Add a Pi</b> adds a Pi, up to eight, and <b>Remove this Pi</b> removes one. A new site name gets its own shared address field at once.</p>
 </section>
-<section class="sec" id="users"><h2><span class="n">10</span> Users, roles and two factor sign in</h2>
+<section class="sec" id="users"><h2><span class="n">11</span> Users, roles and two factor sign in</h2>
 <p>Everyone who changes anything signs in with their own name, so the audit trail shows who did what. <b>Sign in</b> signs you in on every Pi for 12 hours. The session is kept in this browser and sent with each request, never as a cookie, so another website cannot act in your name.</p>
 <table><tr><th>Role</th><th>May</th></tr><tr><td>viewer</td><td>See the dashboard</td></tr><tr><td>operator</td><td><ul><li>Everything a viewer may</li><li>Run tasks, restart a Pi, sync, take and download backups</li></ul></td></tr><tr><td>admin</td><td><ul><li>Everything an operator may</li><li>Change settings and certificates</li><li>Manage users and alerts, backups, maintenance and integrations</li><li>Read and export the audit trail</li></ul></td></tr></table>
 <p>An admin manages users under <b>Users</b>. Every change is saved on every Pi. There is always at least one admin, and nobody can remove themselves. Passwords need at least 8 characters and are stored only as salted PBKDF2 hashes. Five wrong passwords lock that user for 15 minutes, and ten from one address lock that address. An admin can lift a lock under <b>Users</b>.</p>
@@ -9619,41 +9652,60 @@ cat > "$D/www/help.html" <<'DPW_WWW'
 <p>The page then shows eight recovery codes, once. Keep them safe: each one signs you in once in place of a code if you lose your phone. A code from the app is accepted once and for about a minute, so the clocks of the Pis must be right. An admin can switch two factor sign in off for someone under <b>Users</b>.</p>
 <h3>Forgotten password or locked out</h3>
 <p>On the Pi, set a new admin password and lift every lock, then do the same on the other Pis:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
+<h3>The same users on every Pi</h3>
+<p>Every change to a user is sent to every Pi you are signed in on. The <b>Users</b> panel also compares a fingerprint of the users, passwords, roles and two factor settings of every Pi. When they differ, for example after a new or replaced Pi was installed with its own admin password, the panel says so and offers <b>Copy the users of</b> the first Pi <b>to every other Pi</b>. Sign in on the new Pi first with the password given at its installation, then press it. The copy includes the password hashes and two factor secrets, so everyone signs in everywhere as before. Users that existed only on the other Pi are removed there and signed out. The copy is refused if it would leave a Pi without an admin or take your own admin role away.</p>
 </section>
-<section class="sec" id="alerts"><h2><span class="n">11</span> Alerts</h2>
+<section class="sec" id="alerts"><h2><span class="n">12</span> Alerts</h2>
 <p>An admin sets alerts under <b>Alerts</b> and saves them to every Pi. Each Pi checks once a minute whether DNS answers on itself and on every other Pi, whether it runs hotter than the alarm line, whether the shared address moved to it, whether nebula-sync failed, whether its storage reports wear or errors, whether a maintenance window failed and whether a certificate runs out within three weeks. Because each Pi watches the others, an alert still comes when a Pi is down completely, and only one Pi sends it: the first one in the list that still answers.</p>
 <p>A problem gets one message, a reminder every few hours while it lasts, and a back to normal message when it ends. A quiet period and an hourly cap stop a bad hour from flooding your phone. <b>Send a test</b> checks the channels you saved.</p>
 <p>Two further options: an alert when Pi-hole's blocklists were not updated for over a week, which usually means its weekly update fails, and a summary every Monday morning in which each Pi says how its week went: DNS answered, queries and the share blocked, the warmest moment, waiting updates, its last backup, its audit trail and whether the other Pis answer.</p>
 <table><tr><th>Channel</th><th>How to set it up</th></tr><tr><td>ntfy</td><td><ul><li>Install the ntfy app and subscribe to a topic that is hard to guess</li><li>Enter the same topic here, the server stays https://ntfy.sh unless you run your own</li></ul></td></tr><tr><td>Telegram</td><td><ul><li>Talk to @BotFather, send /newbot and copy the token</li><li>Send any message to your bot, open https://api.telegram.org/bot&lt;token&gt;/getUpdates and copy the chat id</li></ul></td></tr><tr><td>Email</td><td><ul><li>Any mailbox that allows SMTP, for example smtp.office365.com, port 587 with STARTTLS</li><li>Many providers need an app password</li></ul></td></tr><tr><td>WhatsApp</td><td><ul><li>Uses CallMeBot, a free gateway for personal use</li><li>Add +34 644 66 32 62 to your contacts and send it: I allow callmebot to send me messages</li><li>Enter the API key it answers with and your number with the country code</li></ul></td></tr></table>
 <p>Tokens, passwords and keys stay on the Pis and show as stars on the page. Every alert sent, and every failure to send one, is in the audit trail.</p>
+<h3>More channels</h3>
+<table><tr><th>Channel</th><th>How to set it up</th></tr><tr><td>Viber</td><td><ul><li>Viber's bot API needs a bot of your own, which Viber approves on request</li><li>Viber charges a monthly fee for bots made since February 2024</li><li>Enter the bot's token and your Viber user id, which the bot receives when you first message it</li></ul></td></tr><tr><td>Slack</td><td><ul><li>In Slack, create an app with Incoming Webhooks for the channel</li><li>Paste the webhook address, which starts with https://hooks.slack.com</li></ul></td></tr><tr><td>Microsoft Teams</td><td><ul><li>In the channel, open Workflows and add the template Post to a channel when a webhook request is received</li><li>Paste the address it gives you</li><li>The alert arrives as a card</li></ul></td></tr><tr><td>Discord</td><td><ul><li>Channel settings, Integrations, Webhooks, New Webhook</li><li>Paste its address</li></ul></td></tr><tr><td>Gotify</td><td><ul><li>Make an application on your Gotify server</li><li>Enter the server address and the application token</li></ul></td></tr><tr><td>Pushover</td><td>Enter your user key and the token of an application you made at pushover.net</td></tr><tr><td>PagerDuty</td><td><ul><li>Add an Events API v2 integration to a service</li><li>Enter its integration key</li><li>A problem opens an incident and its back to normal message resolves the same incident</li></ul></td></tr><tr><td>Webhook</td><td><ul><li>Anything that takes a JSON POST, such as n8n, Node-RED or your own script</li><li>The message carries the title, the text, whether it is urgent, the kind of problem and the time</li><li>A bearer token can be added</li></ul></td></tr><tr><td>Home Assistant</td><td>Sends each alert over MQTT as well, see <a href="#integrations">Home Assistant and other systems</a></td></tr></table>
 </section>
-<section class="sec" id="backups"><h2><span class="n">12</span> Backups in more than one place</h2>
+<section class="sec" id="integrations"><h2><span class="n">13</span> Home Assistant and other systems</h2>
+<p>An admin sets these under <b>Integrations</b> and saves them to every Pi.</p>
+<h3>Home Assistant over MQTT</h3>
+<p>Fill in the broker, usually the Mosquitto add-on of Home Assistant, with its user and password, and press <b>Test the broker</b>. Every Pi then appears in Home Assistant by itself as a device, through MQTT discovery, with these sensors: DNS answering, holds the shared address, problem (with the current problems as attributes), processor temperature, DNS answer time, queries and blocked today, blocked share, system updates waiting, up since, suspicious names today and the last alert. Each Pi reports every two minutes, and its sensors become unavailable ten minutes after it stops, which is how a Pi that died shows up there.</p>
+<p>Tick <b>Send alerts over MQTT too</b> under <b>Alerts</b>, and each alert also arrives on the topic <code>dnspairwatch/&lt;Pi&gt;/alert</code> as JSON, ready for an automation, for example to flash a light or speak on a speaker.</p>
+<h3>Heartbeat</h3>
+<p>A Pi that lost its power or its line cannot send an alert. <b>Heartbeat</b> covers that: every two minutes, while DNS answers, each Pi calls an address you give it, for example a check at healthchecks.io or a push monitor in Uptime Kuma. When the calls stop, that service warns you. Give each Pi its own check, so you know which one stopped.</p>
+<h3>Uptime monitors, Prometheus and Grafana</h3>
+<p><code>/api/health</code> on each Pi answers 200 while the Pi answers DNS and its last reading is fresh, and 503 otherwise, with no sign in needed. <code>/metrics</code> gives the readings in Prometheus format. The repository holds a ready dashboard for Grafana, <code>contrib/grafana-dashboard.json</code>, and alert rules for Prometheus, <code>contrib/prometheus-rules.yml</code>. Syslog to a SIEM is described under <a href="#audit">The audit trail</a>.</p>
+</section>
+<section class="sec" id="backups"><h2><span class="n">14</span> Backups in more than one place</h2>
 <p>Each Pi keeps its last 14 configuration backups on its own disk. That copy dies with the disk, so an admin can add up to six destinations under <b>Backups</b>. Every backup, the nightly one and <b>Back up now</b>, is copied to each destination that is on, and every copy is checked after it arrives. <b>Test</b> sends a small file, checks it and removes it. Each destination keeps the newest copies of each Pi, 30 unless you choose otherwise, so all Pis can share one folder.</p>
 <table><tr><th>Destination</th><th>How to set it up</th></tr><tr><td>NAS share (SMB)</td><td><ul><li>Make a shared folder on the NAS and a user that may write to it</li><li>Enter the NAS address, share, folder, user and password</li></ul></td></tr><tr><td>Another machine (rsync over ssh)</td><td><ul><li>Save the destination once, then open Backups again: it shows each Pi's own key</li><li>Add that line to <code>~/.ssh/authorized_keys</code> of the user on that machine, then press Test</li></ul></td></tr><tr><td>Cloud (rclone)</td><td><ul><li>On the Pi: <code>sudo apt install rclone</code>, then <code>sudo rclone config</code> and create a remote</li><li>For SharePoint or OneDrive choose onedrive, answer No to auto config, run <code>rclone authorize "onedrive"</code> on your computer and paste the result back</li><li>Google Drive, Dropbox, S3, Backblaze and many more work the same way</li></ul></td></tr><tr><td>A folder on this Pi</td><td><ul><li>A USB stick or second disk under /mnt or /media</li><li>Protects against a damaged file, not against losing the Pi</li></ul></td></tr></table>
 <p>Tick <b>Encrypt before it leaves the Pi</b> for any destination you do not fully control. The copy is then encrypted with AES 256 and your passphrase, and only that passphrase opens it:</p>
-<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Keep the passphrase somewhere other than the Pis.</p>
 </section>
-<section class="sec" id="maint"><h2><span class="n">13</span> Maintenance window</h2>
+<section class="sec" id="maint"><h2><span class="n">15</span> Maintenance window</h2>
 <p>Under <b>Maintenance</b> an admin picks a day and a time, and which updates run then: system updates, Pi-hole, Docker containers, boot firmware and DNS Pair Watch itself. Each run starts with a configuration backup and ends with a restart when the updates need one.</p>
 <p>At each site the Pis go one after the other. The Pis that do not serve the network go first, the one holding the shared address last. Each next Pi starts after the wait you set, 45 minutes by default, and only when every Pi before it finished in good health and answers DNS. Otherwise it skips this window and an alert says why. A failed step stops that Pi's run. Sites do not wait for each other. Each card shows how its last window went, and every step is in the audit trail.</p>
 </section>
-<section class="sec" id="history"><h2><span class="n">14</span> Settings history</h2>
+<section class="sec" id="history"><h2><span class="n">16</span> Settings history</h2>
 <p>Every saved change in Settings, Alerts, Backups, Maintenance and Integrations keeps a version, the last 60 on each Pi. Under <b>Settings history</b> you see who changed what and when, compare any version with now, and restore it. Restoring first keeps the current settings as a version, so you can always go back. <b>Export the settings</b> downloads them as a file, and <b>Import a file</b> applies such a file to every Pi, which is also the quickest way to set up new Pis the same way. Passwords, tokens and keys never leave the Pis: an exported file has stars instead, and a restore or import keeps the ones set now. Users are not part of it.</p>
 </section>
-<section class="sec" id="failover"><h2><span class="n">15</span> Failover with keepalived</h2>
+<section class="sec" id="central"><h2><span class="n">17</span> Central view</h2>
+<p>The <b>Central view</b> shows several installations side by side, for example the homes of your family or the offices you look after, each with its Pis, whether they answer DNS, their problems, queries a day and version.</p>
+<ol><li>On each installation you want to watch, sign in as admin, open <b>Integrations</b> and press <b>Make a token for a central view</b>. Copy the address and the token it shows. The token only reads a summary and can do nothing else.</li><li>On your own installation, open <b>Central view</b>, press <b>Add an installation</b>, give it a name, the address and the token, and press <b>Save on this Pi</b>.</li><li>Press <b>Ask them now</b> to see them at once. From then on this Pi asks each one every two minutes.</li></ol>
+<p>This Pi asks, not your browser, so the page works from anywhere you can reach your own dashboard. The first time it reaches an installation over HTTPS it remembers that installation's certificate, and it refuses to send the token to a machine that shows a different one later. After you change certificates there on purpose, press <b>Forget its certificate</b>. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, never by opening a port to the internet. An alert can be sent when an installation cannot be reached or one of its Pis stops answering DNS.</p>
+</section>
+<section class="sec" id="failover"><h2><span class="n">18</span> Failover with keepalived</h2>
 <p>With a shared address, your router hands out one DNS address, and keepalived moves it to another Pi when the one holding it fails. DNS Pair Watch can set this up for you. Run the installer with <code>DPW_FAILOVER=1</code> on every Pi of the site:</p>
-<pre>sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
 <p>It installs keepalived and writes <code>/etc/keepalived/keepalived.conf</code> from the settings. The first Pi of the site in the settings is the main one. The others are backups in the order they are listed. The Pis talk to each other directly, without multicast. Every few seconds keepalived runs a health check that only counts a Pi as healthy while <code>pihole-FTL</code> runs and answers a DNS question, so a Pi whose DNS stopped hands the address on even when the Pi itself is still up. The main Pi takes the address back 60 seconds after it is healthy again, so it does not flap.</p>
 <div class="box"><p>Safety comes first, because a mistake takes DNS down for the whole house. The setup refuses to run when the shared address already answers on the network and it is not one of your Pis. It never overwrites a keepalived configuration it did not write, unless you set <code>DPW_FAILOVER_REPLACE=1</code>, and then it keeps a copy next to it. Test it on your Pis, then run a failover drill.</p></div>
 <p>The <b>keepalived</b> row on each card shows whether the Pi holds the shared address, stands by or is in fault, and whether keepalived was set up by DNS Pair Watch or by you. <code>install.sh --uninstall</code> removes a configuration it wrote and puts back the one you had before, and leaves alone a setup it did not create. To see what the setup would do without changing anything:</p>
-<pre>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
 <p>DHCP failover is not part of it. nebula-sync copies the Pi-hole settings between the Pis.</p>
 </section>
-<section class="sec" id="proof"><h2><span class="n">16</span> Proving resilience</h2>
+<section class="sec" id="proof"><h2><span class="n">19</span> Proving resilience</h2>
 <h3>Failover drill</h3>
 <p>On the Pi that holds the shared address, <b>Failover drill</b> pauses keepalived there and times how long another Pi takes to answer DNS on the shared address. It waits five seconds to confirm DNS stays up, resumes keepalived and times the way back. keepalived is always resumed, whatever happens. The card shows the last drill. Run it once a month: it turns "it should fail over" into a measured result.</p>
 <h3>Availability report</h3>
@@ -9662,11 +9714,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <p>Each Pi serves Prometheus metrics at <code>/metrics</code>: DNS up, lookup time, temperature, the shared address, queries in the last 24 hours, backups, nebula-sync and whether the audit trail is intact. Under <b>Integrations</b> an admin makes a metrics token, which Prometheus sends as a Bearer token. There every audit entry can also go by syslog (RFC 5424, UDP or TCP) to Wazuh, Splunk, Graylog or another SIEM, which also keeps a copy of the audit trail away from the Pis.</p>
 <p>For an uptime monitor such as Uptime Kuma, <code>/api/health</code> answers 200 while the Pi answers DNS and its last reading is under ten minutes old, and 503 otherwise. It needs no sign in and tells nothing else.</p>
 </section>
-<section class="sec" id="audit"><h2><span class="n">17</span> The audit trail</h2>
+<section class="sec" id="audit"><h2><span class="n">20</span> The audit trail</h2>
 <p>Each Pi records every sign in, failed sign in and lock, every task with who asked for it and how it ended, every change of settings, users and certificates, every backup download and every update. Each entry carries the hash of the one before it, so changing, removing or inserting an entry breaks the chain from that point. <b>Audit trail</b> shows the newest entries with the result of that check, and exports the whole record as CSV or JSON lines. Keep regular exports elsewhere: someone with full rights on a Pi could rewrite its chain, but not the copies you already hold.</p>
 <p>When the trail on a Pi passes 10 MB, it is compressed into a sealed archive beside it and the chain carries on in a fresh file. The fingerprint of every archive and the last link of the chain are kept in <code>anchor.json</code>, so the check notices an archive that was changed or removed. Exports and the PDF report still read the archives, and <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code> walks every archive line by line as well.</p>
 </section>
-<section class="sec" id="https"><h2><span class="n">18</span> HTTPS and the private certificate authority</h2>
+<section class="sec" id="https"><h2><span class="n">21</span> HTTPS and the private certificate authority</h2>
 <p>Without HTTPS the dashboard and your password travel unencrypted across your network. That is acceptable on a private network you trust, and HTTPS is better as soon as other people or guest devices share it.</p>
 <p>Tick <b>Use HTTPS</b> in Settings and save to every Pi. Each Pi then creates its own small certificate authority and signs a certificate for its own addresses and its site's shared address. The authority may only vouch for addresses on your home networks and for that Pi's own names, so even someone who stole it could not fake any other website. The Pi renews its certificate a month before it runs out, and devices that trust the authority accept the new one without a warning.</p>
 <h3>Trusting each Pi once</h3>
@@ -9674,26 +9726,30 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <table><tr><th>Device</th><th>Steps</th></tr><tr><td>Mac</td><td><ul><li>Double click the file, Keychain Access adds it</li><li>Double click DNS Pair Watch CA, open Trust, set When using this certificate to Always Trust</li><li>Quit the browser and open the dashboard again</li></ul></td></tr><tr><td>iPhone or iPad</td><td><ul><li>Open the link in Safari and allow the download</li><li>Settings, General, VPN and Device Management, install the profile</li><li>Settings, General, About, Certificate Trust Settings, switch on full trust</li></ul></td></tr><tr><td>Windows</td><td><ul><li>Double click the file, Install Certificate, Current User</li><li>Place it in Trusted Root Certification Authorities</li><li>Restart the browser</li></ul></td></tr></table>
 <p>After you change a Pi's address, press <b>Make new certificates</b>. An address on the same home network keeps the same authority. A certificate only names addresses its authority may vouch for. To cover IPv6 addresses with an authority made before version 30, remove <code>/var/lib/dnspairwatch/tls/ca.pem</code> and <code>ca.key</code> on that Pi, press <b>Make new certificates</b> and trust the new authority once more.</p>
 <p>To use your own certificate, install it with <code>DPW_CERT</code> and <code>DPW_KEY</code>. A Pi that cannot load its certificate falls back to plain HTTP, so you can always reach it.</p>
+<h3>Let's Encrypt for a name of your own</h3>
+<p>When you reach the dashboard under a name of your own, such as pihole.example.org, a certificate from Let's Encrypt is trusted by every browser with nothing to install. DNS Pair Watch gets it through a DNS record, so no port has to be opened to the internet. The name's zone must be at Cloudflare.</p>
+<ol><li>In Cloudflare, make an API token with the permission to edit DNS of that zone.</li><li>In <b>Settings</b>, give each Pi its <b>DNS name</b>, switch on <b>Use HTTPS</b> and save to every Pi.</li><li>Under <b>Let's Encrypt</b>, enter the token and, if you like, an email address for expiry notices, tick the Subscriber Agreement after reading it, and press <b>Get Let's Encrypt certificates</b>. Try the test service first if you want to check the setup without using up Let's Encrypt's limits.</li></ol>
+<p>Each Pi installs certbot if needed, proves its name and restarts its dashboard. Open it under its name from then on. certbot renews the certificate by itself, and an alert comes when a renewal fails. The Pis reach each other by those names too and check the certificates like any website.</p>
 </section>
-<section class="sec" id="signed"><h2><span class="n">19</span> Signed releases</h2>
+<section class="sec" id="signed"><h2><span class="n">22</span> Signed releases</h2>
 <p>Every release carries a signature, <code>install.sh.sig</code>, made with the DNS Pair Watch release key. Each Pi keeps the public half of that key, and <b>Update dashboard</b> and the maintenance window install a download only when its signature matches. To check a downloaded installer by hand:</p>
-<pre>echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
 <p>It must answer Good "dpw-release" signature. The key fingerprint is <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 </section>
-<section class="sec" id="remote"><h2><span class="n">20</span> Seeing it away from home</h2>
+<section class="sec" id="remote"><h2><span class="n">23</span> Seeing it away from home</h2>
 <p>Never open the dashboard's port on your router to the internet. Use a private network link instead. Tailscale works well: install it on one Pi, advertise your home network as a subnet route, approve it, and install Tailscale on your laptop or phone. A WireGuard VPN on your router does the same. Pis at different sites need such a link between them too, so that they can see and watch each other.</p>
 <p>To open the dashboard as an app: in Safari on a Mac <b>File</b>, <b>Add to Dock</b>, in Chrome <b>Cast, save and share</b>, <b>Create shortcut</b>, <b>Open as window</b>, in Edge <b>Apps</b>, <b>Install this site as an app</b>, and on an iPhone <b>Share</b>, <b>Add to Home Screen</b>.</p>
 </section>
-<section class="sec" id="data"><h2><span class="n">21</span> Your data</h2>
-<ul><li>Everything stays on your Pis, in <code>/var/lib/dnspairwatch</code>. Nothing is sent to the author or any other service.</li><li>Readings are kept for about 13 months, under 20 MB per Pi.</li><li>Query counts are read from Pi-hole's own database without changing it. The web service may read that one file and nothing else of Pi-hole.</li><li>The only traffic the Pis create outside your network is a test lookup every 2 minutes and the tests of three public DNS services every 5 minutes. They contact GitHub only when you update the dashboard.</li><li>Your browser asks GitHub once per page load whether a newer release exists, with no information about you or your Pis.</li></ul>
+<section class="sec" id="data"><h2><span class="n">24</span> Your data</h2>
+<ul><li>Everything stays on your Pis, in <code>/var/lib/dnspairwatch</code>. Nothing is sent to the author or any other service, apart from what you switch on yourself: alerts, backup copies elsewhere, syslog, MQTT, the heartbeat and the Central view.</li><li>Readings are kept for about 13 months, under 20 MB per Pi.</li><li>Query counts are read from Pi-hole's own database without changing it. The web service may read that one file, Pi-hole's blocklists for the lookups, and nothing else of Pi-hole.</li><li>The only traffic the Pis create outside your network is a test lookup every 2 minutes and the tests of three public DNS services every 5 minutes. They contact GitHub only when you update the dashboard.</li><li>Your browser asks GitHub once per page load whether a newer release exists, with no information about you or your Pis.</li></ul>
 </section>
-<section class="sec" id="doctor"><h2><span class="n">22</span> The self check</h2>
+<section class="sec" id="doctor"><h2><span class="n">25</span> The self check</h2>
 <p>On any Pi, run:</p>
-<pre>sudo dnspairwatch-doctor</pre>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
 <p>It goes through everything DNS Pair Watch relies on and says for each check ok, WARN or FAIL, with what to do. It checks the settings and whether this Pi is in them, Pi-hole and local DNS, the dashboard's services, that the dashboard answers on IPv4 and IPv6, the readings and details, access to the query database, the clock, the certificate, the release key, the admins and the audit trail, disk space, every other Pi's DNS and version, keepalived, nebula-sync and the backup copies. It changes nothing. <code>--json</code> gives the same for a script, and the exit code is 1 when something is broken. Run it after installing, after an update and whenever something looks wrong.</p>
 </section>
-<section class="sec" id="trouble"><h2><span class="n">23</span> Troubleshooting</h2>
+<section class="sec" id="trouble"><h2><span class="n">26</span> Troubleshooting</h2>
 <h3>A card says it cannot reach a Pi</h3>
 <p>Check that the Pi is on and its address in Settings is right. Over HTTPS, open the link on the card and accept the certificate. On the Pi, <code>sudo dnspairwatch-doctor</code> shows what is wrong.</p>
 <h3>A task says no other Pi at this site answers</h3>
@@ -9709,21 +9765,26 @@ ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install
 <h3>An IPv6 address does not open</h3>
 <p>Write it in square brackets in the browser, for example <code>http://[fd00::10]:8099</code>. A link local address, starting with fe80, cannot be used.</p>
 </section>
-<section class="sec" id="update"><h2><span class="n">24</span> Updating and removing</h2>
+<section class="sec" id="update"><h2><span class="n">27</span> Updating and removing</h2>
 <p>To update, press <b>Update dashboard</b> on each card when a new version is out, or run the new <code>install.sh</code> on each Pi, one after the other. Everything you set stays. To remove it, run <code>sudo bash install.sh --uninstall</code>. It removes the services and programs, and a keepalived setup it created. Your history and backups stay in <code>/var/lib/dnspairwatch</code> until you delete that folder.</p>
+<p>When DNS Pair Watch came from the apt repository, <b>Update dashboard</b> updates it through apt, and so does your usual <code>sudo apt upgrade</code>.</p>
 </section>
-<section class="sec" id="replace"><h2><span class="n">25</span> Replacing a Pi</h2>
+<section class="sec" id="replace"><h2><span class="n">28</span> Replacing a Pi</h2>
 <p>When a Pi dies or its SD card or SSD fails, the other Pis of its site keep answering DNS and the dashboard shows it as down. To put a replacement in its place:</p>
-<ol><li>Install Raspberry Pi OS on the new hardware and give it the old Pi's address, with a reservation in the router or a fixed address. If it gets a new address, change it in <b>Settings</b> on the other Pis afterwards.</li><li>Install Pi-hole. If nebula-sync runs on the main Pi, it brings the lists, rules and settings across at its next run. Otherwise restore the latest Teleporter backup, which is in <code>/var/lib/dnspairwatch/backups</code> on the other Pis and in every place listed under <b>Backups</b>.</li><li>Run the installer with the same answers and the same admin password as on the other Pis. Users and two factor sign in are kept on each Pi, so set them again under <b>Users</b>, or copy <code>/var/lib/dnspairwatch/auth/users.json</code> from another Pi.</li><li>If HTTPS is on, the new Pi has made a new certificate authority. Trust it on your devices, see <a href="#https">HTTPS</a>, and on each other Pi run <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> so they learn the new one at their next reading.</li><li>If DNS Pair Watch set up keepalived, run the installer with <code>DPW_FAILOVER=1</code> so the new Pi takes its old place in the order.</li><li>Run <code>sudo dnspairwatch-doctor</code> on every Pi of the site, then the <b>Failover drill</b>.</li></ol>
+<ol><li>Install Raspberry Pi OS on the new hardware and give it the old Pi's address, with a reservation in the router or a fixed address. If it gets a new address, change it in <b>Settings</b> on the other Pis afterwards.</li><li>Install Pi-hole. If nebula-sync runs on the main Pi, it brings the lists, rules and settings across at its next run. Otherwise restore the latest Teleporter backup, which is in <code>/var/lib/dnspairwatch/backups</code> on the other Pis and in every place listed under <b>Backups</b>.</li><li>Run the installer with the same answers and the same admin password as on the other Pis. Then sign in, open <b>Users</b> and press <b>Copy the users of</b> another Pi <b>to every other Pi</b>, so the new Pi gets the users, passwords and two factor sign in of the others.</li><li>If HTTPS is on, the new Pi has made a new certificate authority. Trust it on your devices, see <a href="#https">HTTPS</a>, and on each other Pi run <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> so they learn the new one at their next reading.</li><li>If DNS Pair Watch set up keepalived, run the installer with <code>DPW_FAILOVER=1</code> so the new Pi takes its old place in the order.</li><li>Run <code>sudo dnspairwatch-doctor</code> on every Pi of the site, then the <b>Failover drill</b>.</li></ol>
 <p>The old Pi's history goes with its card unless you kept a copy of <code>/var/lib/dnspairwatch</code>. Its audit trail goes the same way unless it was sent to a SIEM by syslog, which is a good reason to switch syslog on.</p>
 </section>
-<section class="sec" id="commands"><h2><span class="n">26</span> Command reference</h2>
+<section class="sec" id="a11y"><h2><span class="n">29</span> Accessibility</h2>
+<p>The dashboard and this help aim at WCAG 2.1 and 2.2 level AA, the level European public bodies are asked for. Every change is checked automatically with axe-core, in light and dark and in every language, and the check fails on any finding. Text has enough contrast in both themes, every field has a label, a visible ring shows where the keyboard is, a link at the very top skips to the dashboard, the folding sections on a phone work with the keyboard and a screen reader, the language of the page follows your choice, and movement stops when your system asks for reduced motion. Charts carry a short description, and their values are written out in the legend.</p>
+<p>An automatic check does not find everything. If something stands in your way, please open an issue on GitHub and say what you used, for example VoiceOver on an iPhone.</p>
+</section>
+<section class="sec" id="commands"><h2><span class="n">30</span> Command reference</h2>
 <table><tr><th>Command</th><th>What it does</th></tr><tr><td><code>sudo dnspairwatch-doctor</code></td><td>The self check</td></tr><tr><td><code>sudo bash install.sh</code></td><td>Installs or updates</td></tr><tr><td><code>sudo bash install.sh --uninstall</code></td><td>Removes DNS Pair Watch</td></tr><tr><td><code>sudo /usr/local/bin/dnspairwatch-collect</code></td><td>Takes a reading now</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</code></td><td>Shows what the failover setup would do</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code></td><td>Checks the whole audit trail, archives included</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</code></td><td>Lifts every sign in lock</td></tr><tr><td><code>systemctl status dnspairwatch-web</code></td><td>Shows whether the dashboard runs</td></tr></table>
 </section>
-<section class="sec" id="glossary"><h2><span class="n">27</span> Glossary</h2>
+<section class="sec" id="glossary"><h2><span class="n">31</span> Glossary</h2>
 <table><tr><th>Word</th><th>Meaning</th></tr><tr><td>Site</td><td>A place whose Pis serve the same devices and cover for each other.</td></tr><tr><td>Shared address</td><td>The address the router hands out as DNS server, held by one Pi of the site at a time.</td></tr><tr><td>keepalived</td><td>The program that moves the shared address between the Pis.</td></tr><tr><td>Failover</td><td>The move of the shared address to another Pi when the one holding it fails.</td></tr><tr><td>nebula-sync</td><td>A separate tool that copies Pi-hole settings from one Pi to the others.</td></tr><tr><td>Gravity</td><td>Pi-hole's database of blocked domains, rebuilt from the blocklists.</td></tr><tr><td>Teleporter</td><td>Pi-hole's own backup of its configuration.</td></tr><tr><td>Audit trail</td><td>The record of everything done on a Pi, each entry tied to the one before it.</td></tr></table>
 </section>
-<section class="sec" id="licence"><h2><span class="n">28</span> Licence and support</h2>
+<section class="sec" id="licence"><h2><span class="n">32</span> Licence and support</h2>
 <p>DNS Pair Watch is © 2026 John Zeppos and released under the MIT licence. You may use, copy, change and share it, also commercially, as long as the copyright notice and the licence stay with it. It comes without any warranty. It was written with AI assistance under the design and direction of John Zeppos.</p>
 <p>Pi-hole is a registered trademark of Pi-hole LLC. This project is not affiliated with or endorsed by Pi-hole LLC. If DNS Pair Watch is useful to you, consider supporting Pi-hole itself too.</p>
 <p>Questions, ideas and bug reports are welcome on the <a href="https://github.com/JZep2025/DNS-Pair-Watch" target="_blank" rel="noopener">project page on GitHub</a>. You can support the further work at <a href="https://buymeacoffee.com/jzeppos" target="_blank" rel="noopener">buymeacoffee.com/jzeppos</a>.</p>
@@ -9750,7 +9811,7 @@ cat > "$D/www/help.de.html" <<'DPW_WWW'
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
   :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
@@ -9820,12 +9881,12 @@ cat > "$D/www/help.de.html" <<'DPW_WWW'
   <div class="sub" id="ver">Hilfe und Anleitung</div>
   <div class="tools">
     <a href="index.html">Zurück zum Dashboard</a>
-    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html" selected>Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html">Italiano</option><option value="help.es.html">Español</option></select>
+    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html" selected>Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html">Italiano</option><option value="help.es.html">Español</option><option value="help.el.html">Ελληνικά</option></select>
     <button type="button" id="print">Drucken</button>
     <button type="button" class="menu" id="menu">Inhalt</button>
   </div>
   <input type="search" id="q" placeholder="Hilfe durchsuchen" aria-label="Hilfe durchsuchen" autocomplete="off">
-  <nav aria-label="Inhalt"><ol id="toc"><li class="part">Erste Schritte</li><li><a href="#what">1. Was DNS Pair Watch ist</a></li><li><a href="#need">2. Was Sie brauchen</a></li><li><a href="#install">3. Installieren</a></li><li><a href="#first">4. Erste Schritte nach der Installation</a></li><li class="part">Im Alltag</li><li><a href="#read">5. Das Dashboard lesen</a></li><li><a href="#tasks">6. Aufgaben und ihre Sicherungen</a></li><li><a href="#lookup">7. Einen Namen nachschlagen, erlauben und sperren</a></li><li><a href="#language">8. Sprache und Farben</a></li><li class="part">Verwaltung</li><li><a href="#settings">9. Einstellungen</a></li><li><a href="#users">10. Benutzer, Rollen und Zwei-Faktor-Anmeldung</a></li><li><a href="#alerts">11. Warnungen</a></li><li><a href="#backups">12. Sicherungen an mehreren Orten</a></li><li><a href="#maint">13. Wartungsfenster</a></li><li><a href="#history">14. Einstellungsverlauf</a></li><li class="part">Ausfallsicherheit und Nachweise</li><li><a href="#failover">15. Failover mit keepalived</a></li><li><a href="#proof">16. Ausfallsicherheit belegen</a></li><li><a href="#audit">17. Das Prüfprotokoll</a></li><li class="part">Sicherheit</li><li><a href="#https">18. HTTPS und die private Zertifizierungsstelle</a></li><li><a href="#signed">19. Signierte Versionen</a></li><li><a href="#remote">20. Von unterwegs zugreifen</a></li><li><a href="#data">21. Ihre Daten</a></li><li class="part">Nachschlagen</li><li><a href="#doctor">22. Die Selbstprüfung</a></li><li><a href="#trouble">23. Fehlerbehebung</a></li><li><a href="#update">24. Aktualisieren und entfernen</a></li><li><a href="#replace">25. Einen Pi ersetzen</a></li><li><a href="#commands">26. Befehlsübersicht</a></li><li><a href="#glossary">27. Begriffe</a></li><li><a href="#licence">28. Lizenz und Unterstützung</a></li></ol></nav>
+  <nav aria-label="Inhalt"><ol id="toc"><li class="part">Erste Schritte</li><li><a href="#what">1. Was DNS Pair Watch ist</a></li><li><a href="#need">2. Was Sie brauchen</a></li><li><a href="#install">3. Installieren</a></li><li><a href="#first">4. Erste Schritte nach der Installation</a></li><li class="part">Im Alltag</li><li><a href="#read">5. Das Dashboard lesen</a></li><li><a href="#tasks">6. Aufgaben und ihre Sicherungen</a></li><li><a href="#lookup">7. Einen Namen nachschlagen, erlauben und sperren</a></li><li><a href="#threats">8. Verdächtiger Verkehr</a></li><li><a href="#language">9. Sprache und Farben</a></li><li class="part">Verwaltung</li><li><a href="#settings">10. Einstellungen</a></li><li><a href="#users">11. Benutzer, Rollen und Zwei-Faktor-Anmeldung</a></li><li><a href="#alerts">12. Warnungen</a></li><li><a href="#integrations">13. Home Assistant und andere Systeme</a></li><li><a href="#backups">14. Sicherungen an mehreren Orten</a></li><li><a href="#maint">15. Wartungsfenster</a></li><li><a href="#history">16. Einstellungsverlauf</a></li><li><a href="#central">17. Zentralansicht</a></li><li class="part">Ausfallsicherheit und Nachweise</li><li><a href="#failover">18. Failover mit keepalived</a></li><li><a href="#proof">19. Ausfallsicherheit belegen</a></li><li><a href="#audit">20. Das Prüfprotokoll</a></li><li class="part">Sicherheit</li><li><a href="#https">21. HTTPS und die private Zertifizierungsstelle</a></li><li><a href="#signed">22. Signierte Versionen</a></li><li><a href="#remote">23. Von unterwegs zugreifen</a></li><li><a href="#data">24. Ihre Daten</a></li><li class="part">Nachschlagen</li><li><a href="#doctor">25. Die Selbstprüfung</a></li><li><a href="#trouble">26. Fehlerbehebung</a></li><li><a href="#update">27. Aktualisieren und entfernen</a></li><li><a href="#replace">28. Einen Pi ersetzen</a></li><li><a href="#a11y">29. Barrierefreiheit</a></li><li><a href="#commands">30. Befehlsübersicht</a></li><li><a href="#glossary">31. Begriffe</a></li><li><a href="#licence">32. Lizenz und Unterstützung</a></li></ol></nav>
 </aside>
 <main id="main" data-empty="Kein Abschnitt passt">
 <section class="sec" id="what"><h2><span class="n">1</span> Was DNS Pair Watch ist</h2>
@@ -9838,14 +9899,17 @@ cat > "$D/www/help.de.html" <<'DPW_WWW'
 <p>Der Webserver führt nie selbst etwas als Administrator aus. Er legt eine Anfrage in einen Ordner, und ein Systemdienst, der nur dafür da ist, nimmt sie auf. So bleibt der Teil, der zum Netzwerk zeigt, so klein und machtlos wie möglich.</p>
 </section>
 <section class="sec" id="need"><h2><span class="n">2</span> Was Sie brauchen</h2>
-<ul><li>Zwei oder mehr Geräte mit Pi-hole Version 6, höchstens acht. Ein Raspberry Pi 4 oder Pi 5 ist ideal. Jedes Gerät mit Debian oder Ubuntu geht auch, etwa ein Mini-PC oder eine virtuelle Maschine. Ein einzelnes Gerät funktioniert ebenfalls, dann kann aber keiner einspringen.</li><li>Pi-hole direkt installiert oder in einem Docker-Container. Das Installationsprogramm findet den Container, oder Sie nennen ihn mit <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Eine feste Adresse für jeden Pi, IPv4 oder IPv6.</li><li>Optionale Extras, die das Dashboard zeigt, wenn es sie findet: eine gemeinsame Adresse mit keepalived, nebula-sync zum Kopieren der Einstellungen, dnscrypt-proxy für verschlüsseltes DNS, eine NVMe-SSD und ein Lüfter. Eine Zeile für etwas, das Sie nicht haben, zeigt einen Strich.</li></ul>
+<ul><li>Zwei oder mehr Rechner mit Pi-hole Version 6, bis zu acht. Ein Rechner geht auch, dann kann ihn aber nichts vertreten.</li><li>Raspberry Pi OS, Debian oder Ubuntu in einer Version, die noch Updates bekommt, mit systemd und Python 3.9 oder neuer. Pi-hole läuft auch auf Systemen wie Fedora oder Alpine, die DNS Pair Watch nicht unterstützt.</li><li>Pi-hole direkt installiert oder in einem Docker-Container. Das Installationsprogramm findet den Container, oder Sie nennen ihn mit <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Eine feste Adresse für jeden Pi, IPv4 oder IPv6.</li><li>Optionale Extras, die das Dashboard zeigt, wenn es sie findet: eine gemeinsame Adresse mit keepalived, nebula-sync zum Kopieren der Einstellungen zwischen den Pis, dnscrypt-proxy für verschlüsseltes DNS, eine NVMe-SSD und ein Lüfter. Eine Zeile für etwas, das Sie nicht haben, zeigt einen Strich.</li></ul>
+<h3>Hardware</h3>
+<table><tr><th>Teil</th><th>Minimum</th><th>Empfohlen</th></tr><tr><td>Platine</td><td>Raspberry Pi 3 B oder Zero 2 W, oder ein beliebiger 64-Bit-Rechner mit Debian oder Ubuntu</td><td>Raspberry Pi 4 mit 2 GB oder mehr, oder Raspberry Pi 5</td></tr><tr><td>Arbeitsspeicher</td><td>1 GB</td><td>2 GB, und 4 GB für ein Büronetz oder eine Zentralansicht vieler Installationen</td></tr><tr><td>Speicher</td><td>eine 8-GB-SD-Karte mit 4 GB frei</td><td>eine NVMe- oder USB-SSD, oder eine High-Endurance-A2-SD-Karte mit 32 GB</td></tr><tr><td>Netzwerk</td><td>WLAN</td><td>Ethernet-Kabel</td></tr><tr><td>Strom</td><td>das offizielle Netzteil</td><td>das offizielle Netzteil, jeder Pi an seiner eigenen Steckdose, und eine kleine USV für den Router und einen Pi</td></tr></table>
+<p>DNS Pair Watch selbst ist leicht: Sein Webdienst braucht etwa 30 MB Arbeitsspeicher, eine Messung kostet alle zwei Minuten ein paar Sekunden Rechenzeit, und Verlauf, Sicherungen und Prüfprotokoll bleiben in einem Jahr deutlich unter 300 MB. Pi-hole allein verlangt 512 MB Arbeitsspeicher und 2 GB freien Platz. Am schwersten ist die Prüfung auf verdächtigen Verkehr, die alle zehn Minuten die Abfragen eines Tages liest. Bei 200'000 Abfragen am Tag dauerte sie auf einem kleinen x86-Rechner etwa 4 Sekunden. Rechnen Sie auf einem Pi 3 mit einem Mehrfachen davon und nehmen Sie für ein belebtes Netz lieber einen Pi 4 oder Pi 5.</p>
 <p>Manche Messwerte gibt es nur auf mancher Hardware. Ein Pi 5 misst seine Eingangsspannung und Leistungsaufnahme, ein Pi 4 kann das nicht. SD-Karten haben keinen Temperatursensor.</p>
 </section>
 <section class="sec" id="install"><h2><span class="n">3</span> Installieren</h2>
 <p>Kopieren Sie <code>install.sh</code> auf jeden Pi und führen Sie es dort aus. Es fragt nach den Adressen der ersten beiden Pis und der gemeinsamen Adresse. Geben Sie auf jedem Pi dieselben Antworten und dasselbe admin-Passwort.</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
 <p>Sie können alles im Voraus angeben, was sich für ein Skript oder einen zweiten Lauf eignet:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
      DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
      DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
      DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
@@ -9854,6 +9918,13 @@ cat > "$D/www/help.de.html" <<'DPW_WWW'
 <h3>Mehr als zwei Pis und mehr als ein Ort</h3>
 <p>Installieren Sie DNS Pair Watch auf jedem Pi mit demselben admin-Passwort. Öffnen Sie dann <b>Einstellungen</b>, drücken Sie für jeden weiteren Pi <b>Pi hinzufügen</b>, geben Sie seine Adresse und seinen Standort an und speichern Sie auf jedem Pi. Melden Sie sich ab und wieder an, damit Sie auch auf den neuen Pis angemeldet sind, und speichern Sie noch einmal, damit sie dieselben Einstellungen erhalten.</p>
 <p>Ein Standort ist ein Ort, dessen Pis dieselben Geräte bedienen, meist ein Zuhause oder ein Büro. Pis am selben Standort vertreten einander: Eine Aufgabe, die DNS auf einem von ihnen unterbricht, startet nur, während ein anderer Pi dieses Standorts antwortet. Jeder Standort kann seine eigene gemeinsame Adresse haben.</p>
+<h3>Installation aus dem apt-Repository</h3>
+<p>DNS Pair Watch gibt es auch als Debian-Paket in einem signierten apt-Repository. Updates kommen dann mit Ihren normalen Systemupdates, und apt prüft die Signatur jedes Pakets.</p>
+<pre tabindex="0">curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./&quot; | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update &amp;&amp; sudo apt install dnspairwatch
+sudo dnspairwatch-setup</pre>
+<p><code>dnspairwatch-setup</code> stellt dieselben Fragen wie <code>install.sh</code> und kennt dieselben Optionen. Ein Pi, auf dem DNS Pair Watch schon läuft, wird beim Eintreffen des Pakets an Ort und Stelle aktualisiert. Das Repository enthält genau das Installationsprogramm, das der Release-Schlüssel signiert hat, beide Wege installieren also dasselbe. <code>sudo apt remove dnspairwatch</code> entfernt es und behält Ihren Verlauf, <code>sudo apt purge dnspairwatch</code> löscht auch diesen.</p>
 </section>
 <section class="sec" id="first"><h2><span class="n">4</span> Erste Schritte nach der Installation</h2>
 <ol><li>Öffnen Sie das Dashboard und drücken Sie im Menü links <b>Anmelden</b>. Nach einem Update von Version 22 oder früher melden Sie sich als admin mit der alten PIN an und wählen ein Passwort.</li><li>Öffnen Sie <b>Einstellungen</b>, prüfen Sie Namen, Rollen, Adressen und Standorte und speichern Sie auf jedem Pi.</li><li>Schalten Sie unter <b>Mein Konto</b> die Zwei-Faktor-Anmeldung ein.</li><li>Wenn Sie HTTPS nutzen, vertrauen Sie der Zertifizierungsstelle jedes Pi einmal auf jedem Gerät, siehe <a href="#https">HTTPS</a>.</li><li>Richten Sie unter <b>Warnungen</b> mindestens einen Kanal ein und senden Sie einen Test.</li><li>Fügen Sie unter <b>Sicherungen</b> ein Ziel hinzu, das nicht die eigene Platte des Pi ist.</li><li>Führen Sie auf jedem Pi die Selbstprüfung aus: <code>sudo dnspairwatch-doctor</code>. Sie sollte ohne Fehler enden.</li></ol>
@@ -9879,20 +9950,27 @@ cat > "$D/www/help.de.html" <<'DPW_WWW'
 <p>Jede Aufgabe, die DNS unterbrechen kann, startet nur, wenn ein anderer Pi desselben Standorts DNS beantwortet, und an einem Standort läuft immer nur eine Aufgabe. Die einspringenden Pis werden den Einstellungen auf dem Pi selbst entnommen, so kann eine Webseite die Prüfung nicht anderswohin lenken. Bediener und admins dürfen Aufgaben starten, Betrachter nicht.</p>
 <table><tr><th>Schaltfläche</th><th>Was passiert</th><th>Sicherungen</th></tr><tr><td>Aktualisieren</td><td>Eine frische Messung dieses Pi.</td><td><ul><li>Keine Anmeldung nötig</li><li>Höchstens alle 15 Sekunden</li></ul></td></tr><tr><td>Gravity jetzt aktualisieren</td><td>Lädt die Blocklisten neu. DNS arbeitet weiter.</td><td><ul><li>Nicht innert 5 Minuten nach der letzten Aktualisierung</li><li>Nicht, während eine andere Aufgabe läuft</li></ul></td></tr><tr><td>Pi-hole aktualisieren</td><td>Führt <code>pihole -up</code> aus. DNS auf diesem Pi stoppt für ein bis zwei Minuten.</td><td><ul><li>Ein anderer Pi des Standorts beantwortet DNS</li><li>Prüft DNS danach erneut</li></ul></td></tr><tr><td>Nach Updates suchen</td><td>Aktualisiert die Paketlisten, installiert nichts.</td><td>Dieselben Prüfungen</td></tr><tr><td>Systemupdates installieren</td><td>Ein vollständiges Systemupgrade, das Ihre Konfigurationsdateien behält.</td><td><ul><li>Ein anderer Pi des Standorts beantwortet DNS</li><li>Sagt, wenn ein Neustart nötig ist</li></ul></td></tr><tr><td>Boot-Firmware aktualisieren</td><td>Schreibt auf einem Pi 4 oder Pi 5 neuere Boot-Firmware bei einem Neustart. Nur sichtbar, wenn es ein Update gibt.</td><td><ul><li>Ein anderer Pi des Standorts beantwortet DNS</li><li>Während dieses Neustarts nicht den Strom trennen</li></ul></td></tr><tr><td>Container aktualisieren</td><td>Lädt neuere Images für jeden Docker-Compose-Container und startet die geänderten neu.</td><td><ul><li>Ein anderer Pi des Standorts beantwortet DNS</li><li>Prüft DNS danach erneut</li></ul></td></tr><tr><td>Jetzt synchronisieren</td><td>Kopiert auf dem Pi mit nebula-sync sofort Einstellungen, Listen und lokale DNS-Einträge auf die anderen Pis.</td><td><ul><li>Wartet, bis nebula-sync Erfolg meldet</li><li>Prüft danach, dass jeder andere Pi des Standorts antwortet</li></ul></td></tr><tr><td>Failover-Übung</td><td>Misst auf dem Pi, der die gemeinsame Adresse hält, die Übergabe, siehe <a href="#proof">Ausfallsicherheit belegen</a>.</td><td>keepalived wird immer fortgesetzt</td></tr><tr><td>Dashboard aktualisieren</td><td>Installiert die neueste Version von DNS Pair Watch von GitHub und behält alles, was Sie eingestellt haben.</td><td><ul><li>Installiert nur eine mit dem Versionsschlüssel signierte Version</li><li>DNS ist nicht betroffen</li></ul></td></tr><tr><td>Proxy-Server, Anwenden</td><td>Wählt, welche verschlüsselten Server dnscrypt-proxy nutzen darf.</td><td>Stellt die vorherige Liste wieder her, wenn DNS danach nicht antwortet</td></tr><tr><td>Neu starten</td><td>Startet den Pi neu. Er ist etwa eine Minute offline.</td><td>Ein anderer Pi des Standorts beantwortet DNS</td></tr><tr><td>Jetzt sichern, Herunterladen</td><td>Erstellt eine Teleporter-Sicherung oder lädt eine der letzten 14 herunter.</td><td>Sicherungen sind nur für das Dashboard lesbar</td></tr></table>
 <p>Aktualisieren Sie einen Pi, warten Sie, bis seine Karte erledigt zeigt, und aktualisieren Sie erst dann den nächsten. Die Seite lehnt eine zweite Aufgabe ab, solange eine läuft. Ein Pi, der allein an seinem Standort ist, kann weiterhin Sicherungen erstellen und das Dashboard aktualisieren, Aufgaben, die DNS unterbrechen, warten aber, bis er einen Partner hat. Die Schaltfläche <b>Pi-hole</b> auf jeder Karte öffnet die Pi-hole-Weboberfläche dieses Pi. <b>Terminal</b> öffnet das Terminal Ihres Computers mit <code>ssh</code> zu diesem Pi, mit dem SSH-Benutzer aus den Einstellungen.</p>
+<p>Sind Sie beim Drücken eines Aufgabenknopfs nicht angemeldet, öffnet sich die Anmeldung und sagt, welche Aufgabe wartet. Die Aufgabe startet, sobald Sie angemeldet sind, und eine Meldung oben auf der Seite bestätigt den Start.</p>
 </section>
 <section class="sec" id="lookup"><h2><span class="n">7</span> Einen Namen nachschlagen, erlauben und sperren</h2>
 <p>Geben Sie unter <b>Namen nachschlagen</b> einen Namen wie example.com ein und drücken Sie <b>Nachschlagen</b>. Jeder Pi antwortet dann für sich: ob er den Namen sperrt oder beantwortet, wie lange das dauerte, und welche seiner Blocklisten, Erlaubnislisten und eigenen Regeln den Namen enthalten, Regex-Regeln eingeschlossen. Ein Unterschied zwischen den Pis fällt sofort auf, etwa wenn nur einer eine Regel hat.</p>
 <p>Ein Bediener oder admin sieht unter der Antwort Schaltflächen. <b>Auf jedem Pi erlauben</b> und <b>Auf jedem Pi sperren</b> fügen den Namen mit den eigenen Befehlen von Pi-hole, <code>pihole allow</code> und <code>pihole deny</code>, auf jedem Pi hinzu. Hat ein Pi bereits eine solche Regel, entfernt eine Schaltfläche sie wieder auf jedem Pi. Pi-hole lädt seine Listen neu, ohne DNS zu stoppen, daher klappt das auch auf einem Pi, der allein an seinem Standort ist, und jede Änderung steht im Prüfprotokoll. Unter <b>Laute Geräte</b> trägt <b>nachschlagen</b> neben einem gesperrten Namen diesen Namen für Sie ein.</p>
 </section>
-<section class="sec" id="language"><h2><span class="n">8</span> Sprache und Farben</h2>
-<p>Das Dashboard und diese Hilfe gibt es auf Englisch, Deutsch, Französisch, Italienisch und Spanisch. Wählen Sie die Sprache unten im Menü, jeder Browser merkt sich seine Wahl. Beim ersten Mal folgt die Seite der Sprache Ihres Browsers. Datum, Zahlen und Dauer folgen der Sprache. Namen, Domains und Adressen, die von den Pis kommen, bleiben, wie sie sind. Hell, Dunkel oder System legt die Farben fest.</p>
+<section class="sec" id="threats"><h2><span class="n">8</span> Verdächtiger Verkehr</h2>
+<p>Unter den lauten Geräten listet <b>Verdächtiger Verkehr in diesem Zeitraum</b> Geräte, deren DNS-Fragen zwei Mustern von Schadsoftware gleichen.</p>
+<ul><li><b>Maschinell erzeugte Namen.</b> Schadsoftware auf der Suche nach ihrem Steuerserver probiert jeden Tag viele zufällig wirkende Namen aus, von denen die meisten nicht existieren. Ein Gerät erscheint, wenn es an einem Tag mindestens zehn solche Namen abgefragt hat und die meisten als nicht existierend zurückkamen.</li><li><b>Mögliches DNS-Tunneling.</b> Daten können ein Netz versteckt in DNS-Fragen verlassen, als Strom langer, zufälliger und immer anderer Namen unter einer Domain, oft mit Fragen nach TXT-Einträgen. Ein Gerät erscheint, wenn es viele solche Namen unter einer Domain gesendet hat.</li></ul>
+<p>Virenschutz, Mailfilter, Content Delivery Networks und Rückwärtsabfragen tun Ähnliches absichtlich und sind ausgenommen. Ein Fund ist einen Blick wert, kein Urteil: Öffnen Sie das Gerät, um alles zu sehen, was es abgefragt hat, und schlagen Sie den Namen nach. Wissen Sie, dass eine Domain harmlos ist, drückt ein Admin <b>Ignorieren</b>, und jeder Pi lässt sie von da an aus. <b>wieder beobachten</b> macht das rückgängig.</p>
+<p>Eine Warnung kann kommen, wenn ein Gerät verdächtigen Verkehr zeigt, einmal pro Gerät und Muster im Monat. In Home Assistant ist die Zahl der Funde des letzten Tages ein Sensor.</p>
 </section>
-<section class="sec" id="settings"><h2><span class="n">9</span> Einstellungen</h2>
+<section class="sec" id="language"><h2><span class="n">9</span> Sprache und Farben</h2>
+<p>Das Dashboard und diese Hilfe gibt es auf Englisch, Deutsch, Französisch, Italienisch, Spanisch und Griechisch, und jede Sprache hat ihre eigene Hilfeseite. Wählen Sie die Sprache unten im Menü, jeder Browser merkt sich seine Wahl. Beim ersten Mal folgt die Seite der Sprache Ihres Browsers. Datum, Zahlen und Dauer folgen der Sprache. Namen, Domains und Adressen, die von den Pis kommen, bleiben, wie sie sind. Hell, Dunkel oder System legt die Farben fest.</p>
+</section>
+<section class="sec" id="settings"><h2><span class="n">10</span> Einstellungen</h2>
 <p>Öffnen Sie <b>Einstellungen</b> im Menü. Speichern braucht einen admin. Jeder Pi hat seine eigene Kopie der Einstellungen, speichern Sie also auf jedem Pi.</p>
-<table><tr><th>Einstellung</th><th>Wofür sie ist</th></tr><tr><td>Name</td><td>Wie der Pi auf seiner Karte und in den Diagrammen heisst.</td></tr><tr><td>Rolle</td><td>Eine kurze Bezeichnung wie Master oder Backup, für Legenden, Schaltflächen und die Ereignistabelle.</td></tr><tr><td>Adresse</td><td>Die feste IPv4- oder IPv6-Adresse des Pi. IPv6-Adressen schreiben Sie wie üblich, zum Beispiel <code>fd00::10</code>.</td></tr><tr><td>SSH-Benutzer</td><td>Der Benutzer für die Schaltfläche Terminal, zum Beispiel <code>pi</code>.</td></tr><tr><td>Standort</td><td>Der Ort, zu dem der Pi gehört. Pis am selben Standort vertreten einander.</td></tr><tr><td>Gemeinsame Adresse</td><td>Eine pro Standort: die keepalived-Adresse, die Ihr Router als DNS-Server verteilt und die zu einem anderen Pi des Standorts wechselt, wenn einer ausfällt. Leer lassen, wenn Sie keine nutzen.</td></tr><tr><td>Warn- und Alarmtemperatur</td><td>Ab der Warntemperatur erscheinen Werte rot. Der Alarm ist eine Linie im Diagramm und die Schwelle für Warnungen. Ein Pi drosselt sich bei 80 °C.</td></tr><tr><td>Port und HTTPS</td><td>Wo das Dashboard lauscht und ob es verschlüsselt. Eine Änderung startet das Dashboard neu, und die Seite wechselt zur neuen Adresse.</td></tr><tr><td>Jeder muss sich anmelden</td><td>Verbirgt das Dashboard vor allen, die nicht angemeldet sind.</td></tr></table>
+<table><tr><th>Einstellung</th><th>Wofür sie ist</th></tr><tr><td>Name</td><td>Wie der Pi auf seiner Karte und in den Diagrammen heisst.</td></tr><tr><td>Rolle</td><td>Eine kurze Bezeichnung wie Master oder Backup, für Legenden, Schaltflächen und die Ereignistabelle.</td></tr><tr><td>Adresse</td><td>Die feste IPv4- oder IPv6-Adresse des Pi. IPv6-Adressen schreiben Sie wie üblich, zum Beispiel <code>fd00::10</code>.</td></tr><tr><td>DNS-Name</td><td>Nur für ein Let's-Encrypt-Zertifikat: ein vollständiger Name wie pihole.example.org, siehe <a href="#https">HTTPS</a>.</td></tr><tr><td>SSH-Benutzer</td><td>Der Benutzer für die Schaltfläche Terminal, zum Beispiel <code>pi</code>.</td></tr><tr><td>Standort</td><td>Der Ort, zu dem der Pi gehört. Pis am selben Standort vertreten einander.</td></tr><tr><td>Gemeinsame Adresse</td><td>Eine pro Standort: die keepalived-Adresse, die Ihr Router als DNS-Server verteilt und die zu einem anderen Pi des Standorts wechselt, wenn einer ausfällt. Leer lassen, wenn Sie keine nutzen.</td></tr><tr><td>Warn- und Alarmtemperatur</td><td>Ab der Warntemperatur erscheinen Werte rot. Der Alarm ist eine Linie im Diagramm und die Schwelle für Warnungen. Ein Pi drosselt sich bei 80 °C.</td></tr><tr><td>Port und HTTPS</td><td>Wo das Dashboard lauscht und ob es verschlüsselt. Eine Änderung startet das Dashboard neu, und die Seite wechselt zur neuen Adresse.</td></tr><tr><td>Jeder muss sich anmelden</td><td>Verbirgt das Dashboard vor allen, die nicht angemeldet sind.</td></tr></table>
 <p><b>Pi hinzufügen</b> fügt einen Pi hinzu, bis zu acht, und <b>Diesen Pi entfernen</b> entfernt einen. Ein neuer Standortname erhält sofort sein eigenes Feld für die gemeinsame Adresse.</p>
 </section>
-<section class="sec" id="users"><h2><span class="n">10</span> Benutzer, Rollen und Zwei-Faktor-Anmeldung</h2>
+<section class="sec" id="users"><h2><span class="n">11</span> Benutzer, Rollen und Zwei-Faktor-Anmeldung</h2>
 <p>Wer etwas ändert, meldet sich mit eigenem Namen an, damit das Prüfprotokoll zeigt, wer was getan hat. <b>Anmelden</b> meldet Sie für 12 Stunden auf jedem Pi an. Die Sitzung liegt in diesem Browser und wird mit jeder Anfrage gesendet, nie als Cookie, so kann keine andere Website in Ihrem Namen handeln.</p>
 <table><tr><th>Rolle</th><th>Darf</th></tr><tr><td>Betrachter</td><td>Das Dashboard sehen</td></tr><tr><td>Bediener</td><td><ul><li>Alles, was ein Betrachter darf</li><li>Aufgaben ausführen, einen Pi neu starten, synchronisieren, Sicherungen erstellen und herunterladen</li></ul></td></tr><tr><td>admin</td><td><ul><li>Alles, was ein Bediener darf</li><li>Einstellungen und Zertifikate ändern</li><li>Benutzer, Warnungen, Sicherungen, Wartung und Integrationen verwalten</li><li>Das Prüfprotokoll lesen und exportieren</li></ul></td></tr></table>
 <p>Ein admin verwaltet Benutzer unter <b>Benutzer</b>. Jede Änderung wird auf jedem Pi gespeichert. Es gibt immer mindestens einen admin, und niemand kann sich selbst entfernen. Passwörter brauchen mindestens 8 Zeichen und werden nur als gesalzene PBKDF2-Hashes gespeichert. Fünf falsche Passwörter sperren diesen Benutzer für 15 Minuten, zehn von einer Adresse sperren diese Adresse. Ein admin kann eine Sperre unter <b>Benutzer</b> aufheben.</p>
@@ -9901,41 +9979,60 @@ cat > "$D/www/help.de.html" <<'DPW_WWW'
 <p>Die Seite zeigt dann einmalig acht Wiederherstellungscodes. Bewahren Sie sie sicher auf: Jeder meldet Sie einmal statt eines Codes an, falls Sie Ihr Telefon verlieren. Ein Code aus der App gilt einmal und etwa eine Minute, die Uhren der Pis müssen also stimmen. Ein admin kann die Zwei-Faktor-Anmeldung für jemanden unter <b>Benutzer</b> ausschalten.</p>
 <h3>Passwort vergessen oder gesperrt</h3>
 <p>Setzen Sie auf dem Pi ein neues admin-Passwort und heben Sie jede Sperre auf, dann dasselbe auf den anderen Pis:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
+<h3>Dieselben Benutzer auf jedem Pi</h3>
+<p>Jede Änderung an einem Benutzer geht an jeden Pi, bei dem Sie angemeldet sind. Das Feld <b>Benutzer</b> vergleicht ausserdem einen Fingerabdruck der Benutzer, Passwörter, Rollen und Zwei-Faktor-Einstellungen jedes Pi. Weichen sie ab, etwa nachdem ein neuer oder ersetzter Pi mit eigenem Admin-Passwort installiert wurde, sagt das Feld es und bietet an, <b>die Benutzer</b> des ersten Pi <b>auf jeden anderen Pi zu kopieren</b>. Melden Sie sich zuerst auf dem neuen Pi mit dem Passwort aus seiner Installation an und drücken Sie dann den Knopf. Die Kopie enthält die Passwort-Hashes und Zwei-Faktor-Geheimnisse, so meldet sich jeder überall an wie zuvor. Benutzer, die nur auf dem anderen Pi existierten, werden dort entfernt und abgemeldet. Die Kopie wird abgelehnt, wenn ein Pi danach keinen Admin hätte oder Ihnen die eigene Admin-Rolle genommen würde.</p>
 </section>
-<section class="sec" id="alerts"><h2><span class="n">11</span> Warnungen</h2>
+<section class="sec" id="alerts"><h2><span class="n">12</span> Warnungen</h2>
 <p>Ein admin richtet Warnungen unter <b>Warnungen</b> ein und speichert sie auf jedem Pi. Jeder Pi prüft einmal pro Minute, ob DNS auf ihm selbst und auf jedem anderen Pi antwortet, ob er heisser als die Alarmlinie ist, ob die gemeinsame Adresse zu ihm gewechselt ist, ob nebula-sync fehlgeschlagen ist, ob sein Speicher Verschleiss oder Fehler meldet, ob ein Wartungsfenster fehlgeschlagen ist und ob ein Zertifikat innert drei Wochen abläuft. Weil jeder Pi die anderen überwacht, kommt eine Warnung auch, wenn ein Pi ganz ausgefallen ist, und nur ein Pi sendet sie: der erste in der Liste, der noch antwortet.</p>
 <p>Ein Problem erhält eine Nachricht, alle paar Stunden eine Erinnerung, solange es dauert, und eine Entwarnung, wenn es vorbei ist. Eine Ruhezeit und eine Obergrenze pro Stunde verhindern, dass eine schlechte Stunde Ihr Telefon überflutet. <b>Test senden</b> prüft die gespeicherten Kanäle.</p>
 <p>Zwei weitere Optionen: eine Warnung, wenn die Blocklisten von Pi-hole über eine Woche nicht aktualisiert wurden, was meist heisst, dass das wöchentliche Update scheitert, und jeden Montagmorgen eine Zusammenfassung, in der jeder Pi sagt, wie seine Woche verlief: beantwortetes DNS, Abfragen und gesperrter Anteil, der wärmste Moment, wartende Updates, seine letzte Sicherung, sein Prüfprotokoll und ob die anderen Pis antworten.</p>
 <table><tr><th>Kanal</th><th>So richten Sie ihn ein</th></tr><tr><td>ntfy</td><td><ul><li>Installieren Sie die ntfy-App und abonnieren Sie ein schwer zu erratendes Thema</li><li>Geben Sie hier dasselbe Thema ein, der Server bleibt https://ntfy.sh, wenn Sie keinen eigenen betreiben</li></ul></td></tr><tr><td>Telegram</td><td><ul><li>Schreiben Sie @BotFather, senden Sie /newbot und kopieren Sie das Token</li><li>Senden Sie Ihrem Bot eine Nachricht, öffnen Sie https://api.telegram.org/bot&lt;token&gt;/getUpdates und kopieren Sie die Chat-ID</li></ul></td></tr><tr><td>E-Mail</td><td><ul><li>Jedes Postfach mit SMTP, zum Beispiel smtp.office365.com, Port 587 mit STARTTLS</li><li>Viele Anbieter verlangen ein App-Passwort</li></ul></td></tr><tr><td>WhatsApp</td><td><ul><li>Nutzt CallMeBot, ein kostenloses Gateway für den privaten Gebrauch</li><li>Fügen Sie +34 644 66 32 62 zu Ihren Kontakten hinzu und senden Sie: I allow callmebot to send me messages</li><li>Geben Sie den API-Schlüssel aus der Antwort und Ihre Nummer mit Ländervorwahl ein</li></ul></td></tr></table>
 <p>Tokens, Passwörter und Schlüssel bleiben auf den Pis und erscheinen auf der Seite als Sterne. Jede gesendete Warnung und jeder Fehlschlag steht im Prüfprotokoll.</p>
+<h3>Weitere Kanäle</h3>
+<table><tr><th>Kanal</th><th>So richten Sie ihn ein</th></tr><tr><td>Viber</td><td><ul><li>Die Bot-Schnittstelle von Viber braucht einen eigenen Bot, den Viber auf Anfrage freigibt</li><li>Viber verlangt für Bots, die seit Februar 2024 erstellt wurden, eine monatliche Gebühr</li><li>Tragen Sie das Token des Bots und Ihre Viber-Benutzer-ID ein, die der Bot erhält, wenn Sie ihm zum ersten Mal schreiben</li></ul></td></tr><tr><td>Slack</td><td><ul><li>Erstellen Sie in Slack eine App mit Incoming Webhooks für den Kanal</li><li>Fügen Sie die Webhook-Adresse ein, sie beginnt mit https://hooks.slack.com</li></ul></td></tr><tr><td>Microsoft Teams</td><td><ul><li>Öffnen Sie im Kanal Workflows und fügen Sie die Vorlage Post to a channel when a webhook request is received hinzu</li><li>Fügen Sie die Adresse ein, die sie Ihnen gibt</li><li>Die Warnung kommt als Karte an</li></ul></td></tr><tr><td>Discord</td><td><ul><li>Kanaleinstellungen, Integrationen, Webhooks, Neuer Webhook</li><li>Fügen Sie seine Adresse ein</li></ul></td></tr><tr><td>Gotify</td><td><ul><li>Erstellen Sie auf Ihrem Gotify-Server eine Anwendung</li><li>Tragen Sie die Serveradresse und das Anwendungs-Token ein</li></ul></td></tr><tr><td>Pushover</td><td>Tragen Sie Ihren Benutzerschlüssel und das Token einer Anwendung ein, die Sie auf pushover.net erstellt haben</td></tr><tr><td>PagerDuty</td><td><ul><li>Fügen Sie einem Dienst eine Integration Events API v2 hinzu</li><li>Tragen Sie ihren Integrationsschlüssel ein</li><li>Ein Problem eröffnet einen Vorfall, und seine Entwarnung schliesst denselben Vorfall</li></ul></td></tr><tr><td>Webhook</td><td><ul><li>Alles, was einen JSON-POST annimmt, etwa n8n, Node-RED oder ein eigenes Skript</li><li>Die Nachricht enthält Titel, Text, Dringlichkeit, Art des Problems und Zeit</li><li>Ein Bearer-Token kann dazukommen</li></ul></td></tr><tr><td>Home Assistant</td><td>Sendet jede Warnung zusätzlich über MQTT, siehe <a href="#integrations">Home Assistant und andere Systeme</a></td></tr></table>
 </section>
-<section class="sec" id="backups"><h2><span class="n">12</span> Sicherungen an mehreren Orten</h2>
+<section class="sec" id="integrations"><h2><span class="n">13</span> Home Assistant und andere Systeme</h2>
+<p>Ein Admin richtet dies unter <b>Integrationen</b> ein und speichert es auf jedem Pi.</p>
+<h3>Home Assistant über MQTT</h3>
+<p>Tragen Sie den Broker ein, meist das Mosquitto-Add-on von Home Assistant, mit Benutzer und Passwort, und drücken Sie <b>Broker testen</b>. Jeder Pi erscheint dann über MQTT Discovery von selbst als Gerät in Home Assistant, mit diesen Sensoren: DNS antwortet, hält die gemeinsame Adresse, Problem (mit den aktuellen Problemen als Attribute), Prozessortemperatur, DNS-Antwortzeit, Abfragen und Gesperrte heute, gesperrter Anteil, wartende Systemupdates, läuft seit, verdächtige Namen heute und die letzte Warnung. Jeder Pi meldet sich alle zwei Minuten, und seine Sensoren werden zehn Minuten nach der letzten Meldung unverfügbar, so zeigt sich dort ein ausgefallener Pi.</p>
+<p>Haken Sie unter <b>Warnungen</b> die Option <b>Warnungen auch über MQTT senden</b> an, und jede Warnung kommt zusätzlich auf dem Topic <code>dnspairwatch/&lt;Pi&gt;/alert</code> als JSON an, bereit für eine Automation, etwa um eine Lampe blinken oder einen Lautsprecher sprechen zu lassen.</p>
+<h3>Lebenszeichen</h3>
+<p>Ein Pi ohne Strom oder Leitung kann keine Warnung senden. Das <b>Lebenszeichen</b> deckt das ab: Alle zwei Minuten ruft jeder Pi, solange DNS antwortet, eine Adresse auf, die Sie ihm geben, zum Beispiel eine Prüfung bei healthchecks.io oder einen Push-Monitor in Uptime Kuma. Bleiben die Aufrufe aus, warnt Sie dieser Dienst. Geben Sie jedem Pi eine eigene Prüfung, damit Sie wissen, welcher ausgefallen ist.</p>
+<h3>Verfügbarkeitsüberwachung, Prometheus und Grafana</h3>
+<p><code>/api/health</code> antwortet auf jedem Pi mit 200, solange er DNS beantwortet und seine letzte Messung frisch ist, sonst mit 503, ohne Anmeldung. <code>/metrics</code> liefert die Messwerte im Prometheus-Format. Im Repository liegen ein fertiges Dashboard für Grafana, <code>contrib/grafana-dashboard.json</code>, und Warnregeln für Prometheus, <code>contrib/prometheus-rules.yml</code>. Syslog an ein SIEM steht unter <a href="#audit">Das Prüfprotokoll</a>.</p>
+</section>
+<section class="sec" id="backups"><h2><span class="n">14</span> Sicherungen an mehreren Orten</h2>
 <p>Jeder Pi bewahrt seine letzten 14 Konfigurationssicherungen auf der eigenen Platte auf. Diese Kopie geht mit der Platte verloren, daher kann ein admin unter <b>Sicherungen</b> bis zu sechs Ziele hinzufügen. Jede Sicherung, die nächtliche und <b>Jetzt sichern</b>, wird an jedes eingeschaltete Ziel kopiert, und jede Kopie wird nach dem Eintreffen geprüft. <b>Test</b> sendet eine kleine Datei, prüft sie und entfernt sie. Jedes Ziel behält die neuesten Kopien jedes Pi, 30, wenn Sie nichts anderes wählen, so können alle Pis einen Ordner teilen.</p>
 <table><tr><th>Ziel</th><th>So richten Sie es ein</th></tr><tr><td>NAS-Freigabe (SMB)</td><td><ul><li>Legen Sie auf dem NAS einen freigegebenen Ordner und einen Benutzer mit Schreibrecht an</li><li>Geben Sie NAS-Adresse, Freigabe, Ordner, Benutzer und Passwort ein</li></ul></td></tr><tr><td>Anderer Rechner (rsync über ssh)</td><td><ul><li>Speichern Sie das Ziel einmal und öffnen Sie Sicherungen erneut: Es zeigt den Schlüssel jedes Pi</li><li>Fügen Sie diese Zeile in <code>~/.ssh/authorized_keys</code> des Benutzers auf diesem Rechner ein und drücken Sie Test</li></ul></td></tr><tr><td>Cloud (rclone)</td><td><ul><li>Auf dem Pi: <code>sudo apt install rclone</code>, dann <code>sudo rclone config</code> und ein Remote anlegen</li><li>Für SharePoint oder OneDrive onedrive wählen, die automatische Konfiguration mit Nein beantworten, <code>rclone authorize "onedrive"</code> auf Ihrem Computer ausführen und das Ergebnis zurückkopieren</li><li>Google Drive, Dropbox, S3, Backblaze und viele mehr funktionieren genauso</li></ul></td></tr><tr><td>Ein Ordner auf diesem Pi</td><td><ul><li>Ein USB-Stick oder eine zweite Platte unter /mnt oder /media</li><li>Schützt vor einer beschädigten Datei, nicht vor dem Verlust des Pi</li></ul></td></tr></table>
 <p>Wählen Sie <b>Verschlüsseln, bevor es den Pi verlässt</b> für jedes Ziel, das Sie nicht ganz kontrollieren. Die Kopie wird dann mit AES 256 und Ihrer Passphrase verschlüsselt, und nur diese Passphrase öffnet sie:</p>
-<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Bewahren Sie die Passphrase nicht auf den Pis auf.</p>
 </section>
-<section class="sec" id="maint"><h2><span class="n">13</span> Wartungsfenster</h2>
+<section class="sec" id="maint"><h2><span class="n">15</span> Wartungsfenster</h2>
 <p>Unter <b>Wartung</b> wählt ein admin einen Tag, eine Uhrzeit und welche Updates dann laufen: Systemupdates, Pi-hole, Docker-Container, Boot-Firmware und DNS Pair Watch selbst. Jeder Lauf beginnt mit einer Konfigurationssicherung und endet mit einem Neustart, wenn die Updates einen brauchen.</p>
 <p>An jedem Standort sind die Pis nacheinander an der Reihe. Die Pis, die das Netzwerk nicht bedienen, kommen zuerst, der Pi mit der gemeinsamen Adresse zuletzt. Jeder nächste Pi beginnt nach der eingestellten Wartezeit, standardmässig 45 Minuten, und nur, wenn jeder Pi vor ihm gesund fertig ist und DNS beantwortet. Sonst überspringt er dieses Fenster, und eine Warnung sagt warum. Ein fehlgeschlagener Schritt beendet den Lauf dieses Pi. Standorte warten nicht aufeinander. Jede Karte zeigt, wie ihr letztes Fenster verlief, und jeder Schritt steht im Prüfprotokoll.</p>
 </section>
-<section class="sec" id="history"><h2><span class="n">14</span> Einstellungsverlauf</h2>
+<section class="sec" id="history"><h2><span class="n">16</span> Einstellungsverlauf</h2>
 <p>Jede gespeicherte Änderung in Einstellungen, Warnungen, Sicherungen, Wartung und Integrationen behält eine Version, die letzten 60 auf jedem Pi. Unter <b>Einstellungsverlauf</b> sehen Sie, wer wann was geändert hat, vergleichen jede Version mit jetzt und stellen sie wieder her. Beim Wiederherstellen werden die aktuellen Einstellungen zuerst als Version behalten, Sie können also immer zurück. <b>Einstellungen exportieren</b> lädt sie als Datei herunter, und <b>Datei importieren</b> wendet eine solche Datei auf jeden Pi an, was auch der schnellste Weg ist, neue Pis gleich einzurichten. Passwörter, Tokens und Schlüssel verlassen die Pis nie: Eine exportierte Datei enthält stattdessen Sterne, und Wiederherstellen oder Importieren behält die aktuell gesetzten. Benutzer gehören nicht dazu.</p>
 </section>
-<section class="sec" id="failover"><h2><span class="n">15</span> Failover mit keepalived</h2>
+<section class="sec" id="central"><h2><span class="n">17</span> Zentralansicht</h2>
+<p>Die <b>Zentralansicht</b> zeigt mehrere Installationen nebeneinander, etwa die Wohnungen Ihrer Familie oder die Büros, die Sie betreuen, jede mit ihren Pis, ob sie DNS beantworten, ihren Problemen, den Abfragen pro Tag und der Version.</p>
+<ol><li>Melden Sie sich bei jeder Installation, die Sie beobachten wollen, als Admin an, öffnen Sie <b>Integrationen</b> und drücken Sie <b>Token für eine Zentralansicht erstellen</b>. Kopieren Sie Adresse und Token, die angezeigt werden. Das Token liest nur eine Zusammenfassung und kann sonst nichts.</li><li>Öffnen Sie auf Ihrer eigenen Installation die <b>Zentralansicht</b>, drücken Sie <b>Installation hinzufügen</b>, geben Sie einen Namen, die Adresse und das Token ein und drücken Sie <b>Auf diesem Pi speichern</b>.</li><li>Drücken Sie <b>Jetzt abfragen</b>, um sie sofort zu sehen. Ab dann fragt dieser Pi jede alle zwei Minuten ab.</li></ol>
+<p>Dieser Pi fragt ab, nicht Ihr Browser, die Seite funktioniert also überall, wo Sie Ihr eigenes Dashboard erreichen. Beim ersten Kontakt über HTTPS merkt er sich das Zertifikat der Installation und weigert sich, das Token einem Rechner zu senden, der später ein anderes zeigt. Nachdem Sie dort absichtlich Zertifikate gewechselt haben, drücken Sie <b>Sein Zertifikat vergessen</b>. Erreichen Sie Installationen anderswo über ein VPN wie WireGuard oder Tailscale, niemals über einen zum Internet geöffneten Port. Eine Warnung kann kommen, wenn eine Installation nicht erreichbar ist oder einer ihrer Pis kein DNS mehr beantwortet.</p>
+</section>
+<section class="sec" id="failover"><h2><span class="n">18</span> Failover mit keepalived</h2>
 <p>Mit einer gemeinsamen Adresse verteilt Ihr Router eine einzige DNS-Adresse, und keepalived verschiebt sie zu einem anderen Pi, wenn der Pi, der sie hält, ausfällt. DNS Pair Watch kann das für Sie einrichten. Führen Sie das Installationsprogramm auf jedem Pi des Standorts mit <code>DPW_FAILOVER=1</code> aus:</p>
-<pre>sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
 <p>Es installiert keepalived und schreibt <code>/etc/keepalived/keepalived.conf</code> aus den Einstellungen. Der erste Pi des Standorts in den Einstellungen ist der Haupt-Pi. Die anderen sind Backups in der Reihenfolge, in der sie aufgeführt sind. Die Pis sprechen direkt miteinander, ohne Multicast. Alle paar Sekunden führt keepalived eine Gesundheitsprüfung aus, die einen Pi nur als gesund zählt, solange <code>pihole-FTL</code> läuft und eine DNS-Frage beantwortet. So gibt ein Pi, dessen DNS gestoppt hat, die Adresse ab, auch wenn der Pi selbst noch läuft. Der Haupt-Pi übernimmt die Adresse 60 Sekunden nach seiner Genesung wieder, damit sie nicht hin und her springt.</p>
 <div class="box"><p>Sicherheit geht vor, denn ein Fehler legt DNS im ganzen Haus lahm. Die Einrichtung verweigert sich, wenn die gemeinsame Adresse bereits im Netzwerk antwortet und es keiner Ihrer Pis ist. Sie überschreibt nie eine keepalived-Konfiguration, die sie nicht geschrieben hat, ausser Sie setzen <code>DPW_FAILOVER_REPLACE=1</code>, und dann behält sie eine Kopie daneben. Testen Sie sie auf Ihren Pis und führen Sie dann eine Failover-Übung durch.</p></div>
 <p>Die Zeile <b>keepalived</b> auf jeder Karte zeigt, ob der Pi die gemeinsame Adresse hält, in Bereitschaft ist oder einen Fehler hat, und ob keepalived von DNS Pair Watch oder von Ihnen eingerichtet wurde. <code>install.sh --uninstall</code> entfernt eine Konfiguration, die es geschrieben hat, stellt Ihre vorherige wieder her und lässt eine Einrichtung, die es nicht erstellt hat, unberührt. Um zu sehen, was die Einrichtung tun würde, ohne etwas zu ändern:</p>
-<pre>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
 <p>DHCP-Failover gehört nicht dazu. nebula-sync kopiert die Pi-hole-Einstellungen zwischen den Pis.</p>
 </section>
-<section class="sec" id="proof"><h2><span class="n">16</span> Ausfallsicherheit belegen</h2>
+<section class="sec" id="proof"><h2><span class="n">19</span> Ausfallsicherheit belegen</h2>
 <h3>Failover-Übung</h3>
 <p>Auf dem Pi, der die gemeinsame Adresse hält, pausiert <b>Failover-Übung</b> keepalived dort und misst, wie lange ein anderer Pi braucht, um auf der gemeinsamen Adresse DNS zu beantworten. Sie wartet fünf Sekunden, um zu bestätigen, dass DNS läuft, setzt keepalived fort und misst den Rückweg. keepalived wird immer fortgesetzt, was auch geschieht. Die Karte zeigt die letzte Übung. Führen Sie sie einmal im Monat durch: Sie macht aus «es sollte umschalten» ein gemessenes Ergebnis.</p>
 <h3>Verfügbarkeitsbericht</h3>
@@ -9944,11 +10041,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <p>Jeder Pi liefert Prometheus-Metriken unter <code>/metrics</code>: DNS verfügbar, Abfragezeit, Temperatur, die gemeinsame Adresse, Abfragen der letzten 24 Stunden, Sicherungen, nebula-sync und ob das Prüfprotokoll intakt ist. Unter <b>Integrationen</b> erstellt ein admin ein Metrik-Token, das Prometheus als Bearer-Token sendet. Dort kann auch jeder Protokolleintrag per Syslog (RFC 5424, UDP oder TCP) an Wazuh, Splunk, Graylog oder ein anderes SIEM gehen, was zudem eine Kopie des Prüfprotokolls ausserhalb der Pis bewahrt.</p>
 <p>Für eine Verfügbarkeitsüberwachung wie Uptime Kuma antwortet <code>/api/health</code> mit 200, solange der Pi DNS beantwortet und seine letzte Messung jünger als zehn Minuten ist, sonst mit 503. Dafür braucht es keine Anmeldung, und mehr verrät die Antwort nicht.</p>
 </section>
-<section class="sec" id="audit"><h2><span class="n">17</span> Das Prüfprotokoll</h2>
+<section class="sec" id="audit"><h2><span class="n">20</span> Das Prüfprotokoll</h2>
 <p>Jeder Pi zeichnet jede Anmeldung, jeden Fehlversuch und jede Sperre auf, jede Aufgabe mit wer sie angefordert hat und wie sie endete, jede Änderung an Einstellungen, Benutzern und Zertifikaten, jeden Download einer Sicherung und jedes Update. Jeder Eintrag trägt den Hash des vorherigen, so unterbricht ein geänderter, entfernter oder eingefügter Eintrag die Kette ab dieser Stelle. <b>Prüfprotokoll</b> zeigt die neuesten Einträge mit dem Ergebnis dieser Prüfung und exportiert den ganzen Bestand als CSV oder JSON-Zeilen. Bewahren Sie regelmässige Exporte anderswo auf: Wer volle Rechte auf einem Pi hat, könnte dessen Kette neu schreiben, aber nicht die Kopien, die Sie bereits haben.</p>
 <p>Wird das Protokoll auf einem Pi grösser als 10 MB, wird es zu einem versiegelten Archiv daneben komprimiert, und die Kette läuft in einer neuen Datei weiter. Der Fingerabdruck jedes Archivs und das letzte Glied der Kette stehen in <code>anchor.json</code>, so bemerkt die Prüfung ein Archiv, das geändert oder entfernt wurde. Exporte und der PDF Bericht lesen die Archive weiterhin, und <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code> prüft zusätzlich jedes Archiv Zeile für Zeile.</p>
 </section>
-<section class="sec" id="https"><h2><span class="n">18</span> HTTPS und die private Zertifizierungsstelle</h2>
+<section class="sec" id="https"><h2><span class="n">21</span> HTTPS und die private Zertifizierungsstelle</h2>
 <p>Ohne HTTPS gehen das Dashboard und Ihr Passwort unverschlüsselt durch Ihr Netzwerk. Das ist in einem privaten Netzwerk, dem Sie vertrauen, vertretbar, und HTTPS ist besser, sobald andere Personen oder Gastgeräte es mitbenutzen.</p>
 <p>Wählen Sie in den Einstellungen <b>HTTPS verwenden</b> und speichern Sie auf jedem Pi. Jeder Pi erstellt dann seine eigene kleine Zertifizierungsstelle und signiert ein Zertifikat für seine eigenen Adressen und die gemeinsame Adresse seines Standorts. Die Zertifizierungsstelle darf nur für Adressen in Ihren Heimnetzen und für die eigenen Namen dieses Pi bürgen, so könnte selbst jemand, der sie stiehlt, keine andere Website fälschen. Der Pi erneuert sein Zertifikat einen Monat vor Ablauf, und Geräte, die der Stelle vertrauen, akzeptieren das neue ohne Warnung.</p>
 <h3>Jedem Pi einmal vertrauen</h3>
@@ -9956,26 +10053,30 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <table><tr><th>Gerät</th><th>Schritte</th></tr><tr><td>Mac</td><td><ul><li>Doppelklicken Sie die Datei, die Schlüsselbundverwaltung fügt sie hinzu</li><li>Doppelklicken Sie DNS Pair Watch CA, öffnen Sie Vertrauen, setzen Sie Bei Verwendung dieses Zertifikats auf Immer vertrauen</li><li>Beenden Sie den Browser und öffnen Sie das Dashboard erneut</li></ul></td></tr><tr><td>iPhone oder iPad</td><td><ul><li>Öffnen Sie den Link in Safari und erlauben Sie den Download</li><li>Einstellungen, Allgemein, VPN und Geräteverwaltung, das Profil installieren</li><li>Einstellungen, Allgemein, Info, Zertifikatsvertrauenseinstellungen, volles Vertrauen einschalten</li></ul></td></tr><tr><td>Windows</td><td><ul><li>Doppelklicken Sie die Datei, Zertifikat installieren, Aktueller Benutzer</li><li>In Vertrauenswürdige Stammzertifizierungsstellen ablegen</li><li>Den Browser neu starten</li></ul></td></tr></table>
 <p>Nachdem Sie die Adresse eines Pi geändert haben, drücken Sie <b>Neue Zertifikate erstellen</b>. Eine Adresse im selben Heimnetz behält dieselbe Zertifizierungsstelle. Ein Zertifikat nennt nur Adressen, für die seine Stelle bürgen darf. Um IPv6-Adressen mit einer Stelle abzudecken, die vor Version 30 erstellt wurde, entfernen Sie auf diesem Pi <code>/var/lib/dnspairwatch/tls/ca.pem</code> und <code>ca.key</code>, drücken Sie <b>Neue Zertifikate erstellen</b> und vertrauen Sie der neuen Stelle noch einmal.</p>
 <p>Ein eigenes Zertifikat installieren Sie mit <code>DPW_CERT</code> und <code>DPW_KEY</code>. Ein Pi, der sein Zertifikat nicht laden kann, fällt auf einfaches HTTP zurück, so erreichen Sie ihn immer.</p>
+<h3>Let's Encrypt für einen eigenen Namen</h3>
+<p>Erreichen Sie das Dashboard unter einem eigenen Namen wie pihole.example.org, vertraut jeder Browser einem Zertifikat von Let's Encrypt, ohne dass Sie etwas installieren. DNS Pair Watch holt es über einen DNS-Eintrag, so muss kein Port zum Internet geöffnet werden. Die Zone des Namens muss bei Cloudflare liegen.</p>
+<ol><li>Erstellen Sie bei Cloudflare ein API-Token mit dem Recht, DNS dieser Zone zu bearbeiten.</li><li>Geben Sie in den <b>Einstellungen</b> jedem Pi seinen <b>DNS-Namen</b>, schalten Sie <b>HTTPS verwenden</b> ein und speichern Sie auf jedem Pi.</li><li>Tragen Sie unter <b>Let's Encrypt</b> das Token ein und, wenn Sie möchten, eine E-Mail-Adresse für Ablaufhinweise, haken Sie das Subscriber Agreement an, nachdem Sie es gelesen haben, und drücken Sie <b>Let's-Encrypt-Zertifikate holen</b>. Versuchen Sie zuerst den Testdienst, wenn Sie die Einrichtung prüfen wollen, ohne die Grenzen von Let's Encrypt zu verbrauchen.</li></ol>
+<p>Jeder Pi installiert bei Bedarf certbot, beweist seinen Namen und startet sein Dashboard neu. Öffnen Sie es von da an unter seinem Namen. certbot erneuert das Zertifikat selbst, und eine Warnung kommt, wenn eine Erneuerung fehlschlägt. Auch die Pis erreichen einander unter diesen Namen und prüfen die Zertifikate wie bei jeder Website.</p>
 </section>
-<section class="sec" id="signed"><h2><span class="n">19</span> Signierte Versionen</h2>
+<section class="sec" id="signed"><h2><span class="n">22</span> Signierte Versionen</h2>
 <p>Jede Version trägt eine Signatur, <code>install.sh.sig</code>, erstellt mit dem Versionsschlüssel von DNS Pair Watch. Jeder Pi bewahrt den öffentlichen Teil dieses Schlüssels auf, und <b>Dashboard aktualisieren</b> sowie das Wartungsfenster installieren einen Download nur, wenn seine Signatur passt. Um ein heruntergeladenes Installationsprogramm von Hand zu prüfen:</p>
-<pre>echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
 <p>Die Antwort muss Good "dpw-release" signature lauten. Der Fingerabdruck des Schlüssels ist <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 </section>
-<section class="sec" id="remote"><h2><span class="n">20</span> Von unterwegs zugreifen</h2>
+<section class="sec" id="remote"><h2><span class="n">23</span> Von unterwegs zugreifen</h2>
 <p>Öffnen Sie den Port des Dashboards nie auf Ihrem Router zum Internet. Nutzen Sie stattdessen eine private Netzwerkverbindung. Tailscale eignet sich gut: Installieren Sie es auf einem Pi, geben Sie Ihr Heimnetz als Subnetzroute frei, bestätigen Sie sie und installieren Sie Tailscale auf Ihrem Laptop oder Telefon. Ein WireGuard-VPN auf Ihrem Router leistet dasselbe. Pis an verschiedenen Standorten brauchen eine solche Verbindung ebenfalls untereinander, damit sie sich sehen und überwachen können.</p>
 <p>Um das Dashboard als App zu öffnen: in Safari auf dem Mac <b>Ablage</b>, <b>Zum Dock hinzufügen</b>, in Chrome <b>Streamen, speichern und teilen</b>, <b>Verknüpfung erstellen</b>, <b>Als Fenster öffnen</b>, in Edge <b>Apps</b>, <b>Diese Website als App installieren</b>, und auf dem iPhone <b>Teilen</b>, <b>Zum Home-Bildschirm</b>.</p>
 </section>
-<section class="sec" id="data"><h2><span class="n">21</span> Ihre Daten</h2>
-<ul><li>Alles bleibt auf Ihren Pis, in <code>/var/lib/dnspairwatch</code>. Nichts wird an den Autor oder einen anderen Dienst gesendet.</li><li>Messwerte werden etwa 13 Monate aufbewahrt, unter 20 MB pro Pi.</li><li>Abfragezahlen werden aus der eigenen Datenbank von Pi-hole gelesen, ohne sie zu ändern. Der Webdienst darf diese eine Datei lesen und sonst nichts von Pi-hole.</li><li>Der einzige Verkehr, den die Pis ausserhalb Ihres Netzwerks erzeugen, ist eine Testabfrage alle 2 Minuten und die Tests von drei öffentlichen DNS-Diensten alle 5 Minuten. GitHub kontaktieren sie nur, wenn Sie das Dashboard aktualisieren.</li><li>Ihr Browser fragt GitHub einmal pro Seitenaufruf, ob es eine neuere Version gibt, ohne Angaben über Sie oder Ihre Pis.</li></ul>
+<section class="sec" id="data"><h2><span class="n">24</span> Ihre Daten</h2>
+<ul><li>Alles bleibt auf Ihren Pis, in <code>/var/lib/dnspairwatch</code>. Nichts wird an den Autor oder einen anderen Dienst gesendet, ausser was Sie selbst einschalten: Warnungen, Sicherungskopien anderswo, Syslog, MQTT, das Lebenszeichen und die Zentralansicht.</li><li>Messwerte werden etwa 13 Monate aufbewahrt, unter 20 MB pro Pi.</li><li>Abfragezahlen werden aus der eigenen Datenbank von Pi-hole gelesen, ohne sie zu ändern. Der Webdienst darf diese eine Datei lesen, die Blocklisten von Pi-hole für das Nachschlagen, und sonst nichts von Pi-hole.</li><li>Der einzige Verkehr, den die Pis ausserhalb Ihres Netzwerks erzeugen, ist eine Testabfrage alle 2 Minuten und die Tests von drei öffentlichen DNS-Diensten alle 5 Minuten. GitHub kontaktieren sie nur, wenn Sie das Dashboard aktualisieren.</li><li>Ihr Browser fragt GitHub einmal pro Seitenaufruf, ob es eine neuere Version gibt, ohne Angaben über Sie oder Ihre Pis.</li></ul>
 </section>
-<section class="sec" id="doctor"><h2><span class="n">22</span> Die Selbstprüfung</h2>
+<section class="sec" id="doctor"><h2><span class="n">25</span> Die Selbstprüfung</h2>
 <p>Führen Sie auf jedem Pi aus:</p>
-<pre>sudo dnspairwatch-doctor</pre>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
 <p>Sie geht alles durch, worauf DNS Pair Watch angewiesen ist, und sagt für jede Prüfung ok, WARN oder FAIL, mit dem, was zu tun ist. Sie prüft die Einstellungen und ob dieser Pi darin steht, Pi-hole und lokales DNS, die Dienste des Dashboards, dass das Dashboard über IPv4 und IPv6 antwortet, die Messwerte und Details, den Zugriff auf die Abfragedatenbank, die Uhr, das Zertifikat, den Versionsschlüssel, die admins und das Prüfprotokoll, den freien Speicher, DNS und Version jedes anderen Pi, keepalived, nebula-sync und die Sicherungskopien. Sie ändert nichts. <code>--json</code> liefert dasselbe für ein Skript, und der Rückgabewert ist 1, wenn etwas defekt ist. Führen Sie sie nach der Installation, nach einem Update und immer dann aus, wenn etwas nicht stimmt.</p>
 </section>
-<section class="sec" id="trouble"><h2><span class="n">23</span> Fehlerbehebung</h2>
+<section class="sec" id="trouble"><h2><span class="n">26</span> Fehlerbehebung</h2>
 <h3>Eine Karte meldet, dass ein Pi nicht erreichbar ist</h3>
 <p>Prüfen Sie, ob der Pi läuft und seine Adresse in den Einstellungen stimmt. Bei HTTPS öffnen Sie den Link auf der Karte und akzeptieren das Zertifikat. Auf dem Pi zeigt <code>sudo dnspairwatch-doctor</code>, was nicht stimmt.</p>
 <h3>Eine Aufgabe meldet, dass kein anderer Pi an diesem Standort antwortet</h3>
@@ -9991,21 +10092,26 @@ ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install
 <h3>Eine IPv6-Adresse öffnet sich nicht</h3>
 <p>Schreiben Sie sie im Browser in eckige Klammern, zum Beispiel <code>http://[fd00::10]:8099</code>. Eine link-lokale Adresse, die mit fe80 beginnt, ist nicht nutzbar.</p>
 </section>
-<section class="sec" id="update"><h2><span class="n">24</span> Aktualisieren und entfernen</h2>
+<section class="sec" id="update"><h2><span class="n">27</span> Aktualisieren und entfernen</h2>
 <p>Zum Aktualisieren drücken Sie <b>Dashboard aktualisieren</b> auf jeder Karte, wenn eine neue Version erschienen ist, oder führen das neue <code>install.sh</code> auf jedem Pi nacheinander aus. Alles, was Sie eingestellt haben, bleibt. Zum Entfernen führen Sie <code>sudo bash install.sh --uninstall</code> aus. Es entfernt die Dienste und Programme und eine keepalived-Einrichtung, die es erstellt hat. Ihr Verlauf und Ihre Sicherungen bleiben in <code>/var/lib/dnspairwatch</code>, bis Sie diesen Ordner löschen.</p>
+<p>Kam DNS Pair Watch aus dem apt-Repository, aktualisiert <b>Dashboard aktualisieren</b> es über apt, ebenso wie Ihr gewohntes <code>sudo apt upgrade</code>.</p>
 </section>
-<section class="sec" id="replace"><h2><span class="n">25</span> Einen Pi ersetzen</h2>
+<section class="sec" id="replace"><h2><span class="n">28</span> Einen Pi ersetzen</h2>
 <p>Fällt ein Pi aus oder geht seine SD Karte oder SSD kaputt, beantworten die anderen Pis seines Standorts weiter DNS, und das Dashboard zeigt ihn als ausgefallen. So setzen Sie einen Ersatz an seine Stelle:</p>
-<ol><li>Installieren Sie Raspberry Pi OS auf der neuen Hardware und geben Sie ihr die Adresse des alten Pi, mit einer Reservierung im Router oder einer festen Adresse. Bekommt er eine neue Adresse, ändern Sie diese danach in den <b>Einstellungen</b> auf den anderen Pis.</li><li>Installieren Sie Pi-hole. Läuft nebula-sync auf dem Haupt Pi, bringt es Listen, Regeln und Einstellungen beim nächsten Lauf herüber. Sonst stellen Sie die neueste Teleporter Sicherung wieder her. Sie liegt in <code>/var/lib/dnspairwatch/backups</code> auf den anderen Pis und an jedem Ort, der unter <b>Sicherungen</b> steht.</li><li>Führen Sie das Installationsprogramm mit denselben Antworten und demselben Admin Passwort aus wie auf den anderen Pis. Benutzer und Zwei Faktor Anmeldung liegen auf jedem Pi einzeln. Legen Sie sie unter <b>Benutzer</b> neu an oder kopieren Sie <code>/var/lib/dnspairwatch/auth/users.json</code> von einem anderen Pi.</li><li>Ist HTTPS eingeschaltet, hat der neue Pi eine neue Zertifizierungsstelle erstellt. Vertrauen Sie ihr auf Ihren Geräten, siehe <a href="#https">HTTPS</a>, und führen Sie auf jedem anderen Pi <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> aus, damit sie die neue bei der nächsten Messung übernehmen.</li><li>Hat DNS Pair Watch keepalived eingerichtet, führen Sie das Installationsprogramm mit <code>DPW_FAILOVER=1</code> aus, damit der neue Pi seinen alten Platz in der Reihenfolge einnimmt.</li><li>Führen Sie <code>sudo dnspairwatch-doctor</code> auf jedem Pi des Standorts aus und danach die <b>Failover-Übung</b>.</li></ol>
+<ol><li>Installieren Sie Raspberry Pi OS auf der neuen Hardware und geben Sie ihr die Adresse des alten Pi, mit einer Reservierung im Router oder einer festen Adresse. Bekommt er eine neue Adresse, ändern Sie diese danach in den <b>Einstellungen</b> auf den anderen Pis.</li><li>Installieren Sie Pi-hole. Läuft nebula-sync auf dem Haupt Pi, bringt es Listen, Regeln und Einstellungen beim nächsten Lauf herüber. Sonst stellen Sie die neueste Teleporter Sicherung wieder her. Sie liegt in <code>/var/lib/dnspairwatch/backups</code> auf den anderen Pis und an jedem Ort, der unter <b>Sicherungen</b> steht.</li><li>Führen Sie das Installationsprogramm mit denselben Antworten und demselben Admin Passwort aus wie auf den anderen Pis. Melden Sie sich danach an, öffnen Sie <b>Benutzer</b> und drücken Sie <b>Die Benutzer von</b> einem anderen Pi <b>auf jeden anderen Pi kopieren</b>, damit der neue Pi die Benutzer, Passwörter und Zwei-Faktor-Anmeldung der anderen bekommt.</li><li>Ist HTTPS eingeschaltet, hat der neue Pi eine neue Zertifizierungsstelle erstellt. Vertrauen Sie ihr auf Ihren Geräten, siehe <a href="#https">HTTPS</a>, und führen Sie auf jedem anderen Pi <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> aus, damit sie die neue bei der nächsten Messung übernehmen.</li><li>Hat DNS Pair Watch keepalived eingerichtet, führen Sie das Installationsprogramm mit <code>DPW_FAILOVER=1</code> aus, damit der neue Pi seinen alten Platz in der Reihenfolge einnimmt.</li><li>Führen Sie <code>sudo dnspairwatch-doctor</code> auf jedem Pi des Standorts aus und danach die <b>Failover-Übung</b>.</li></ol>
 <p>Der Verlauf des alten Pi geht mit seiner Karte verloren, ausser Sie haben eine Kopie von <code>/var/lib/dnspairwatch</code>. Dasselbe gilt für sein Prüfprotokoll, ausser es ging per syslog an ein SIEM. Das ist ein guter Grund, syslog einzuschalten.</p>
 </section>
-<section class="sec" id="commands"><h2><span class="n">26</span> Befehlsübersicht</h2>
+<section class="sec" id="a11y"><h2><span class="n">29</span> Barrierefreiheit</h2>
+<p>Das Dashboard und diese Hilfe zielen auf WCAG 2.1 und 2.2 Stufe AA, die Stufe, die von europäischen öffentlichen Stellen verlangt wird. Jede Änderung wird automatisch mit axe-core geprüft, hell und dunkel und in jeder Sprache, und die Prüfung schlägt bei jedem Fund fehl. Text hat in beiden Farbschemen genug Kontrast, jedes Feld hat eine Beschriftung, ein sichtbarer Ring zeigt, wo die Tastatur steht, ein Link ganz oben springt zum Dashboard, die einklappbaren Abschnitte auf dem Telefon funktionieren mit Tastatur und Bildschirmleser, die Sprache der Seite folgt Ihrer Wahl, und Bewegung hört auf, wenn Ihr System reduzierte Bewegung verlangt. Diagramme tragen eine kurze Beschreibung, und ihre Werte stehen ausgeschrieben in der Legende.</p>
+<p>Eine automatische Prüfung findet nicht alles. Steht Ihnen etwas im Weg, eröffnen Sie bitte ein Issue auf GitHub und sagen Sie, womit Sie arbeiten, zum Beispiel VoiceOver auf einem iPhone.</p>
+</section>
+<section class="sec" id="commands"><h2><span class="n">30</span> Befehlsübersicht</h2>
 <table><tr><th>Befehl</th><th>Was er tut</th></tr><tr><td><code>sudo dnspairwatch-doctor</code></td><td>Die Selbstprüfung</td></tr><tr><td><code>sudo bash install.sh</code></td><td>Installiert oder aktualisiert</td></tr><tr><td><code>sudo bash install.sh --uninstall</code></td><td>Entfernt DNS Pair Watch</td></tr><tr><td><code>sudo /usr/local/bin/dnspairwatch-collect</code></td><td>Nimmt jetzt eine Messung</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</code></td><td>Zeigt, was die Failover-Einrichtung tun würde</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code></td><td>Prüft das ganze Prüfprotokoll mit den Archiven</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</code></td><td>Hebt jede Anmeldesperre auf</td></tr><tr><td><code>systemctl status dnspairwatch-web</code></td><td>Zeigt, ob das Dashboard läuft</td></tr></table>
 </section>
-<section class="sec" id="glossary"><h2><span class="n">27</span> Begriffe</h2>
+<section class="sec" id="glossary"><h2><span class="n">31</span> Begriffe</h2>
 <table><tr><th>Begriff</th><th>Bedeutung</th></tr><tr><td>Standort</td><td>Ein Ort, dessen Pis dieselben Geräte bedienen und einander vertreten.</td></tr><tr><td>Gemeinsame Adresse</td><td>Die Adresse, die der Router als DNS-Server verteilt, jeweils von einem Pi des Standorts gehalten.</td></tr><tr><td>keepalived</td><td>Das Programm, das die gemeinsame Adresse zwischen den Pis verschiebt.</td></tr><tr><td>Failover</td><td>Der Wechsel der gemeinsamen Adresse zu einem anderen Pi, wenn der haltende ausfällt.</td></tr><tr><td>nebula-sync</td><td>Ein eigenständiges Werkzeug, das Pi-hole-Einstellungen von einem Pi auf die anderen kopiert.</td></tr><tr><td>Gravity</td><td>Die Datenbank der gesperrten Domains von Pi-hole, aus den Blocklisten neu aufgebaut.</td></tr><tr><td>Teleporter</td><td>Die eigene Sicherung der Konfiguration von Pi-hole.</td></tr><tr><td>Prüfprotokoll</td><td>Die Aufzeichnung von allem, was auf einem Pi getan wurde, jeder Eintrag an den vorherigen gebunden.</td></tr></table>
 </section>
-<section class="sec" id="licence"><h2><span class="n">28</span> Lizenz und Unterstützung</h2>
+<section class="sec" id="licence"><h2><span class="n">32</span> Lizenz und Unterstützung</h2>
 <p>DNS Pair Watch ist © 2026 John Zeppos und unter der MIT-Lizenz veröffentlicht. Sie dürfen es nutzen, kopieren, ändern und weitergeben, auch kommerziell, solange der Urheberrechtshinweis und die Lizenz dabei bleiben. Es kommt ohne jede Gewährleistung. Es wurde mit KI-Unterstützung nach dem Entwurf und unter der Leitung von John Zeppos geschrieben.</p>
 <p>Pi-hole ist eine eingetragene Marke von Pi-hole LLC. Dieses Projekt ist nicht mit Pi-hole LLC verbunden und wird nicht von ihr unterstützt. Wenn DNS Pair Watch Ihnen nützt, unterstützen Sie bitte auch Pi-hole selbst.</p>
 <p>Fragen, Ideen und Fehlermeldungen sind auf der <a href="https://github.com/JZep2025/DNS-Pair-Watch" target="_blank" rel="noopener">Projektseite auf GitHub</a> willkommen. Die weitere Arbeit unterstützen Sie unter <a href="https://buymeacoffee.com/jzeppos" target="_blank" rel="noopener">buymeacoffee.com/jzeppos</a>.</p>
@@ -10032,7 +10138,7 @@ cat > "$D/www/help.fr.html" <<'DPW_WWW'
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
   :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
@@ -10102,12 +10208,12 @@ cat > "$D/www/help.fr.html" <<'DPW_WWW'
   <div class="sub" id="ver">Aide et guide d'utilisation</div>
   <div class="tools">
     <a href="index.html">Retour au tableau de bord</a>
-    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html" selected>Français</option><option value="help.it.html">Italiano</option><option value="help.es.html">Español</option></select>
+    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html" selected>Français</option><option value="help.it.html">Italiano</option><option value="help.es.html">Español</option><option value="help.el.html">Ελληνικά</option></select>
     <button type="button" id="print">Imprimer</button>
     <button type="button" class="menu" id="menu">Sommaire</button>
   </div>
   <input type="search" id="q" placeholder="Rechercher dans l'aide" aria-label="Rechercher dans l'aide" autocomplete="off">
-  <nav aria-label="Sommaire"><ol id="toc"><li class="part">Pour commencer</li><li><a href="#what">1. Ce qu'est DNS Pair Watch</a></li><li><a href="#need">2. Ce qu'il vous faut</a></li><li><a href="#install">3. Installer</a></li><li><a href="#first">4. Premiers pas après l'installation</a></li><li class="part">Au quotidien</li><li><a href="#read">5. Lire le tableau de bord</a></li><li><a href="#tasks">6. Les tâches et leurs protections</a></li><li><a href="#lookup">7. Rechercher, autoriser et bloquer un nom</a></li><li><a href="#language">8. Langue et couleurs</a></li><li class="part">Administration</li><li><a href="#settings">9. Paramètres</a></li><li><a href="#users">10. Utilisateurs, rôles et connexion à deux facteurs</a></li><li><a href="#alerts">11. Alertes</a></li><li><a href="#backups">12. Des sauvegardes en plusieurs lieux</a></li><li><a href="#maint">13. Fenêtre de maintenance</a></li><li><a href="#history">14. Historique des paramètres</a></li><li class="part">Résilience et preuves</li><li><a href="#failover">15. Basculement avec keepalived</a></li><li><a href="#proof">16. Prouver la résilience</a></li><li><a href="#audit">17. Le journal d'audit</a></li><li class="part">Sécurité</li><li><a href="#https">18. HTTPS et l'autorité de certification privée</a></li><li><a href="#signed">19. Versions signées</a></li><li><a href="#remote">20. Le voir hors de chez soi</a></li><li><a href="#data">21. Vos données</a></li><li class="part">Référence</li><li><a href="#doctor">22. L'autodiagnostic</a></li><li><a href="#trouble">23. Dépannage</a></li><li><a href="#update">24. Mettre à jour et désinstaller</a></li><li><a href="#replace">25. Remplacer un Pi</a></li><li><a href="#commands">26. Référence des commandes</a></li><li><a href="#glossary">27. Glossaire</a></li><li><a href="#licence">28. Licence et soutien</a></li></ol></nav>
+  <nav aria-label="Sommaire"><ol id="toc"><li class="part">Pour commencer</li><li><a href="#what">1. Ce qu'est DNS Pair Watch</a></li><li><a href="#need">2. Ce qu'il vous faut</a></li><li><a href="#install">3. Installer</a></li><li><a href="#first">4. Premiers pas après l'installation</a></li><li class="part">Au quotidien</li><li><a href="#read">5. Lire le tableau de bord</a></li><li><a href="#tasks">6. Les tâches et leurs protections</a></li><li><a href="#lookup">7. Rechercher, autoriser et bloquer un nom</a></li><li><a href="#threats">8. Trafic suspect</a></li><li><a href="#language">9. Langue et couleurs</a></li><li class="part">Administration</li><li><a href="#settings">10. Paramètres</a></li><li><a href="#users">11. Utilisateurs, rôles et connexion à deux facteurs</a></li><li><a href="#alerts">12. Alertes</a></li><li><a href="#integrations">13. Home Assistant et autres systèmes</a></li><li><a href="#backups">14. Des sauvegardes en plusieurs lieux</a></li><li><a href="#maint">15. Fenêtre de maintenance</a></li><li><a href="#history">16. Historique des paramètres</a></li><li><a href="#central">17. Vue centrale</a></li><li class="part">Résilience et preuves</li><li><a href="#failover">18. Basculement avec keepalived</a></li><li><a href="#proof">19. Prouver la résilience</a></li><li><a href="#audit">20. Le journal d'audit</a></li><li class="part">Sécurité</li><li><a href="#https">21. HTTPS et l'autorité de certification privée</a></li><li><a href="#signed">22. Versions signées</a></li><li><a href="#remote">23. Le voir hors de chez soi</a></li><li><a href="#data">24. Vos données</a></li><li class="part">Référence</li><li><a href="#doctor">25. L'autodiagnostic</a></li><li><a href="#trouble">26. Dépannage</a></li><li><a href="#update">27. Mettre à jour et désinstaller</a></li><li><a href="#replace">28. Remplacer un Pi</a></li><li><a href="#a11y">29. Accessibilité</a></li><li><a href="#commands">30. Référence des commandes</a></li><li><a href="#glossary">31. Glossaire</a></li><li><a href="#licence">32. Licence et soutien</a></li></ol></nav>
 </aside>
 <main id="main" data-empty="Aucune section ne correspond">
 <section class="sec" id="what"><h2><span class="n">1</span> Ce qu'est DNS Pair Watch</h2>
@@ -10120,14 +10226,17 @@ cat > "$D/www/help.fr.html" <<'DPW_WWW'
 <p>Le serveur web n'exécute jamais rien lui-même en administrateur. Il dépose une demande dans un dossier, et un service système prévu pour cela seul la prend en charge. La partie tournée vers le réseau reste ainsi aussi petite et aussi démunie que possible.</p>
 </section>
 <section class="sec" id="need"><h2><span class="n">2</span> Ce qu'il vous faut</h2>
-<ul><li>Deux machines ou plus avec Pi-hole version 6, jusqu'à huit. Un Raspberry Pi 4 ou Pi 5 est idéal. Toute machine sous Debian ou Ubuntu convient aussi, comme un mini PC ou une machine virtuelle. Une seule machine fonctionne également, mais alors rien ne peut la remplacer.</li><li>Pi-hole installé directement ou dans un conteneur Docker. L'installateur trouve le conteneur, ou vous le nommez avec <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Une adresse fixe pour chaque Pi, IPv4 ou IPv6.</li><li>Des extras facultatifs que le tableau de bord montre quand il les trouve : une adresse partagée avec keepalived, nebula-sync pour copier les paramètres entre les Pi, dnscrypt-proxy pour un DNS chiffré, un SSD NVMe et un ventilateur. Une ligne pour quelque chose que vous n'avez pas affiche un tiret.</li></ul>
+<ul><li>Deux machines ou plus avec Pi-hole version 6, jusqu'à huit. Une seule machine fonctionne aussi, mais rien ne peut alors la remplacer.</li><li>Raspberry Pi OS, Debian ou Ubuntu dans une version encore mise à jour, avec systemd et Python 3.9 ou plus récent. Pi-hole tourne aussi sur des systèmes comme Fedora ou Alpine, que DNS Pair Watch ne prend pas en charge.</li><li>Pi-hole installé directement ou dans un conteneur Docker. L'installateur trouve le conteneur, ou vous le nommez avec <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Une adresse fixe pour chaque Pi, IPv4 ou IPv6.</li><li>Des extras facultatifs que le tableau de bord affiche quand il les trouve : une adresse partagée avec keepalived, nebula-sync pour copier les réglages entre les Pi, dnscrypt-proxy pour un DNS chiffré, un SSD NVMe et un ventilateur. Une ligne pour un élément que vous n'avez pas affiche un tiret.</li></ul>
+<h3>Matériel</h3>
+<table><tr><th>Élément</th><th>Minimum</th><th>Recommandé</th></tr><tr><td>Carte</td><td>Raspberry Pi 3 B ou Zero 2 W, ou toute machine 64 bits sous Debian ou Ubuntu</td><td>Raspberry Pi 4 avec 2 Go ou plus, ou Raspberry Pi 5</td></tr><tr><td>Mémoire</td><td>1 Go</td><td>2 Go, et 4 Go pour un réseau de bureau ou une vue centrale de nombreuses installations</td></tr><tr><td>Stockage</td><td>une carte SD de 8 Go avec 4 Go libres</td><td>un SSD NVMe ou USB, ou une carte SD A2 haute endurance de 32 Go</td></tr><tr><td>Réseau</td><td>Wi-Fi</td><td>Ethernet filaire</td></tr><tr><td>Alimentation</td><td>l'alimentation officielle</td><td>l'alimentation officielle, chaque Pi sur sa propre prise, et un petit onduleur pour le routeur et un Pi</td></tr></table>
+<p>DNS Pair Watch est léger : son service web utilise environ 30 Mo de mémoire, une mesure prend quelques secondes de processeur toutes les deux minutes, et l'historique, les sauvegardes et le journal d'audit restent bien en dessous de 300 Mo sur un an. Pi-hole demande à lui seul 512 Mo de mémoire et 2 Go d'espace libre. La partie la plus lourde est la recherche de trafic suspect, qui lit une journée de requêtes toutes les dix minutes. Avec 200 000 requêtes par jour, elle a pris environ 4 secondes sur une petite machine x86 : comptez plusieurs fois plus sur un Pi 3 et préférez un Pi 4 ou un Pi 5 pour un réseau chargé.</p>
 <p>Certaines mesures n'existent que sur certains matériels. Un Pi 5 mesure sa tension d'entrée et sa consommation, un Pi 4 ne le peut pas. Les cartes SD n'ont pas de capteur de température.</p>
 </section>
 <section class="sec" id="install"><h2><span class="n">3</span> Installer</h2>
 <p>Copiez <code>install.sh</code> sur chaque Pi et lancez-le là. Il demande les adresses des deux premiers Pi et l'adresse partagée. Donnez les mêmes réponses et le même mot de passe admin sur chaque Pi.</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
 <p>Vous pouvez tout indiquer d'avance, ce qui convient à un script ou à un deuxième passage :</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
      DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
      DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
      DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
@@ -10136,6 +10245,13 @@ cat > "$D/www/help.fr.html" <<'DPW_WWW'
 <h3>Plus de deux Pi, et plus d'un lieu</h3>
 <p>Installez DNS Pair Watch sur chaque Pi avec le même mot de passe admin. Ouvrez ensuite <b>Paramètres</b>, appuyez sur <b>Ajouter un Pi</b> pour chaque Pi supplémentaire, indiquez son adresse et son site, et enregistrez sur chaque Pi. Déconnectez-vous puis reconnectez-vous pour être connecté aussi sur les nouveaux Pi, et enregistrez encore une fois pour qu'ils reçoivent les mêmes paramètres.</p>
 <p>Un site est un lieu dont les Pi servent les mêmes appareils, en général une maison ou un bureau. Les Pi d'un même site se remplacent : une tâche qui interrompt le DNS sur l'un d'eux ne démarre que pendant qu'un autre Pi de ce site répond. Chaque site peut avoir sa propre adresse partagée.</p>
+<h3>Installer depuis le dépôt apt</h3>
+<p>DNS Pair Watch existe aussi en paquet Debian dans un dépôt apt signé. Les mises à jour arrivent alors avec vos mises à jour système habituelles, et apt vérifie la signature de chaque paquet.</p>
+<pre tabindex="0">curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./&quot; | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update &amp;&amp; sudo apt install dnspairwatch
+sudo dnspairwatch-setup</pre>
+<p><code>dnspairwatch-setup</code> pose les mêmes questions que <code>install.sh</code> et accepte les mêmes options. Un Pi qui fait déjà tourner DNS Pair Watch est mis à jour sur place à l'arrivée du paquet. Le dépôt contient exactement l'installateur signé par la clé de version, les deux voies installent donc la même chose. <code>sudo apt remove dnspairwatch</code> le retire et garde votre historique, <code>sudo apt purge dnspairwatch</code> efface aussi celui-ci.</p>
 </section>
 <section class="sec" id="first"><h2><span class="n">4</span> Premiers pas après l'installation</h2>
 <ol><li>Ouvrez le tableau de bord et appuyez sur <b>Se connecter</b> dans le menu de gauche. Après une mise à jour depuis la version 22 ou antérieure, connectez-vous en tant qu'admin avec votre ancien PIN et choisissez un mot de passe.</li><li>Ouvrez <b>Paramètres</b>, vérifiez les noms, rôles, adresses et sites, et enregistrez sur chaque Pi.</li><li>Sous <b>Mon compte</b>, activez la connexion à deux facteurs.</li><li>Si vous utilisez HTTPS, faites confiance une fois à l'autorité de certification de chaque Pi sur chaque appareil, voir <a href="#https">HTTPS</a>.</li><li>Sous <b>Alertes</b>, configurez au moins un canal et envoyez un test.</li><li>Sous <b>Sauvegardes</b>, ajoutez une destination qui n'est pas le disque du Pi.</li><li>Sur chaque Pi, lancez l'autodiagnostic : <code>sudo dnspairwatch-doctor</code>. Il devrait finir sans rien de cassé.</li></ol>
@@ -10161,20 +10277,27 @@ cat > "$D/www/help.fr.html" <<'DPW_WWW'
 <p>Toute tâche qui peut interrompre le DNS ne démarre que si un autre Pi du même site répond au DNS, et une seule tâche tourne à la fois sur un site. Les Pi qui prennent le relais sont tirés des paramètres du Pi lui-même, si bien qu'une page web ne peut pas détourner la vérification. Les opérateurs et les admins peuvent lancer des tâches, les lecteurs non.</p>
 <table><tr><th>Bouton</th><th>Ce qui se passe</th><th>Protections</th></tr><tr><td>Actualiser</td><td>Une nouvelle mesure de ce Pi.</td><td><ul><li>Pas de connexion nécessaire</li><li>Au plus toutes les 15 secondes</li></ul></td></tr><tr><td>Mettre à jour gravity maintenant</td><td>Télécharge de nouveau les listes de blocage. Le DNS continue de fonctionner.</td><td><ul><li>Pas dans les 5 minutes suivant la dernière mise à jour</li><li>Pas pendant une autre tâche</li></ul></td></tr><tr><td>Mettre à niveau Pi-hole</td><td>Lance <code>pihole -up</code>. Le DNS de ce Pi s'arrête une à deux minutes.</td><td><ul><li>Un autre Pi du site répond au DNS</li><li>Vérifie le DNS ensuite</li></ul></td></tr><tr><td>Rechercher des mises à jour</td><td>Actualise les listes de paquets, n'installe rien.</td><td>Mêmes vérifications</td></tr><tr><td>Installer les mises à jour système</td><td>Une mise à niveau complète qui garde vos fichiers de configuration.</td><td><ul><li>Un autre Pi du site répond au DNS</li><li>Indique quand un redémarrage est nécessaire</li></ul></td></tr><tr><td>Mettre à jour le firmware de démarrage</td><td>Sur un Pi 4 ou Pi 5, écrit un firmware plus récent pendant un redémarrage. Affiché seulement si une mise à jour existe.</td><td><ul><li>Un autre Pi du site répond au DNS</li><li>Ne coupez pas le courant pendant ce redémarrage</li></ul></td></tr><tr><td>Mettre à jour les conteneurs</td><td>Tire des images plus récentes pour chaque conteneur Docker Compose et redémarre ceux qui ont changé.</td><td><ul><li>Un autre Pi du site répond au DNS</li><li>Vérifie le DNS ensuite</li></ul></td></tr><tr><td>Synchroniser maintenant</td><td>Sur le Pi qui fait tourner nebula-sync, copie aussitôt paramètres, listes et enregistrements DNS locaux vers les autres Pi.</td><td><ul><li>Attend que nebula-sync signale la réussite</li><li>Vérifie ensuite que chaque autre Pi du site répond</li></ul></td></tr><tr><td>Exercice de basculement</td><td>Sur le Pi qui détient l'adresse partagée, mesure la reprise, voir <a href="#proof">Prouver la résilience</a>.</td><td>keepalived est toujours relancé</td></tr><tr><td>Mettre à jour le tableau de bord</td><td>Installe la dernière version de DNS Pair Watch depuis GitHub, en gardant tout ce que vous avez réglé.</td><td><ul><li>N'installe qu'une version signée avec la clé de publication</li><li>Le DNS n'est pas affecté</li></ul></td></tr><tr><td>Serveurs proxy, Appliquer</td><td>Choisit les serveurs chiffrés que dnscrypt-proxy peut utiliser.</td><td>Remet la liste précédente si le DNS ne répond pas ensuite</td></tr><tr><td>Redémarrer</td><td>Redémarre le Pi. Il est hors réseau environ une minute.</td><td>Un autre Pi du site répond au DNS</td></tr><tr><td>Sauvegarder maintenant, Télécharger</td><td>Fait une sauvegarde Teleporter, ou télécharge l'une des 14 dernières.</td><td>Les sauvegardes ne sont lisibles que par le tableau de bord</td></tr></table>
 <p>Mettez à jour un Pi, attendez que sa carte affiche terminé, et seulement ensuite le suivant. La page refuse une deuxième tâche tant qu'une autre tourne. Un Pi seul sur son site peut toujours faire des sauvegardes et mettre à jour le tableau de bord, mais les tâches qui interrompent le DNS attendent qu'il ait un partenaire. Le bouton <b>Pi-hole</b> de chaque carte ouvre l'interface web Pi-hole de ce Pi. <b>Terminal</b> ouvre le terminal de votre ordinateur avec <code>ssh</code> vers ce Pi, avec l'utilisateur SSH des paramètres.</p>
+<p>Si vous n'êtes pas connecté quand vous appuyez sur un bouton de tâche, la connexion s'ouvre et indique quelle tâche attend. La tâche démarre dès que vous êtes connecté, et un message en haut de la page confirme son lancement.</p>
 </section>
 <section class="sec" id="lookup"><h2><span class="n">7</span> Rechercher, autoriser et bloquer un nom</h2>
 <p>Sous <b>Rechercher un nom</b>, tapez un nom comme example.com et appuyez sur <b>Rechercher</b>. Chaque Pi répond alors pour lui-même : s'il bloque le nom ou y répond, en combien de temps, et lesquelles de ses listes de blocage, listes d'autorisation et règles propres contiennent le nom, règles regex comprises. Une différence entre les Pi se voit aussitôt, par exemple quand un seul d'entre eux a une règle.</p>
 <p>Un opérateur ou un admin voit des boutons sous la réponse. <b>Autoriser sur chaque Pi</b> et <b>Bloquer sur chaque Pi</b> ajoutent le nom avec les commandes de Pi-hole, <code>pihole allow</code> et <code>pihole deny</code>, sur chaque Pi. Quand un Pi a déjà une telle règle, un bouton la retire de nouveau sur chaque Pi. Pi-hole recharge ses listes sans arrêter le DNS, cela fonctionne donc aussi sur un Pi seul sur son site, et chaque changement figure dans le journal d'audit. Dans <b>Appareils bavards</b>, <b>rechercher</b> à côté d'un nom bloqué remplit le nom pour vous.</p>
 </section>
-<section class="sec" id="language"><h2><span class="n">8</span> Langue et couleurs</h2>
-<p>Le tableau de bord et cette aide existent en anglais, allemand, français, italien et espagnol. Choisissez la langue en bas du menu, chaque navigateur retient son choix. La première fois, la page suit la langue de votre navigateur. Dates, nombres et durées suivent la langue. Les noms, domaines et adresses venant des Pi restent tels quels. Clair, Sombre ou Système règle les couleurs.</p>
+<section class="sec" id="threats"><h2><span class="n">8</span> Trafic suspect</h2>
+<p>Sous les appareils bruyants, <b>Trafic suspect sur cette période</b> liste les appareils dont les questions DNS ressemblent à deux comportements de logiciels malveillants.</p>
+<ul><li><b>Noms générés par machine.</b> Un logiciel malveillant qui cherche son serveur de contrôle essaie chaque jour beaucoup de noms d'apparence aléatoire, dont la plupart n'existent pas. Un appareil apparaît quand il a demandé au moins dix tels noms en une journée et que la plupart sont revenus comme inexistants.</li><li><b>Tunnel DNS possible.</b> Des données peuvent quitter un réseau cachées dans des questions DNS, sous forme d'une suite de noms longs, aléatoires et toujours différents sous un même domaine, souvent avec des demandes d'enregistrements TXT. Un appareil apparaît quand il a envoyé beaucoup de tels noms sous un même domaine.</li></ul>
+<p>Les antivirus, filtres de courrier, réseaux de diffusion de contenu et recherches inverses font des choses semblables exprès et sont exclus. Un résultat mérite un coup d'œil, pas un verdict : ouvrez l'appareil pour voir tout ce qu'il a demandé, et recherchez le nom. Quand vous savez qu'un domaine est inoffensif, un admin appuie sur <b>Ignorer</b> et chaque Pi l'écarte dès lors. <b>surveiller à nouveau</b> annule cela.</p>
+<p>Une alerte peut être envoyée quand un appareil montre un trafic suspect, une fois par appareil et par comportement chaque mois. Dans Home Assistant, le nombre de résultats du dernier jour est un capteur.</p>
 </section>
-<section class="sec" id="settings"><h2><span class="n">9</span> Paramètres</h2>
+<section class="sec" id="language"><h2><span class="n">9</span> Langue et couleurs</h2>
+<p>Le tableau de bord et cette aide existent en anglais, allemand, français, italien, espagnol et grec, et chaque langue a sa propre page d'aide. Choisissez la langue en bas du menu, chaque navigateur retient son choix. La première fois, la page suit la langue de votre navigateur. Dates, nombres et durées suivent la langue. Les noms, domaines et adresses venant des Pi restent tels quels. Clair, Sombre ou Système règle les couleurs.</p>
+</section>
+<section class="sec" id="settings"><h2><span class="n">10</span> Paramètres</h2>
 <p>Ouvrez <b>Paramètres</b> dans le menu. L'enregistrement nécessite un admin. Chaque Pi garde sa propre copie des paramètres, enregistrez donc sur chaque Pi.</p>
-<table><tr><th>Paramètre</th><th>À quoi il sert</th></tr><tr><td>Nom</td><td>Comment le Pi s'appelle sur sa carte et dans les graphiques.</td></tr><tr><td>Rôle</td><td>Un court libellé comme Master ou Backup, utilisé dans les légendes, les boutons et le tableau des événements.</td></tr><tr><td>Adresse</td><td>L'adresse IPv4 ou IPv6 fixe du Pi. Les adresses IPv6 s'écrivent comme d'habitude, par exemple <code>fd00::10</code>.</td></tr><tr><td>Utilisateur SSH</td><td>L'utilisateur du bouton Terminal, par exemple <code>pi</code>.</td></tr><tr><td>Site</td><td>Le lieu auquel appartient le Pi. Les Pi d'un même site se remplacent.</td></tr><tr><td>Adresse partagée</td><td>Une par site : l'adresse keepalived que votre routeur distribue comme serveur DNS et qui passe à un autre Pi du site quand l'un tombe en panne. Laissez vide si vous n'en utilisez pas.</td></tr><tr><td>Températures d'avertissement et d'alarme</td><td>À partir de l'avertissement, les valeurs s'affichent en rouge. L'alarme est une ligne sur le graphique et le seuil des alertes. Un Pi se bride à 80 °C.</td></tr><tr><td>Port et HTTPS</td><td>Où le tableau de bord écoute et s'il chiffre. Les changer redémarre le tableau de bord, et la page passe à la nouvelle adresse.</td></tr><tr><td>Chacun doit se connecter</td><td>Cache le tableau de bord à toute personne non connectée.</td></tr></table>
+<table><tr><th>Paramètre</th><th>À quoi il sert</th></tr><tr><td>Nom</td><td>Comment le Pi s'appelle sur sa carte et dans les graphiques.</td></tr><tr><td>Rôle</td><td>Un court libellé comme Master ou Backup, utilisé dans les légendes, les boutons et le tableau des événements.</td></tr><tr><td>Adresse</td><td>L'adresse IPv4 ou IPv6 fixe du Pi. Les adresses IPv6 s'écrivent comme d'habitude, par exemple <code>fd00::10</code>.</td></tr><tr><td>Nom DNS</td><td>Seulement pour un certificat Let's Encrypt : un nom complet comme pihole.example.org, voir <a href="#https">HTTPS</a>.</td></tr><tr><td>Utilisateur SSH</td><td>L'utilisateur du bouton Terminal, par exemple <code>pi</code>.</td></tr><tr><td>Site</td><td>Le lieu auquel appartient le Pi. Les Pi d'un même site se remplacent.</td></tr><tr><td>Adresse partagée</td><td>Une par site : l'adresse keepalived que votre routeur distribue comme serveur DNS et qui passe à un autre Pi du site quand l'un tombe en panne. Laissez vide si vous n'en utilisez pas.</td></tr><tr><td>Températures d'avertissement et d'alarme</td><td>À partir de l'avertissement, les valeurs s'affichent en rouge. L'alarme est une ligne sur le graphique et le seuil des alertes. Un Pi se bride à 80 °C.</td></tr><tr><td>Port et HTTPS</td><td>Où le tableau de bord écoute et s'il chiffre. Les changer redémarre le tableau de bord, et la page passe à la nouvelle adresse.</td></tr><tr><td>Chacun doit se connecter</td><td>Cache le tableau de bord à toute personne non connectée.</td></tr></table>
 <p><b>Ajouter un Pi</b> ajoute un Pi, jusqu'à huit, et <b>Retirer ce Pi</b> en retire un. Un nouveau nom de site reçoit aussitôt son propre champ d'adresse partagée.</p>
 </section>
-<section class="sec" id="users"><h2><span class="n">10</span> Utilisateurs, rôles et connexion à deux facteurs</h2>
+<section class="sec" id="users"><h2><span class="n">11</span> Utilisateurs, rôles et connexion à deux facteurs</h2>
 <p>Quiconque modifie quelque chose se connecte sous son propre nom, pour que le journal d'audit montre qui a fait quoi. <b>Se connecter</b> vous connecte sur chaque Pi pour 12 heures. La session est gardée dans ce navigateur et envoyée avec chaque requête, jamais comme cookie, si bien qu'aucun autre site ne peut agir en votre nom.</p>
 <table><tr><th>Rôle</th><th>Peut</th></tr><tr><td>lecteur</td><td>Voir le tableau de bord</td></tr><tr><td>opérateur</td><td><ul><li>Tout ce qu'un lecteur peut</li><li>Lancer des tâches, redémarrer un Pi, synchroniser, faire et télécharger des sauvegardes</li></ul></td></tr><tr><td>admin</td><td><ul><li>Tout ce qu'un opérateur peut</li><li>Modifier paramètres et certificats</li><li>Gérer utilisateurs, alertes, sauvegardes, maintenance et intégrations</li><li>Lire et exporter le journal d'audit</li></ul></td></tr></table>
 <p>Un admin gère les utilisateurs sous <b>Utilisateurs</b>. Chaque modification est enregistrée sur chaque Pi. Il y a toujours au moins un admin, et personne ne peut se supprimer soi-même. Les mots de passe ont au moins 8 caractères et ne sont stockés que sous forme de hachages PBKDF2 salés. Cinq mots de passe erronés bloquent cet utilisateur 15 minutes, et dix depuis une adresse bloquent cette adresse. Un admin peut lever un blocage sous <b>Utilisateurs</b>.</p>
@@ -10183,41 +10306,60 @@ cat > "$D/www/help.fr.html" <<'DPW_WWW'
 <p>La page affiche alors huit codes de récupération, une seule fois. Gardez-les en lieu sûr : chacun vous connecte une fois à la place d'un code si vous perdez votre téléphone. Un code de l'application n'est accepté qu'une fois et pendant environ une minute, les horloges des Pi doivent donc être justes. Un admin peut désactiver la connexion à deux facteurs de quelqu'un sous <b>Utilisateurs</b>.</p>
 <h3>Mot de passe oublié ou compte bloqué</h3>
 <p>Sur le Pi, définissez un nouveau mot de passe admin et levez tous les blocages, puis faites de même sur les autres Pi :</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
+<h3>Les mêmes utilisateurs sur chaque Pi</h3>
+<p>Chaque modification d'un utilisateur est envoyée à chaque Pi où vous êtes connecté. Le panneau <b>Utilisateurs</b> compare aussi une empreinte des utilisateurs, mots de passe, rôles et réglages à deux facteurs de chaque Pi. S'ils diffèrent, par exemple après l'installation d'un Pi neuf ou remplacé avec son propre mot de passe admin, le panneau le signale et propose de <b>copier les utilisateurs</b> du premier Pi <b>sur chaque autre Pi</b>. Connectez-vous d'abord sur le nouveau Pi avec le mot de passe donné à son installation, puis appuyez sur le bouton. La copie comprend les empreintes des mots de passe et les secrets à deux facteurs, chacun se connecte donc partout comme avant. Les utilisateurs qui n'existaient que sur l'autre Pi y sont supprimés et déconnectés. La copie est refusée si elle laissait un Pi sans admin ou vous retirait votre propre rôle d'admin.</p>
 </section>
-<section class="sec" id="alerts"><h2><span class="n">11</span> Alertes</h2>
+<section class="sec" id="alerts"><h2><span class="n">12</span> Alertes</h2>
 <p>Un admin règle les alertes sous <b>Alertes</b> et les enregistre sur chaque Pi. Chaque Pi vérifie une fois par minute si le DNS répond sur lui-même et sur chaque autre Pi, s'il chauffe au-delà de la ligne d'alarme, si l'adresse partagée est passée chez lui, si nebula-sync a échoué, si son stockage signale de l'usure ou des erreurs, si une fenêtre de maintenance a échoué et si un certificat expire dans les trois semaines. Comme chaque Pi surveille les autres, une alerte arrive même quand un Pi est complètement hors service, et un seul Pi l'envoie : le premier de la liste qui répond encore.</p>
 <p>Un problème reçoit un message, un rappel toutes les quelques heures tant qu'il dure, et un message de retour à la normale quand il se termine. Une période de silence et un plafond horaire empêchent une mauvaise heure d'inonder votre téléphone. <b>Envoyer un test</b> vérifie les canaux enregistrés.</p>
 <p>Deux options de plus : une alerte quand les listes de blocage de Pi-hole n'ont pas été mises à jour depuis plus d'une semaine, ce qui signifie en général que sa mise à jour hebdomadaire échoue, et un résumé chaque lundi matin où chaque Pi dit comment s'est passée sa semaine : DNS répondu, requêtes et part bloquée, le moment le plus chaud, les mises à jour en attente, sa dernière sauvegarde, son journal d'audit et si les autres Pi répondent.</p>
 <table><tr><th>Canal</th><th>Comment le configurer</th></tr><tr><td>ntfy</td><td><ul><li>Installez l'application ntfy et abonnez-vous à un sujet difficile à deviner</li><li>Saisissez le même sujet ici, le serveur reste https://ntfy.sh si vous n'avez pas le vôtre</li></ul></td></tr><tr><td>Telegram</td><td><ul><li>Écrivez à @BotFather, envoyez /newbot et copiez le jeton</li><li>Envoyez un message à votre bot, ouvrez https://api.telegram.org/bot&lt;token&gt;/getUpdates et copiez l'ID de chat</li></ul></td></tr><tr><td>E-mail</td><td><ul><li>Toute boîte qui permet SMTP, par exemple smtp.office365.com, port 587 avec STARTTLS</li><li>Beaucoup de fournisseurs exigent un mot de passe d'application</li></ul></td></tr><tr><td>WhatsApp</td><td><ul><li>Utilise CallMeBot, une passerelle gratuite pour usage personnel</li><li>Ajoutez +34 644 66 32 62 à vos contacts et envoyez-lui : I allow callmebot to send me messages</li><li>Saisissez la clé API de sa réponse et votre numéro avec l'indicatif du pays</li></ul></td></tr></table>
 <p>Jetons, mots de passe et clés restent sur les Pi et s'affichent en étoiles sur la page. Chaque alerte envoyée, et chaque échec d'envoi, figure dans le journal d'audit.</p>
+<h3>Autres canaux</h3>
+<table><tr><th>Canal</th><th>Comment le configurer</th></tr><tr><td>Viber</td><td><ul><li>L'API des bots Viber demande votre propre bot, que Viber approuve sur demande</li><li>Viber facture un forfait mensuel pour les bots créés depuis février 2024</li><li>Saisissez le jeton du bot et votre identifiant Viber, que le bot reçoit quand vous lui écrivez la première fois</li></ul></td></tr><tr><td>Slack</td><td><ul><li>Dans Slack, créez une app avec Incoming Webhooks pour le salon</li><li>Collez l'adresse du webhook, qui commence par https://hooks.slack.com</li></ul></td></tr><tr><td>Microsoft Teams</td><td><ul><li>Dans le canal, ouvrez Workflows et ajoutez le modèle Post to a channel when a webhook request is received</li><li>Collez l'adresse qu'il vous donne</li><li>L'alerte arrive sous forme de carte</li></ul></td></tr><tr><td>Discord</td><td><ul><li>Paramètres du salon, Intégrations, Webhooks, Nouveau webhook</li><li>Collez son adresse</li></ul></td></tr><tr><td>Gotify</td><td><ul><li>Créez une application sur votre serveur Gotify</li><li>Saisissez l'adresse du serveur et le jeton de l'application</li></ul></td></tr><tr><td>Pushover</td><td>Saisissez votre clé utilisateur et le jeton d'une application créée sur pushover.net</td></tr><tr><td>PagerDuty</td><td><ul><li>Ajoutez une intégration Events API v2 à un service</li><li>Saisissez sa clé d'intégration</li><li>Un problème ouvre un incident et son message de retour à la normale résout ce même incident</li></ul></td></tr><tr><td>Webhook</td><td><ul><li>Tout ce qui accepte un POST JSON, comme n8n, Node-RED ou votre propre script</li><li>Le message contient le titre, le texte, l'urgence, le type de problème et l'heure</li><li>Un jeton Bearer peut être ajouté</li></ul></td></tr><tr><td>Home Assistant</td><td>Envoie aussi chaque alerte par MQTT, voir <a href="#integrations">Home Assistant et autres systèmes</a></td></tr></table>
 </section>
-<section class="sec" id="backups"><h2><span class="n">12</span> Des sauvegardes en plusieurs lieux</h2>
+<section class="sec" id="integrations"><h2><span class="n">13</span> Home Assistant et autres systèmes</h2>
+<p>Un admin les configure dans <b>Intégrations</b> et les enregistre sur chaque Pi.</p>
+<h3>Home Assistant par MQTT</h3>
+<p>Renseignez le broker, en général le module Mosquitto de Home Assistant, avec son utilisateur et son mot de passe, et appuyez sur <b>Tester le broker</b>. Chaque Pi apparaît alors de lui-même dans Home Assistant comme un appareil, par la découverte MQTT, avec ces capteurs : DNS répond, détient l'adresse partagée, problème (avec les problèmes actuels en attributs), température du processeur, temps de réponse DNS, requêtes et blocages du jour, part bloquée, mises à jour système en attente, actif depuis, noms suspects du jour et dernière alerte. Chaque Pi rend compte toutes les deux minutes, et ses capteurs deviennent indisponibles dix minutes après son dernier rapport, c'est ainsi qu'un Pi en panne y apparaît.</p>
+<p>Cochez <b>Envoyer aussi les alertes par MQTT</b> dans <b>Alertes</b>, et chaque alerte arrive aussi sur le sujet <code>dnspairwatch/&lt;Pi&gt;/alert</code> en JSON, prête pour une automatisation, par exemple faire clignoter une lampe ou parler une enceinte.</p>
+<h3>Battement de cœur</h3>
+<p>Un Pi privé de courant ou de ligne ne peut pas envoyer d'alerte. Le <b>battement de cœur</b> couvre ce cas : toutes les deux minutes, tant que le DNS répond, chaque Pi appelle une adresse que vous lui donnez, par exemple une vérification sur healthchecks.io ou une sonde push dans Uptime Kuma. Quand les appels cessent, ce service vous prévient. Donnez à chaque Pi sa propre vérification pour savoir lequel s'est arrêté.</p>
+<h3>Surveillance de disponibilité, Prometheus et Grafana</h3>
+<p><code>/api/health</code> répond 200 sur chaque Pi tant qu'il répond au DNS et que sa dernière mesure est récente, et 503 sinon, sans connexion. <code>/metrics</code> donne les mesures au format Prometheus. Le dépôt contient un tableau de bord prêt pour Grafana, <code>contrib/grafana-dashboard.json</code>, et des règles d'alerte pour Prometheus, <code>contrib/prometheus-rules.yml</code>. L'envoi syslog vers un SIEM est décrit dans <a href="#audit">Le journal d'audit</a>.</p>
+</section>
+<section class="sec" id="backups"><h2><span class="n">14</span> Des sauvegardes en plusieurs lieux</h2>
 <p>Chaque Pi garde ses 14 dernières sauvegardes de configuration sur son propre disque. Cette copie disparaît avec le disque, c'est pourquoi un admin peut ajouter jusqu'à six destinations sous <b>Sauvegardes</b>. Chaque sauvegarde, celle de la nuit et <b>Sauvegarder maintenant</b>, est copiée vers chaque destination activée, et chaque copie est vérifiée à son arrivée. <b>Tester</b> envoie un petit fichier, le vérifie et le supprime. Chaque destination garde les copies les plus récentes de chaque Pi, 30 sauf autre choix, si bien que tous les Pi peuvent partager un dossier.</p>
 <table><tr><th>Destination</th><th>Comment la configurer</th></tr><tr><td>Partage NAS (SMB)</td><td><ul><li>Créez sur le NAS un dossier partagé et un utilisateur qui peut y écrire</li><li>Saisissez l'adresse du NAS, le partage, le dossier, l'utilisateur et le mot de passe</li></ul></td></tr><tr><td>Autre machine (rsync via ssh)</td><td><ul><li>Enregistrez la destination une fois, puis rouvrez Sauvegardes : la clé de chaque Pi s'affiche</li><li>Ajoutez cette ligne à <code>~/.ssh/authorized_keys</code> de l'utilisateur sur cette machine, puis appuyez sur Tester</li></ul></td></tr><tr><td>Cloud (rclone)</td><td><ul><li>Sur le Pi : <code>sudo apt install rclone</code>, puis <code>sudo rclone config</code> et créez un remote</li><li>Pour SharePoint ou OneDrive choisissez onedrive, répondez Non à la configuration automatique, lancez <code>rclone authorize "onedrive"</code> sur votre ordinateur et recollez le résultat</li><li>Google Drive, Dropbox, S3, Backblaze et bien d'autres fonctionnent de la même façon</li></ul></td></tr><tr><td>Un dossier sur ce Pi</td><td><ul><li>Une clé USB ou un second disque sous /mnt ou /media</li><li>Protège d'un fichier endommagé, pas de la perte du Pi</li></ul></td></tr></table>
 <p>Cochez <b>Chiffrer avant de quitter le Pi</b> pour toute destination que vous ne contrôlez pas entièrement. La copie est alors chiffrée en AES 256 avec votre phrase secrète, et seule cette phrase l'ouvre :</p>
-<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Gardez la phrase secrète ailleurs que sur les Pi.</p>
 </section>
-<section class="sec" id="maint"><h2><span class="n">13</span> Fenêtre de maintenance</h2>
+<section class="sec" id="maint"><h2><span class="n">15</span> Fenêtre de maintenance</h2>
 <p>Sous <b>Maintenance</b>, un admin choisit un jour, une heure et les mises à jour qui tournent alors : mises à jour système, Pi-hole, conteneurs Docker, firmware de démarrage et DNS Pair Watch lui-même. Chaque passage commence par une sauvegarde de configuration et se termine par un redémarrage quand les mises à jour l'exigent.</p>
 <p>Sur chaque site, les Pi passent l'un après l'autre. Les Pi qui ne servent pas le réseau passent d'abord, celui qui détient l'adresse partagée en dernier. Chaque Pi suivant commence après l'attente réglée, 45 minutes par défaut, et seulement quand chaque Pi avant lui a fini en bonne santé et répond au DNS. Sinon il saute cette fenêtre, et une alerte dit pourquoi. Une étape en échec arrête le passage de ce Pi. Les sites ne s'attendent pas. Chaque carte montre comment s'est passée sa dernière fenêtre, et chaque étape figure dans le journal d'audit.</p>
 </section>
-<section class="sec" id="history"><h2><span class="n">14</span> Historique des paramètres</h2>
+<section class="sec" id="history"><h2><span class="n">16</span> Historique des paramètres</h2>
 <p>Chaque modification enregistrée dans Paramètres, Alertes, Sauvegardes, Maintenance et Intégrations garde une version, les 60 dernières sur chaque Pi. Sous <b>Historique des paramètres</b>, vous voyez qui a changé quoi et quand, comparez toute version avec maintenant et la restaurez. Restaurer garde d'abord les paramètres actuels comme version, vous pouvez donc toujours revenir en arrière. <b>Exporter les paramètres</b> les télécharge en fichier, et <b>Importer un fichier</b> applique un tel fichier à chaque Pi, ce qui est aussi le moyen le plus rapide de configurer de nouveaux Pi de la même façon. Mots de passe, jetons et clés ne quittent jamais les Pi : un fichier exporté contient des étoiles à la place, et une restauration ou un import garde ceux qui sont réglés. Les utilisateurs n'en font pas partie.</p>
 </section>
-<section class="sec" id="failover"><h2><span class="n">15</span> Basculement avec keepalived</h2>
+<section class="sec" id="central"><h2><span class="n">17</span> Vue centrale</h2>
+<p>La <b>Vue centrale</b> montre plusieurs installations côte à côte, par exemple les logements de votre famille ou les bureaux dont vous vous occupez, chacune avec ses Pi, s'ils répondent au DNS, leurs problèmes, les requêtes par jour et la version.</p>
+<ol><li>Sur chaque installation à surveiller, connectez-vous comme admin, ouvrez <b>Intégrations</b> et appuyez sur <b>Créer un jeton pour une vue centrale</b>. Copiez l'adresse et le jeton affichés. Le jeton ne lit qu'un résumé et ne peut rien faire d'autre.</li><li>Sur votre propre installation, ouvrez <b>Vue centrale</b>, appuyez sur <b>Ajouter une installation</b>, donnez un nom, l'adresse et le jeton, puis appuyez sur <b>Enregistrer sur ce Pi</b>.</li><li>Appuyez sur <b>Les interroger maintenant</b> pour les voir aussitôt. Ensuite ce Pi interroge chacune toutes les deux minutes.</li></ol>
+<p>C'est ce Pi qui interroge, pas votre navigateur, la page fonctionne donc partout où vous joignez votre propre tableau de bord. Au premier contact en HTTPS, il retient le certificat de l'installation et refuse d'envoyer le jeton à une machine qui en montre un autre par la suite. Après avoir changé de certificat là-bas exprès, appuyez sur <b>Oublier son certificat</b>. Joignez les installations ailleurs par un VPN comme WireGuard ou Tailscale, jamais en ouvrant un port vers internet. Une alerte peut être envoyée quand une installation est injoignable ou qu'un de ses Pi cesse de répondre au DNS.</p>
+</section>
+<section class="sec" id="failover"><h2><span class="n">18</span> Basculement avec keepalived</h2>
 <p>Avec une adresse partagée, votre routeur distribue une seule adresse DNS, et keepalived la déplace vers un autre Pi quand celui qui la détient tombe en panne. DNS Pair Watch peut la mettre en place pour vous. Lancez l'installateur avec <code>DPW_FAILOVER=1</code> sur chaque Pi du site :</p>
-<pre>sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
 <p>Il installe keepalived et écrit <code>/etc/keepalived/keepalived.conf</code> à partir des paramètres. Le premier Pi du site dans les paramètres est le principal. Les autres sont des secours, dans l'ordre de la liste. Les Pi se parlent directement, sans multicast. Toutes les quelques secondes, keepalived lance une vérification qui ne compte un Pi comme sain que tant que <code>pihole-FTL</code> tourne et répond à une question DNS. Un Pi dont le DNS s'est arrêté cède donc l'adresse même si le Pi lui-même tourne encore. Le Pi principal reprend l'adresse 60 secondes après être redevenu sain, pour qu'elle ne fasse pas d'aller-retour.</p>
 <div class="box"><p>La sécurité passe d'abord, car une erreur coupe le DNS de toute la maison. La mise en place refuse de démarrer quand l'adresse partagée répond déjà sur le réseau et que ce n'est pas l'un de vos Pi. Elle n'écrase jamais une configuration keepalived qu'elle n'a pas écrite, sauf si vous réglez <code>DPW_FAILOVER_REPLACE=1</code>, et elle en garde alors une copie à côté. Testez-la sur vos Pi, puis faites un exercice de basculement.</p></div>
 <p>La ligne <b>keepalived</b> de chaque carte indique si le Pi détient l'adresse partagée, est en attente ou en défaut, et si keepalived a été configuré par DNS Pair Watch ou par vous. <code>install.sh --uninstall</code> retire une configuration qu'il a écrite, remet celle que vous aviez avant et laisse intacte une configuration qu'il n'a pas créée. Pour voir ce que la mise en place ferait sans rien changer :</p>
-<pre>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
 <p>Le basculement DHCP n'en fait pas partie. nebula-sync copie les paramètres de Pi-hole entre les Pi.</p>
 </section>
-<section class="sec" id="proof"><h2><span class="n">16</span> Prouver la résilience</h2>
+<section class="sec" id="proof"><h2><span class="n">19</span> Prouver la résilience</h2>
 <h3>Exercice de basculement</h3>
 <p>Sur le Pi qui détient l'adresse partagée, <b>Exercice de basculement</b> met keepalived en pause et mesure le temps qu'un autre Pi met à répondre au DNS sur l'adresse partagée. Il attend cinq secondes pour confirmer que le DNS tient, relance keepalived et mesure le retour. keepalived est toujours relancé, quoi qu'il arrive. La carte montre le dernier exercice. Faites-le une fois par mois : il transforme « ça devrait basculer » en un résultat mesuré.</p>
 <h3>Rapport de disponibilité</h3>
@@ -10226,11 +10368,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <p>Chaque Pi sert des métriques Prometheus sur <code>/metrics</code> : DNS disponible, temps de résolution, température, adresse partagée, requêtes des dernières 24 heures, sauvegardes, nebula-sync et intégrité du journal d'audit. Sous <b>Intégrations</b>, un admin crée un jeton de métriques que Prometheus envoie comme jeton Bearer. Là, chaque entrée d'audit peut aussi partir par syslog (RFC 5424, UDP ou TCP) vers Wazuh, Splunk, Graylog ou un autre SIEM, ce qui garde aussi une copie du journal d'audit hors des Pi.</p>
 <p>Pour un outil de surveillance comme Uptime Kuma, <code>/api/health</code> répond 200 tant que le Pi répond au DNS et que sa dernière mesure date de moins de dix minutes, et 503 sinon. Il ne demande pas de connexion et n'indique rien d'autre.</p>
 </section>
-<section class="sec" id="audit"><h2><span class="n">17</span> Le journal d'audit</h2>
+<section class="sec" id="audit"><h2><span class="n">20</span> Le journal d'audit</h2>
 <p>Chaque Pi enregistre chaque connexion, échec de connexion et blocage, chaque tâche avec qui l'a demandée et comment elle s'est terminée, chaque modification de paramètres, d'utilisateurs et de certificats, chaque téléchargement de sauvegarde et chaque mise à jour. Chaque entrée porte le hachage de la précédente, si bien que modifier, supprimer ou insérer une entrée rompt la chaîne à partir de ce point. <b>Journal d'audit</b> montre les entrées les plus récentes avec le résultat de cette vérification, et exporte tout le registre en CSV ou en lignes JSON. Gardez des exports réguliers ailleurs : quelqu'un avec tous les droits sur un Pi pourrait réécrire sa chaîne, mais pas les copies que vous détenez déjà.</p>
 <p>Quand le journal d'un Pi dépasse 10 Mo, il est compressé dans une archive scellée placée à côté, et la chaîne continue dans un nouveau fichier. L'empreinte de chaque archive et le dernier maillon de la chaîne sont conservés dans <code>anchor.json</code>, si bien que la vérification remarque une archive modifiée ou supprimée. Les exports et le rapport PDF lisent toujours les archives, et <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code> parcourt en plus chaque archive ligne par ligne.</p>
 </section>
-<section class="sec" id="https"><h2><span class="n">18</span> HTTPS et l'autorité de certification privée</h2>
+<section class="sec" id="https"><h2><span class="n">21</span> HTTPS et l'autorité de certification privée</h2>
 <p>Sans HTTPS, le tableau de bord et votre mot de passe circulent en clair sur votre réseau. C'est acceptable sur un réseau privé de confiance, et HTTPS vaut mieux dès que d'autres personnes ou des appareils invités le partagent.</p>
 <p>Cochez <b>Utiliser HTTPS</b> dans Paramètres et enregistrez sur chaque Pi. Chaque Pi crée alors sa propre petite autorité de certification et signe un certificat pour ses propres adresses et l'adresse partagée de son site. L'autorité ne peut garantir que des adresses de vos réseaux domestiques et les noms propres de ce Pi, si bien que même quelqu'un qui la volerait ne pourrait imiter aucun autre site. Le Pi renouvelle son certificat un mois avant son expiration, et les appareils qui font confiance à l'autorité acceptent le nouveau sans avertissement.</p>
 <h3>Faire confiance à chaque Pi une fois</h3>
@@ -10238,26 +10380,30 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <table><tr><th>Appareil</th><th>Étapes</th></tr><tr><td>Mac</td><td><ul><li>Double-cliquez sur le fichier, Trousseaux d'accès l'ajoute</li><li>Double-cliquez sur DNS Pair Watch CA, ouvrez Se fier, réglez Lors de l'utilisation de ce certificat sur Toujours approuver</li><li>Quittez le navigateur et rouvrez le tableau de bord</li></ul></td></tr><tr><td>iPhone ou iPad</td><td><ul><li>Ouvrez le lien dans Safari et autorisez le téléchargement</li><li>Réglages, Général, VPN et gestion de l'appareil, installez le profil</li><li>Réglages, Général, Informations, Réglages des certificats, activez la confiance totale</li></ul></td></tr><tr><td>Windows</td><td><ul><li>Double-cliquez sur le fichier, Installer le certificat, Utilisateur actuel</li><li>Placez-le dans Autorités de certification racines de confiance</li><li>Redémarrez le navigateur</li></ul></td></tr></table>
 <p>Après avoir changé l'adresse d'un Pi, appuyez sur <b>Créer de nouveaux certificats</b>. Une adresse sur le même réseau domestique garde la même autorité. Un certificat ne nomme que des adresses que son autorité peut garantir. Pour couvrir des adresses IPv6 avec une autorité créée avant la version 30, supprimez <code>/var/lib/dnspairwatch/tls/ca.pem</code> et <code>ca.key</code> sur ce Pi, appuyez sur <b>Créer de nouveaux certificats</b> et faites de nouveau confiance à la nouvelle autorité.</p>
 <p>Pour utiliser votre propre certificat, installez-le avec <code>DPW_CERT</code> et <code>DPW_KEY</code>. Un Pi qui ne peut pas charger son certificat revient au HTTP simple, si bien que vous pouvez toujours l'atteindre.</p>
+<h3>Let's Encrypt pour un nom à vous</h3>
+<p>Quand vous joignez le tableau de bord sous un nom à vous, comme pihole.example.org, un certificat de Let's Encrypt est reconnu par tout navigateur sans rien installer. DNS Pair Watch l'obtient par un enregistrement DNS, aucun port n'a donc à être ouvert vers internet. La zone du nom doit être chez Cloudflare.</p>
+<ol><li>Dans Cloudflare, créez un jeton d'API autorisé à modifier le DNS de cette zone.</li><li>Dans <b>Paramètres</b>, donnez à chaque Pi son <b>nom DNS</b>, activez HTTPS et enregistrez sur chaque Pi.</li><li>Sous <b>Let's Encrypt</b>, saisissez le jeton et, si vous le souhaitez, une adresse électronique pour les avis d'expiration, cochez le Subscriber Agreement après l'avoir lu, et appuyez sur <b>Obtenir des certificats Let's Encrypt</b>. Essayez d'abord le service de test si vous voulez vérifier la configuration sans consommer les limites de Let's Encrypt.</li></ol>
+<p>Chaque Pi installe certbot si besoin, prouve son nom et redémarre son tableau de bord. Ouvrez-le ensuite sous son nom. certbot renouvelle le certificat tout seul, et une alerte arrive si un renouvellement échoue. Les Pi se joignent aussi entre eux par ces noms et vérifient les certificats comme pour tout site web.</p>
 </section>
-<section class="sec" id="signed"><h2><span class="n">19</span> Versions signées</h2>
+<section class="sec" id="signed"><h2><span class="n">22</span> Versions signées</h2>
 <p>Chaque version porte une signature, <code>install.sh.sig</code>, faite avec la clé de publication de DNS Pair Watch. Chaque Pi garde la moitié publique de cette clé, et <b>Mettre à jour le tableau de bord</b> ainsi que la fenêtre de maintenance n'installent un téléchargement que si sa signature correspond. Pour vérifier à la main un installateur téléchargé :</p>
-<pre>echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
 <p>La réponse doit être Good "dpw-release" signature. L'empreinte de la clé est <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 </section>
-<section class="sec" id="remote"><h2><span class="n">20</span> Le voir hors de chez soi</h2>
+<section class="sec" id="remote"><h2><span class="n">23</span> Le voir hors de chez soi</h2>
 <p>N'ouvrez jamais le port du tableau de bord vers Internet sur votre routeur. Utilisez plutôt une liaison réseau privée. Tailscale convient bien : installez-le sur un Pi, annoncez votre réseau domestique comme route de sous-réseau, approuvez-la et installez Tailscale sur votre ordinateur portable ou téléphone. Un VPN WireGuard sur votre routeur fait de même. Des Pi sur des sites différents ont aussi besoin d'une telle liaison entre eux, pour se voir et se surveiller.</p>
 <p>Pour ouvrir le tableau de bord comme une application : dans Safari sur Mac <b>Fichier</b>, <b>Ajouter au Dock</b>, dans Chrome <b>Caster, enregistrer et partager</b>, <b>Créer un raccourci</b>, <b>Ouvrir dans une fenêtre</b>, dans Edge <b>Applications</b>, <b>Installer ce site en tant qu'application</b>, et sur iPhone <b>Partager</b>, <b>Sur l'écran d'accueil</b>.</p>
 </section>
-<section class="sec" id="data"><h2><span class="n">21</span> Vos données</h2>
-<ul><li>Tout reste sur vos Pi, dans <code>/var/lib/dnspairwatch</code>. Rien n'est envoyé à l'auteur ni à aucun autre service.</li><li>Les mesures sont gardées environ 13 mois, moins de 20 Mo par Pi.</li><li>Les décomptes de requêtes sont lus dans la base de Pi-hole sans la modifier. Le service web peut lire ce seul fichier et rien d'autre de Pi-hole.</li><li>Le seul trafic que les Pi créent hors de votre réseau est une requête de test toutes les 2 minutes et les tests de trois services DNS publics toutes les 5 minutes. Ils contactent GitHub seulement quand vous mettez à jour le tableau de bord.</li><li>Votre navigateur demande à GitHub, une fois par chargement de page, si une version plus récente existe, sans aucune information sur vous ou vos Pi.</li></ul>
+<section class="sec" id="data"><h2><span class="n">24</span> Vos données</h2>
+<ul><li>Tout reste sur vos Pi, dans <code>/var/lib/dnspairwatch</code>. Rien n'est envoyé à l'auteur ni à aucun autre service, sauf ce que vous activez vous-même : alertes, copies de sauvegarde ailleurs, syslog, MQTT, battement de cœur et vue centrale.</li><li>Les mesures sont gardées environ 13 mois, moins de 20 Mo par Pi.</li><li>Les décomptes de requêtes sont lus dans la base de Pi-hole sans la modifier. Le service web peut lire ce seul fichier, les listes de blocage de Pi-hole pour les recherches, et rien d'autre de Pi-hole.</li><li>Le seul trafic que les Pi créent hors de votre réseau est une requête de test toutes les 2 minutes et les tests de trois services DNS publics toutes les 5 minutes. Ils contactent GitHub seulement quand vous mettez à jour le tableau de bord.</li><li>Votre navigateur demande à GitHub, une fois par chargement de page, si une version plus récente existe, sans aucune information sur vous ou vos Pi.</li></ul>
 </section>
-<section class="sec" id="doctor"><h2><span class="n">22</span> L'autodiagnostic</h2>
+<section class="sec" id="doctor"><h2><span class="n">25</span> L'autodiagnostic</h2>
 <p>Sur n'importe quel Pi, lancez :</p>
-<pre>sudo dnspairwatch-doctor</pre>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
 <p>Il passe en revue tout ce dont DNS Pair Watch dépend et indique pour chaque vérification ok, WARN ou FAIL, avec ce qu'il faut faire. Il vérifie les paramètres et si ce Pi y figure, Pi-hole et le DNS local, les services du tableau de bord, que le tableau de bord répond en IPv4 et en IPv6, les mesures et les détails, l'accès à la base des requêtes, l'horloge, le certificat, la clé de publication, les admins et le journal d'audit, l'espace disque, le DNS et la version de chaque autre Pi, keepalived, nebula-sync et les copies de sauvegarde. Il ne change rien. <code>--json</code> donne la même chose pour un script, et le code de sortie vaut 1 quand quelque chose est cassé. Lancez-le après l'installation, après une mise à jour et chaque fois que quelque chose semble anormal.</p>
 </section>
-<section class="sec" id="trouble"><h2><span class="n">23</span> Dépannage</h2>
+<section class="sec" id="trouble"><h2><span class="n">26</span> Dépannage</h2>
 <h3>Une carte indique qu'un Pi est injoignable</h3>
 <p>Vérifiez que le Pi est allumé et que son adresse dans Paramètres est juste. En HTTPS, ouvrez le lien de la carte et acceptez le certificat. Sur le Pi, <code>sudo dnspairwatch-doctor</code> montre ce qui ne va pas.</p>
 <h3>Une tâche indique qu'aucun autre Pi de ce site ne répond</h3>
@@ -10273,21 +10419,26 @@ ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install
 <h3>Une adresse IPv6 ne s'ouvre pas</h3>
 <p>Écrivez-la entre crochets dans le navigateur, par exemple <code>http://[fd00::10]:8099</code>. Une adresse lien-local, qui commence par fe80, n'est pas utilisable.</p>
 </section>
-<section class="sec" id="update"><h2><span class="n">24</span> Mettre à jour et désinstaller</h2>
+<section class="sec" id="update"><h2><span class="n">27</span> Mettre à jour et désinstaller</h2>
 <p>Pour mettre à jour, appuyez sur <b>Mettre à jour le tableau de bord</b> sur chaque carte quand une nouvelle version est sortie, ou lancez le nouveau <code>install.sh</code> sur chaque Pi, l'un après l'autre. Tout ce que vous avez réglé reste. Pour le retirer, lancez <code>sudo bash install.sh --uninstall</code>. Il retire les services et les programmes, ainsi qu'une configuration keepalived qu'il a créée. Votre historique et vos sauvegardes restent dans <code>/var/lib/dnspairwatch</code> jusqu'à ce que vous supprimiez ce dossier.</p>
+<p>Si DNS Pair Watch vient du dépôt apt, <b>Mettre à jour le tableau de bord</b> le met à jour par apt, tout comme votre <code>sudo apt upgrade</code> habituel.</p>
 </section>
-<section class="sec" id="replace"><h2><span class="n">25</span> Remplacer un Pi</h2>
+<section class="sec" id="replace"><h2><span class="n">28</span> Remplacer un Pi</h2>
 <p>Quand un Pi tombe en panne ou que sa carte SD ou son SSD lâche, les autres Pi de son site continuent de répondre au DNS et le tableau de bord le montre hors service. Pour mettre un remplaçant à sa place :</p>
-<ol><li>Installez Raspberry Pi OS sur le nouveau matériel et donnez-lui l'adresse de l'ancien Pi, par une réservation dans le routeur ou une adresse fixe. S'il reçoit une nouvelle adresse, modifiez-la ensuite dans les <b>Paramètres</b> des autres Pi.</li><li>Installez Pi-hole. Si nebula-sync tourne sur le Pi principal, il recopie les listes, les règles et les réglages à son prochain passage. Sinon restaurez la dernière sauvegarde Teleporter, qui se trouve dans <code>/var/lib/dnspairwatch/backups</code> sur les autres Pi et à chaque endroit indiqué sous <b>Sauvegardes</b>.</li><li>Lancez l'installateur avec les mêmes réponses et le même mot de passe admin que sur les autres Pi. Les utilisateurs et la connexion à deux facteurs sont propres à chaque Pi : recréez-les sous <b>Utilisateurs</b>, ou copiez <code>/var/lib/dnspairwatch/auth/users.json</code> depuis un autre Pi.</li><li>Si HTTPS est activé, le nouveau Pi a créé une nouvelle autorité de certification. Faites-lui confiance sur vos appareils, voir <a href="#https">HTTPS</a>, et lancez sur chaque autre Pi <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> pour qu'ils apprennent la nouvelle à leur prochaine mesure.</li><li>Si DNS Pair Watch a configuré keepalived, lancez l'installateur avec <code>DPW_FAILOVER=1</code> pour que le nouveau Pi reprenne son ancienne place dans l'ordre.</li><li>Lancez <code>sudo dnspairwatch-doctor</code> sur chaque Pi du site, puis l'<b>Exercice de basculement</b>.</li></ol>
+<ol><li>Installez Raspberry Pi OS sur le nouveau matériel et donnez-lui l'adresse de l'ancien Pi, par une réservation dans le routeur ou une adresse fixe. S'il reçoit une nouvelle adresse, modifiez-la ensuite dans les <b>Paramètres</b> des autres Pi.</li><li>Installez Pi-hole. Si nebula-sync tourne sur le Pi principal, il recopie les listes, les règles et les réglages à son prochain passage. Sinon restaurez la dernière sauvegarde Teleporter, qui se trouve dans <code>/var/lib/dnspairwatch/backups</code> sur les autres Pi et à chaque endroit indiqué sous <b>Sauvegardes</b>.</li><li>Lancez l'installateur avec les mêmes réponses et le même mot de passe admin que sur les autres Pi. Connectez-vous ensuite, ouvrez <b>Utilisateurs</b> et appuyez sur <b>Copier les utilisateurs de</b> un autre Pi <b>sur chaque autre Pi</b>, pour que le nouveau Pi reçoive les utilisateurs, mots de passe et connexion à deux facteurs des autres.</li><li>Si HTTPS est activé, le nouveau Pi a créé une nouvelle autorité de certification. Faites-lui confiance sur vos appareils, voir <a href="#https">HTTPS</a>, et lancez sur chaque autre Pi <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> pour qu'ils apprennent la nouvelle à leur prochaine mesure.</li><li>Si DNS Pair Watch a configuré keepalived, lancez l'installateur avec <code>DPW_FAILOVER=1</code> pour que le nouveau Pi reprenne son ancienne place dans l'ordre.</li><li>Lancez <code>sudo dnspairwatch-doctor</code> sur chaque Pi du site, puis l'<b>Exercice de basculement</b>.</li></ol>
 <p>L'historique de l'ancien Pi disparaît avec sa carte, sauf si vous avez gardé une copie de <code>/var/lib/dnspairwatch</code>. Il en va de même de son journal d'audit, sauf s'il partait vers un SIEM par syslog, ce qui est une bonne raison d'activer syslog.</p>
 </section>
-<section class="sec" id="commands"><h2><span class="n">26</span> Référence des commandes</h2>
+<section class="sec" id="a11y"><h2><span class="n">29</span> Accessibilité</h2>
+<p>Le tableau de bord et cette aide visent le niveau AA des WCAG 2.1 et 2.2, le niveau demandé aux organismes publics européens. Chaque modification est vérifiée automatiquement avec axe-core, en clair et en sombre et dans chaque langue, et la vérification échoue au moindre résultat. Le texte a assez de contraste dans les deux thèmes, chaque champ a une étiquette, un anneau visible montre où se trouve le clavier, un lien tout en haut mène directement au tableau de bord, les sections repliables sur téléphone fonctionnent au clavier et avec un lecteur d'écran, la langue de la page suit votre choix, et les mouvements s'arrêtent quand votre système demande moins d'animations. Les graphiques ont une courte description, et leurs valeurs sont écrites dans la légende.</p>
+<p>Une vérification automatique ne trouve pas tout. Si quelque chose vous gêne, ouvrez une issue sur GitHub et dites ce que vous utilisez, par exemple VoiceOver sur un iPhone.</p>
+</section>
+<section class="sec" id="commands"><h2><span class="n">30</span> Référence des commandes</h2>
 <table><tr><th>Commande</th><th>Ce qu'elle fait</th></tr><tr><td><code>sudo dnspairwatch-doctor</code></td><td>L'autodiagnostic</td></tr><tr><td><code>sudo bash install.sh</code></td><td>Installe ou met à jour</td></tr><tr><td><code>sudo bash install.sh --uninstall</code></td><td>Retire DNS Pair Watch</td></tr><tr><td><code>sudo /usr/local/bin/dnspairwatch-collect</code></td><td>Prend une mesure maintenant</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</code></td><td>Montre ce que ferait la mise en place du basculement</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code></td><td>Vérifie tout le journal d'audit, archives comprises</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</code></td><td>Lève tous les blocages de connexion</td></tr><tr><td><code>systemctl status dnspairwatch-web</code></td><td>Montre si le tableau de bord tourne</td></tr></table>
 </section>
-<section class="sec" id="glossary"><h2><span class="n">27</span> Glossaire</h2>
+<section class="sec" id="glossary"><h2><span class="n">31</span> Glossaire</h2>
 <table><tr><th>Mot</th><th>Signification</th></tr><tr><td>Site</td><td>Un lieu dont les Pi servent les mêmes appareils et se remplacent.</td></tr><tr><td>Adresse partagée</td><td>L'adresse que le routeur distribue comme serveur DNS, détenue par un seul Pi du site à la fois.</td></tr><tr><td>keepalived</td><td>Le programme qui déplace l'adresse partagée entre les Pi.</td></tr><tr><td>Basculement</td><td>Le passage de l'adresse partagée à un autre Pi quand celui qui la détient tombe en panne.</td></tr><tr><td>nebula-sync</td><td>Un outil séparé qui copie les paramètres de Pi-hole d'un Pi vers les autres.</td></tr><tr><td>Gravity</td><td>La base des domaines bloqués de Pi-hole, reconstruite à partir des listes de blocage.</td></tr><tr><td>Teleporter</td><td>La sauvegarde de configuration propre à Pi-hole.</td></tr><tr><td>Journal d'audit</td><td>L'enregistrement de tout ce qui a été fait sur un Pi, chaque entrée liée à la précédente.</td></tr></table>
 </section>
-<section class="sec" id="licence"><h2><span class="n">28</span> Licence et soutien</h2>
+<section class="sec" id="licence"><h2><span class="n">32</span> Licence et soutien</h2>
 <p>DNS Pair Watch est © 2026 John Zeppos et publié sous licence MIT. Vous pouvez l'utiliser, le copier, le modifier et le partager, y compris commercialement, tant que la mention de droit d'auteur et la licence l'accompagnent. Il est fourni sans aucune garantie. Il a été écrit avec l'aide de l'IA selon la conception et sous la direction de John Zeppos.</p>
 <p>Pi-hole est une marque déposée de Pi-hole LLC. Ce projet n'est ni affilié à Pi-hole LLC ni approuvé par elle. Si DNS Pair Watch vous est utile, pensez à soutenir aussi Pi-hole.</p>
 <p>Questions, idées et rapports de bogues sont les bienvenus sur la <a href="https://github.com/JZep2025/DNS-Pair-Watch" target="_blank" rel="noopener">page du projet sur GitHub</a>. Vous pouvez soutenir la suite du travail sur <a href="https://buymeacoffee.com/jzeppos" target="_blank" rel="noopener">buymeacoffee.com/jzeppos</a>.</p>
@@ -10314,7 +10465,7 @@ cat > "$D/www/help.it.html" <<'DPW_WWW'
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
   :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
@@ -10384,12 +10535,12 @@ cat > "$D/www/help.it.html" <<'DPW_WWW'
   <div class="sub" id="ver">Guida e manuale d'uso</div>
   <div class="tools">
     <a href="index.html">Torna al pannello</a>
-    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html" selected>Italiano</option><option value="help.es.html">Español</option></select>
+    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html" selected>Italiano</option><option value="help.es.html">Español</option><option value="help.el.html">Ελληνικά</option></select>
     <button type="button" id="print">Stampa</button>
     <button type="button" class="menu" id="menu">Indice</button>
   </div>
   <input type="search" id="q" placeholder="Cerca nella guida" aria-label="Cerca nella guida" autocomplete="off">
-  <nav aria-label="Indice"><ol id="toc"><li class="part">Per iniziare</li><li><a href="#what">1. Che cos'è DNS Pair Watch</a></li><li><a href="#need">2. Cosa ti serve</a></li><li><a href="#install">3. Installare</a></li><li><a href="#first">4. Primi passi dopo l'installazione</a></li><li class="part">Uso quotidiano</li><li><a href="#read">5. Leggere il pannello</a></li><li><a href="#tasks">6. Le attività e le loro protezioni</a></li><li><a href="#lookup">7. Cercare, consentire e bloccare un nome</a></li><li><a href="#language">8. Lingua e colori</a></li><li class="part">Amministrazione</li><li><a href="#settings">9. Impostazioni</a></li><li><a href="#users">10. Utenti, ruoli e accesso a due fattori</a></li><li><a href="#alerts">11. Avvisi</a></li><li><a href="#backups">12. Backup in più luoghi</a></li><li><a href="#maint">13. Finestra di manutenzione</a></li><li><a href="#history">14. Cronologia impostazioni</a></li><li class="part">Resilienza e prove</li><li><a href="#failover">15. Failover con keepalived</a></li><li><a href="#proof">16. Dimostrare la resilienza</a></li><li><a href="#audit">17. Il registro di audit</a></li><li class="part">Sicurezza</li><li><a href="#https">18. HTTPS e l'autorità di certificazione privata</a></li><li><a href="#signed">19. Versioni firmate</a></li><li><a href="#remote">20. Vederlo fuori casa</a></li><li><a href="#data">21. I tuoi dati</a></li><li class="part">Riferimento</li><li><a href="#doctor">22. L'autocontrollo</a></li><li><a href="#trouble">23. Risoluzione dei problemi</a></li><li><a href="#update">24. Aggiornare e rimuovere</a></li><li><a href="#replace">25. Sostituire un Pi</a></li><li><a href="#commands">26. Riferimento dei comandi</a></li><li><a href="#glossary">27. Glossario</a></li><li><a href="#licence">28. Licenza e supporto</a></li></ol></nav>
+  <nav aria-label="Indice"><ol id="toc"><li class="part">Per iniziare</li><li><a href="#what">1. Che cos'è DNS Pair Watch</a></li><li><a href="#need">2. Cosa ti serve</a></li><li><a href="#install">3. Installare</a></li><li><a href="#first">4. Primi passi dopo l'installazione</a></li><li class="part">Uso quotidiano</li><li><a href="#read">5. Leggere il pannello</a></li><li><a href="#tasks">6. Le attività e le loro protezioni</a></li><li><a href="#lookup">7. Cercare, consentire e bloccare un nome</a></li><li><a href="#threats">8. Traffico sospetto</a></li><li><a href="#language">9. Lingua e colori</a></li><li class="part">Amministrazione</li><li><a href="#settings">10. Impostazioni</a></li><li><a href="#users">11. Utenti, ruoli e accesso a due fattori</a></li><li><a href="#alerts">12. Avvisi</a></li><li><a href="#integrations">13. Home Assistant e altri sistemi</a></li><li><a href="#backups">14. Backup in più luoghi</a></li><li><a href="#maint">15. Finestra di manutenzione</a></li><li><a href="#history">16. Cronologia impostazioni</a></li><li><a href="#central">17. Vista centrale</a></li><li class="part">Resilienza e prove</li><li><a href="#failover">18. Failover con keepalived</a></li><li><a href="#proof">19. Dimostrare la resilienza</a></li><li><a href="#audit">20. Il registro di audit</a></li><li class="part">Sicurezza</li><li><a href="#https">21. HTTPS e l'autorità di certificazione privata</a></li><li><a href="#signed">22. Versioni firmate</a></li><li><a href="#remote">23. Vederlo fuori casa</a></li><li><a href="#data">24. I tuoi dati</a></li><li class="part">Riferimento</li><li><a href="#doctor">25. L'autocontrollo</a></li><li><a href="#trouble">26. Risoluzione dei problemi</a></li><li><a href="#update">27. Aggiornare e rimuovere</a></li><li><a href="#replace">28. Sostituire un Pi</a></li><li><a href="#a11y">29. Accessibilità</a></li><li><a href="#commands">30. Riferimento dei comandi</a></li><li><a href="#glossary">31. Glossario</a></li><li><a href="#licence">32. Licenza e supporto</a></li></ol></nav>
 </aside>
 <main id="main" data-empty="Nessuna sezione corrisponde">
 <section class="sec" id="what"><h2><span class="n">1</span> Che cos'è DNS Pair Watch</h2>
@@ -10402,14 +10553,17 @@ cat > "$D/www/help.it.html" <<'DPW_WWW'
 <p>Il server web non esegue mai nulla da amministratore. Lascia una richiesta in una cartella, e un servizio di sistema avviato solo per quello la prende in carico. La parte rivolta alla rete resta così piccola e priva di poteri quanto possibile.</p>
 </section>
 <section class="sec" id="need"><h2><span class="n">2</span> Cosa ti serve</h2>
-<ul><li>Due o più macchine con Pi-hole versione 6, fino a otto. Un Raspberry Pi 4 o Pi 5 è ideale. Va bene anche qualsiasi macchina con Debian o Ubuntu, come un mini PC o una macchina virtuale. Funziona anche una sola macchina, ma allora nessuno può sostituirla.</li><li>Pi-hole installato direttamente o in un container Docker. L'installer trova il container, oppure lo indichi con <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Un indirizzo fisso per ogni Pi, IPv4 o IPv6.</li><li>Extra facoltativi che il pannello mostra quando li trova: un indirizzo condiviso con keepalived, nebula-sync per copiare le impostazioni tra i Pi, dnscrypt-proxy per il DNS cifrato, un SSD NVMe e una ventola. Una riga per qualcosa che non hai mostra un trattino.</li></ul>
-<p>Alcune misure esistono solo su certo hardware. Un Pi 5 misura la tensione in ingresso e l'assorbimento, un Pi 4 no. Le schede SD non hanno sensore di temperatura.</p>
+<ul><li>Due o più macchine con Pi-hole versione 6, fino a otto. Funziona anche una sola macchina, ma allora niente può sostituirla.</li><li>Raspberry Pi OS, Debian o Ubuntu in una versione che riceve ancora aggiornamenti, con systemd e Python 3.9 o più recente. Pi-hole gira anche su sistemi come Fedora o Alpine, che DNS Pair Watch non supporta.</li><li>Pi-hole installato direttamente o in un container Docker. L'installatore trova il container, oppure lo indichi con <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Un indirizzo fisso per ogni Pi, IPv4 o IPv6.</li><li>Extra facoltativi che la panoramica mostra quando li trova: un indirizzo condiviso con keepalived, nebula-sync per copiare le impostazioni tra i Pi, dnscrypt-proxy per il DNS cifrato, un SSD NVMe e una ventola. Una riga per qualcosa che non hai mostra un trattino.</li></ul>
+<h3>Hardware</h3>
+<table><tr><th>Parte</th><th>Minimo</th><th>Consigliato</th></tr><tr><td>Scheda</td><td>Raspberry Pi 3 B o Zero 2 W, o qualsiasi macchina a 64 bit con Debian o Ubuntu</td><td>Raspberry Pi 4 con 2 GB o più, o Raspberry Pi 5</td></tr><tr><td>Memoria</td><td>1 GB</td><td>2 GB, e 4 GB per una rete d'ufficio o una vista centrale di molte installazioni</td></tr><tr><td>Archiviazione</td><td>una scheda SD da 8 GB con 4 GB liberi</td><td>un SSD NVMe o USB, o una scheda SD A2 ad alta resistenza da 32 GB</td></tr><tr><td>Rete</td><td>Wi-Fi</td><td>Ethernet via cavo</td></tr><tr><td>Alimentazione</td><td>l'alimentatore ufficiale</td><td>l'alimentatore ufficiale, ogni Pi su una presa propria, e un piccolo UPS per il router e un Pi</td></tr></table>
+<p>DNS Pair Watch in sé è leggero: il suo servizio web usa circa 30 MB di memoria, una lettura costa qualche secondo di processore ogni due minuti, e cronologia, backup e registro di audit restano ben sotto i 300 MB in un anno. Pi-hole da solo chiede 512 MB di memoria e 2 GB di spazio libero. La parte più pesante è il controllo del traffico sospetto, che legge un giorno di query ogni dieci minuti. Con 200.000 query al giorno ha richiesto circa 4 secondi su una piccola macchina x86: su un Pi 3 conta su un tempo più volte maggiore e per una rete trafficata preferisci un Pi 4 o un Pi 5.</p>
+<p>Alcune letture esistono solo su certo hardware. Un Pi 5 misura la tensione d'ingresso e il consumo, un Pi 4 no. Le schede SD non hanno un sensore di temperatura.</p>
 </section>
 <section class="sec" id="install"><h2><span class="n">3</span> Installare</h2>
 <p>Copia <code>install.sh</code> su ogni Pi ed eseguilo lì. Chiede gli indirizzi dei primi due Pi e l'indirizzo condiviso. Dai le stesse risposte e la stessa password admin su ogni Pi.</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
 <p>Puoi indicare tutto in anticipo, comodo per uno script o per una seconda esecuzione:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
      DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
      DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
      DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
@@ -10418,6 +10572,13 @@ cat > "$D/www/help.it.html" <<'DPW_WWW'
 <h3>Più di due Pi, e più di un luogo</h3>
 <p>Installa DNS Pair Watch su ogni Pi con la stessa password admin. Poi apri <b>Impostazioni</b>, premi <b>Aggiungi un Pi</b> per ogni Pi in più, indica indirizzo e sede, e salva su ogni Pi. Esci e accedi di nuovo, così hai accesso anche ai nuovi Pi, e salva ancora una volta perché ricevano le stesse impostazioni.</p>
 <p>Una sede è un luogo i cui Pi servono gli stessi dispositivi, di solito una casa o un ufficio. I Pi della stessa sede si sostituiscono a vicenda: un'attività che interrompe il DNS su uno di essi parte solo mentre un altro Pi di quella sede risponde. Ogni sede può avere il proprio indirizzo condiviso.</p>
+<h3>Installare dal repository apt</h3>
+<p>DNS Pair Watch esiste anche come pacchetto Debian in un repository apt firmato. Gli aggiornamenti arrivano allora con i normali aggiornamenti di sistema, e apt verifica la firma di ogni pacchetto.</p>
+<pre tabindex="0">curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./&quot; | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update &amp;&amp; sudo apt install dnspairwatch
+sudo dnspairwatch-setup</pre>
+<p><code>dnspairwatch-setup</code> fa le stesse domande di <code>install.sh</code> e accetta le stesse opzioni. Un Pi su cui DNS Pair Watch gira già viene aggiornato sul posto quando arriva il pacchetto. Il repository contiene esattamente l'installatore firmato dalla chiave di rilascio, quindi le due strade installano la stessa cosa. <code>sudo apt remove dnspairwatch</code> lo rimuove e conserva la cronologia, <code>sudo apt purge dnspairwatch</code> cancella anche quella.</p>
 </section>
 <section class="sec" id="first"><h2><span class="n">4</span> Primi passi dopo l'installazione</h2>
 <ol><li>Apri il pannello e premi <b>Accedi</b> nel menu a sinistra. Dopo un aggiornamento dalla versione 22 o precedenti, accedi come admin con il vecchio PIN e scegli una password.</li><li>Apri <b>Impostazioni</b>, controlla nomi, ruoli, indirizzi e sedi, e salva su ogni Pi.</li><li>In <b>Il mio account</b>, attiva l'accesso a due fattori.</li><li>Se usi HTTPS, rendi attendibile una volta l'autorità di certificazione di ogni Pi su ogni dispositivo, vedi <a href="#https">HTTPS</a>.</li><li>In <b>Avvisi</b>, configura almeno un canale e invia una prova.</li><li>In <b>Backup</b>, aggiungi una destinazione che non sia il disco del Pi.</li><li>Su ogni Pi, esegui l'autocontrollo: <code>sudo dnspairwatch-doctor</code>. Dovrebbe terminare senza nulla di guasto.</li></ol>
@@ -10443,20 +10604,27 @@ cat > "$D/www/help.it.html" <<'DPW_WWW'
 <p>Ogni attività che può interrompere il DNS parte solo se un altro Pi della stessa sede risponde al DNS, e in una sede gira una sola attività alla volta. I Pi che subentrano sono presi dalle impostazioni sul Pi stesso, così una pagina web non può deviare il controllo. Operatori e admin possono avviare attività, i lettori no.</p>
 <table><tr><th>Pulsante</th><th>Cosa succede</th><th>Protezioni</th></tr><tr><td>Aggiorna</td><td>Una nuova misura di quel Pi.</td><td><ul><li>Nessun accesso necessario</li><li>Al massimo ogni 15 secondi</li></ul></td></tr><tr><td>Aggiorna gravity ora</td><td>Scarica di nuovo le liste di blocco. Il DNS continua a funzionare.</td><td><ul><li>Non entro 5 minuti dall'ultimo aggiornamento</li><li>Non mentre gira un'altra attività</li></ul></td></tr><tr><td>Aggiorna Pi-hole</td><td>Esegue <code>pihole -up</code>. Il DNS di quel Pi si ferma per un paio di minuti.</td><td><ul><li>Un altro Pi della sede risponde al DNS</li><li>Ricontrolla il DNS dopo</li></ul></td></tr><tr><td>Cerca aggiornamenti</td><td>Aggiorna gli elenchi dei pacchetti, non installa nulla.</td><td>Stessi controlli</td></tr><tr><td>Installa aggiornamenti di sistema</td><td>Un aggiornamento completo che mantiene i tuoi file di configurazione.</td><td><ul><li>Un altro Pi della sede risponde al DNS</li><li>Dice quando serve un riavvio</li></ul></td></tr><tr><td>Aggiorna il firmware di avvio</td><td>Su un Pi 4 o Pi 5, scrive un firmware di avvio più recente durante un riavvio. Visibile solo se c'è un aggiornamento.</td><td><ul><li>Un altro Pi della sede risponde al DNS</li><li>Non togliere corrente durante il riavvio</li></ul></td></tr><tr><td>Aggiorna i container</td><td>Scarica immagini più recenti per ogni container Docker Compose e riavvia quelli cambiati.</td><td><ul><li>Un altro Pi della sede risponde al DNS</li><li>Ricontrolla il DNS dopo</li></ul></td></tr><tr><td>Sincronizza ora</td><td>Sul Pi che esegue nebula-sync, copia subito impostazioni, liste e record DNS locali sugli altri Pi.</td><td><ul><li>Attende che nebula-sync segnali il successo</li><li>Controlla poi che ogni altro Pi della sede risponda</li></ul></td></tr><tr><td>Prova di failover</td><td>Sul Pi che detiene l'indirizzo condiviso, misura il passaggio, vedi <a href="#proof">Dimostrare la resilienza</a>.</td><td>keepalived viene sempre ripreso</td></tr><tr><td>Aggiorna il pannello</td><td>Installa l'ultima versione di DNS Pair Watch da GitHub, mantenendo tutto ciò che hai impostato.</td><td><ul><li>Installa solo una versione firmata con la chiave di rilascio</li><li>Il DNS non ne risente</li></ul></td></tr><tr><td>Server proxy, Applica</td><td>Sceglie quali server cifrati può usare dnscrypt-proxy.</td><td>Rimette l'elenco precedente se poi il DNS non risponde</td></tr><tr><td>Riavvia</td><td>Riavvia il Pi. Resta fuori rete per circa un minuto.</td><td>Un altro Pi della sede risponde al DNS</td></tr><tr><td>Esegui backup ora, Scarica</td><td>Fa un backup Teleporter, o ne scarica uno degli ultimi 14.</td><td>I backup sono leggibili solo dal pannello</td></tr></table>
 <p>Aggiorna un Pi, aspetta che la sua scheda mostri completato, e solo allora aggiorna il successivo. La pagina rifiuta una seconda attività mentre una è in corso. Un Pi da solo nella sua sede può comunque fare backup e aggiornare il pannello, ma le attività che interrompono il DNS aspettano che abbia un compagno. Il pulsante <b>Pi-hole</b> di ogni scheda apre l'interfaccia web di Pi-hole di quel Pi. <b>Terminale</b> apre il terminale del tuo computer con <code>ssh</code> verso quel Pi, con l'utente SSH delle impostazioni.</p>
+<p>Se non hai effettuato l'accesso quando premi un pulsante di attività, si apre l'accesso e dice quale attività aspetta. L'attività parte appena hai effettuato l'accesso, e un messaggio in cima alla pagina conferma che è partita.</p>
 </section>
 <section class="sec" id="lookup"><h2><span class="n">7</span> Cercare, consentire e bloccare un nome</h2>
 <p>In <b>Cerca un nome</b>, scrivi un nome come example.com e premi <b>Cerca</b>. Ogni Pi risponde allora per sé: se blocca il nome o lo risolve, in quanto tempo, e quali delle sue liste di blocco, liste di consenso e regole proprie contengono il nome, regole regex comprese. Una differenza tra i Pi si vede subito, per esempio quando solo uno di loro ha una regola.</p>
 <p>Un operatore o un admin vede dei pulsanti sotto la risposta. <b>Consenti su ogni Pi</b> e <b>Blocca su ogni Pi</b> aggiungono il nome con i comandi propri di Pi-hole, <code>pihole allow</code> e <code>pihole deny</code>, su ogni Pi. Quando un Pi ha già una tale regola, un pulsante la rimuove di nuovo su ogni Pi. Pi-hole ricarica le sue liste senza fermare il DNS, quindi funziona anche su un Pi da solo nella sua sede, e ogni modifica è nel registro di audit. In <b>Dispositivi rumorosi</b>, <b>cerca</b> accanto a un nome bloccato inserisce il nome per te.</p>
 </section>
-<section class="sec" id="language"><h2><span class="n">8</span> Lingua e colori</h2>
-<p>Il pannello e questa guida sono in inglese, tedesco, francese, italiano e spagnolo. Scegli la lingua in fondo al menu, e ogni browser ricorda la sua scelta. La prima volta la pagina segue la lingua del tuo browser. Date, numeri e durate seguono la lingua. Nomi, domini e indirizzi che arrivano dai Pi restano come sono. Chiaro, Scuro o Sistema imposta i colori.</p>
+<section class="sec" id="threats"><h2><span class="n">8</span> Traffico sospetto</h2>
+<p>Sotto i dispositivi rumorosi, <b>Traffico sospetto in questo periodo</b> elenca i dispositivi le cui domande DNS somigliano a due comportamenti di software malevolo.</p>
+<ul><li><b>Nomi generati da una macchina.</b> Un malware che cerca il suo server di controllo prova ogni giorno molti nomi dall'aspetto casuale, la maggior parte dei quali non esiste. Un dispositivo compare quando in un giorno ha chiesto almeno dieci nomi del genere e la maggior parte è risultata inesistente.</li><li><b>Possibile tunneling DNS.</b> I dati possono uscire da una rete nascosti nelle domande DNS, come una serie di nomi lunghi, casuali e sempre diversi sotto un solo dominio, spesso chiedendo record TXT. Un dispositivo compare quando ha inviato molti nomi del genere sotto un solo dominio.</li></ul>
+<p>Antivirus, filtri di posta, reti di distribuzione dei contenuti e ricerche inverse fanno cose simili di proposito e sono esclusi. Un risultato merita un'occhiata, non è un verdetto: apri il dispositivo per vedere tutto ciò che ha chiesto e cerca il nome. Quando sai che un dominio è innocuo, un admin preme <b>Ignora</b> e da allora ogni Pi lo esclude. <b>osserva di nuovo</b> annulla la scelta.</p>
+<p>Si può inviare un avviso quando un dispositivo mostra traffico sospetto, una volta al mese per dispositivo e comportamento. In Home Assistant il numero di risultati dell'ultimo giorno è un sensore.</p>
 </section>
-<section class="sec" id="settings"><h2><span class="n">9</span> Impostazioni</h2>
+<section class="sec" id="language"><h2><span class="n">9</span> Lingua e colori</h2>
+<p>Il pannello e questa guida sono in inglese, tedesco, francese, italiano, spagnolo e greco, e ogni lingua ha la sua pagina di guida. Scegli la lingua in fondo al menu, e ogni browser ricorda la sua scelta. La prima volta la pagina segue la lingua del tuo browser. Date, numeri e durate seguono la lingua. Nomi, domini e indirizzi che arrivano dai Pi restano come sono. Chiaro, Scuro o Sistema imposta i colori.</p>
+</section>
+<section class="sec" id="settings"><h2><span class="n">10</span> Impostazioni</h2>
 <p>Apri <b>Impostazioni</b> nel menu. Il salvataggio richiede un admin. Ogni Pi tiene la propria copia delle impostazioni, quindi salva su ogni Pi.</p>
-<table><tr><th>Impostazione</th><th>A cosa serve</th></tr><tr><td>Nome</td><td>Come si chiama il Pi sulla sua scheda e nei grafici.</td></tr><tr><td>Ruolo</td><td>Un'etichetta breve come Master o Backup, usata in legende, pulsanti e tabella degli eventi.</td></tr><tr><td>Indirizzo</td><td>L'indirizzo IPv4 o IPv6 fisso del Pi. Gli indirizzi IPv6 si scrivono come al solito, per esempio <code>fd00::10</code>.</td></tr><tr><td>Utente SSH</td><td>L'utente per il pulsante Terminale, per esempio <code>pi</code>.</td></tr><tr><td>Sede</td><td>Il luogo a cui appartiene il Pi. I Pi della stessa sede si sostituiscono a vicenda.</td></tr><tr><td>Indirizzo condiviso</td><td>Uno per sede: l'indirizzo keepalived che il router distribuisce come server DNS e che passa a un altro Pi della sede quando uno si guasta. Lascialo vuoto se non lo usi.</td></tr><tr><td>Temperature di avviso e di allarme</td><td>Dalla temperatura di avviso i valori appaiono in rosso. L'allarme è una linea sul grafico e la soglia degli avvisi. Un Pi si limita a 80 °C.</td></tr><tr><td>Porta e HTTPS</td><td>Dove ascolta il pannello e se cifra. Cambiarli riavvia il pannello, e la pagina passa al nuovo indirizzo.</td></tr><tr><td>Tutti devono accedere</td><td>Nasconde il pannello a chiunque non abbia effettuato l'accesso.</td></tr></table>
+<table><tr><th>Impostazione</th><th>A cosa serve</th></tr><tr><td>Nome</td><td>Come si chiama il Pi sulla sua scheda e nei grafici.</td></tr><tr><td>Ruolo</td><td>Un'etichetta breve come Master o Backup, usata in legende, pulsanti e tabella degli eventi.</td></tr><tr><td>Indirizzo</td><td>L'indirizzo IPv4 o IPv6 fisso del Pi. Gli indirizzi IPv6 si scrivono come al solito, per esempio <code>fd00::10</code>.</td></tr><tr><td>Nome DNS</td><td>Solo per un certificato Let's Encrypt: un nome completo come pihole.example.org, vedi <a href="#https">HTTPS</a>.</td></tr><tr><td>Utente SSH</td><td>L'utente per il pulsante Terminale, per esempio <code>pi</code>.</td></tr><tr><td>Sede</td><td>Il luogo a cui appartiene il Pi. I Pi della stessa sede si sostituiscono a vicenda.</td></tr><tr><td>Indirizzo condiviso</td><td>Uno per sede: l'indirizzo keepalived che il router distribuisce come server DNS e che passa a un altro Pi della sede quando uno si guasta. Lascialo vuoto se non lo usi.</td></tr><tr><td>Temperature di avviso e di allarme</td><td>Dalla temperatura di avviso i valori appaiono in rosso. L'allarme è una linea sul grafico e la soglia degli avvisi. Un Pi si limita a 80 °C.</td></tr><tr><td>Porta e HTTPS</td><td>Dove ascolta il pannello e se cifra. Cambiarli riavvia il pannello, e la pagina passa al nuovo indirizzo.</td></tr><tr><td>Tutti devono accedere</td><td>Nasconde il pannello a chiunque non abbia effettuato l'accesso.</td></tr></table>
 <p><b>Aggiungi un Pi</b> aggiunge un Pi, fino a otto, e <b>Rimuovi questo Pi</b> ne rimuove uno. Un nuovo nome di sede riceve subito il proprio campo per l'indirizzo condiviso.</p>
 </section>
-<section class="sec" id="users"><h2><span class="n">10</span> Utenti, ruoli e accesso a due fattori</h2>
+<section class="sec" id="users"><h2><span class="n">11</span> Utenti, ruoli e accesso a due fattori</h2>
 <p>Chi cambia qualcosa accede con il proprio nome, così il registro di audit mostra chi ha fatto cosa. <b>Accedi</b> ti collega a ogni Pi per 12 ore. La sessione resta in questo browser e viene inviata con ogni richiesta, mai come cookie, così nessun altro sito può agire a tuo nome.</p>
 <table><tr><th>Ruolo</th><th>Può</th></tr><tr><td>lettore</td><td>Vedere il pannello</td></tr><tr><td>operatore</td><td><ul><li>Tutto ciò che può un lettore</li><li>Eseguire attività, riavviare un Pi, sincronizzare, fare e scaricare backup</li></ul></td></tr><tr><td>admin</td><td><ul><li>Tutto ciò che può un operatore</li><li>Cambiare impostazioni e certificati</li><li>Gestire utenti, avvisi, backup, manutenzione e integrazioni</li><li>Leggere ed esportare il registro di audit</li></ul></td></tr></table>
 <p>Un admin gestisce gli utenti in <b>Utenti</b>. Ogni modifica viene salvata su ogni Pi. C'è sempre almeno un admin, e nessuno può rimuovere sé stesso. Le password hanno almeno 8 caratteri e sono conservate solo come hash PBKDF2 con sale. Cinque password errate bloccano quell'utente per 15 minuti, e dieci da un indirizzo bloccano quell'indirizzo. Un admin può togliere un blocco in <b>Utenti</b>.</p>
@@ -10465,41 +10633,60 @@ cat > "$D/www/help.it.html" <<'DPW_WWW'
 <p>La pagina mostra poi otto codici di recupero, una sola volta. Conservali al sicuro: ognuno ti fa accedere una volta al posto di un codice se perdi il telefono. Un codice dell'app vale una volta e per circa un minuto, quindi gli orologi dei Pi devono essere giusti. Un admin può disattivare l'accesso a due fattori di qualcuno in <b>Utenti</b>.</p>
 <h3>Password dimenticata o accesso bloccato</h3>
 <p>Sul Pi, imposta una nuova password admin e togli ogni blocco, poi fai lo stesso sugli altri Pi:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
+<h3>Gli stessi utenti su ogni Pi</h3>
+<p>Ogni modifica a un utente viene inviata a ogni Pi su cui hai effettuato l'accesso. Il pannello <b>Utenti</b> confronta anche un'impronta di utenti, password, ruoli e impostazioni a due fattori di ogni Pi. Se differiscono, per esempio dopo aver installato un Pi nuovo o sostituito con una propria password admin, il pannello lo segnala e propone di <b>copiare gli utenti</b> del primo Pi <b>su ogni altro Pi</b>. Accedi prima al nuovo Pi con la password data alla sua installazione, poi premi il pulsante. La copia comprende gli hash delle password e i segreti a due fattori, così ognuno accede ovunque come prima. Gli utenti che esistevano solo sull'altro Pi lì vengono rimossi e disconnessi. La copia è rifiutata se lascerebbe un Pi senza admin o ti toglierebbe il tuo ruolo di admin.</p>
 </section>
-<section class="sec" id="alerts"><h2><span class="n">11</span> Avvisi</h2>
+<section class="sec" id="alerts"><h2><span class="n">12</span> Avvisi</h2>
 <p>Un admin imposta gli avvisi in <b>Avvisi</b> e li salva su ogni Pi. Ogni Pi controlla una volta al minuto se il DNS risponde su sé stesso e su ogni altro Pi, se supera la linea di allarme, se l'indirizzo condiviso è passato a lui, se nebula-sync è fallito, se l'archiviazione segnala usura o errori, se una finestra di manutenzione è fallita e se un certificato scade entro tre settimane. Poiché ogni Pi controlla gli altri, un avviso arriva anche quando un Pi è del tutto spento, e lo invia un solo Pi: il primo dell'elenco che risponde ancora.</p>
 <p>Un problema riceve un messaggio, un promemoria ogni poche ore finché dura, e un messaggio di ritorno alla normalità quando finisce. Una pausa e un limite orario evitano che un'ora storta inondi il tuo telefono. <b>Invia un test</b> verifica i canali salvati.</p>
 <p>Altre due opzioni: un avviso quando le liste di blocco di Pi-hole non sono state aggiornate da oltre una settimana, il che di solito significa che il suo aggiornamento settimanale fallisce, e un riepilogo ogni lunedì mattina in cui ogni Pi dice com'è andata la sua settimana: DNS risposto, query e quota bloccata, il momento più caldo, gli aggiornamenti in attesa, il suo ultimo backup, il suo registro di audit e se gli altri Pi rispondono.</p>
 <table><tr><th>Canale</th><th>Come configurarlo</th></tr><tr><td>ntfy</td><td><ul><li>Installa l'app ntfy e iscriviti a un argomento difficile da indovinare</li><li>Inserisci qui lo stesso argomento, il server resta https://ntfy.sh se non hai il tuo</li></ul></td></tr><tr><td>Telegram</td><td><ul><li>Scrivi a @BotFather, invia /newbot e copia il token</li><li>Invia un messaggio al tuo bot, apri https://api.telegram.org/bot&lt;token&gt;/getUpdates e copia l'ID della chat</li></ul></td></tr><tr><td>Email</td><td><ul><li>Qualsiasi casella che permette SMTP, per esempio smtp.office365.com, porta 587 con STARTTLS</li><li>Molti provider chiedono una password per le app</li></ul></td></tr><tr><td>WhatsApp</td><td><ul><li>Usa CallMeBot, un gateway gratuito per uso personale</li><li>Aggiungi +34 644 66 32 62 ai contatti e invia: I allow callmebot to send me messages</li><li>Inserisci la chiave API della risposta e il tuo numero con prefisso internazionale</li></ul></td></tr></table>
 <p>Token, password e chiavi restano sui Pi e appaiono come asterischi nella pagina. Ogni avviso inviato, e ogni invio fallito, è nel registro di audit.</p>
+<h3>Altri canali</h3>
+<table><tr><th>Canale</th><th>Come configurarlo</th></tr><tr><td>Viber</td><td><ul><li>L'API dei bot di Viber richiede un bot tuo, che Viber approva su richiesta</li><li>Viber applica un canone mensile ai bot creati da febbraio 2024</li><li>Inserisci il token del bot e il tuo id utente Viber, che il bot riceve quando gli scrivi la prima volta</li></ul></td></tr><tr><td>Slack</td><td><ul><li>In Slack crea un'app con Incoming Webhooks per il canale</li><li>Incolla l'indirizzo del webhook, che inizia con https://hooks.slack.com</li></ul></td></tr><tr><td>Microsoft Teams</td><td><ul><li>Nel canale apri Workflows e aggiungi il modello Post to a channel when a webhook request is received</li><li>Incolla l'indirizzo che ti dà</li><li>L'avviso arriva come scheda</li></ul></td></tr><tr><td>Discord</td><td><ul><li>Impostazioni del canale, Integrazioni, Webhook, Nuovo webhook</li><li>Incolla il suo indirizzo</li></ul></td></tr><tr><td>Gotify</td><td><ul><li>Crea un'applicazione sul tuo server Gotify</li><li>Inserisci l'indirizzo del server e il token dell'applicazione</li></ul></td></tr><tr><td>Pushover</td><td>Inserisci la tua chiave utente e il token di un'applicazione creata su pushover.net</td></tr><tr><td>PagerDuty</td><td><ul><li>Aggiungi a un servizio un'integrazione Events API v2</li><li>Inserisci la sua chiave di integrazione</li><li>Un problema apre un incidente e il suo messaggio di ritorno alla normalità risolve lo stesso incidente</li></ul></td></tr><tr><td>Webhook</td><td><ul><li>Qualsiasi cosa accetti un POST JSON, come n8n, Node-RED o uno script tuo</li><li>Il messaggio contiene titolo, testo, urgenza, tipo di problema e ora</li><li>Si può aggiungere un token Bearer</li></ul></td></tr><tr><td>Home Assistant</td><td>Invia ogni avviso anche via MQTT, vedi <a href="#integrations">Home Assistant e altri sistemi</a></td></tr></table>
 </section>
-<section class="sec" id="backups"><h2><span class="n">12</span> Backup in più luoghi</h2>
+<section class="sec" id="integrations"><h2><span class="n">13</span> Home Assistant e altri sistemi</h2>
+<p>Un admin li configura in <b>Integrazioni</b> e li salva su ogni Pi.</p>
+<h3>Home Assistant via MQTT</h3>
+<p>Inserisci il broker, di solito il componente aggiuntivo Mosquitto di Home Assistant, con utente e password, e premi <b>Prova il broker</b>. Ogni Pi compare allora da solo in Home Assistant come dispositivo, tramite il discovery MQTT, con questi sensori: DNS risponde, tiene l'indirizzo condiviso, problema (con i problemi attuali come attributi), temperatura del processore, tempo di risposta DNS, query e bloccati oggi, quota bloccata, aggiornamenti di sistema in attesa, attivo da, nomi sospetti oggi e l'ultimo avviso. Ogni Pi riferisce ogni due minuti, e i suoi sensori diventano non disponibili dieci minuti dopo l'ultimo invio: così lì compare un Pi guasto.</p>
+<p>Spunta <b>Invia gli avvisi anche via MQTT</b> in <b>Avvisi</b>, e ogni avviso arriva anche sul topic <code>dnspairwatch/&lt;Pi&gt;/alert</code> come JSON, pronto per un'automazione, per esempio far lampeggiare una luce o parlare un altoparlante.</p>
+<h3>Battito</h3>
+<p>Un Pi senza corrente o senza linea non può inviare un avviso. Il <b>battito</b> copre questo caso: ogni due minuti, finché il DNS risponde, ogni Pi chiama un indirizzo che gli dai, per esempio un controllo su healthchecks.io o un monitor push in Uptime Kuma. Quando le chiamate si fermano, quel servizio ti avvisa. Dai a ogni Pi il suo controllo, così sai quale si è fermato.</p>
+<h3>Monitor di disponibilità, Prometheus e Grafana</h3>
+<p><code>/api/health</code> risponde 200 su ogni Pi finché risponde al DNS e la sua ultima lettura è recente, altrimenti 503, senza accesso. <code>/metrics</code> fornisce le letture in formato Prometheus. Il repository contiene una panoramica pronta per Grafana, <code>contrib/grafana-dashboard.json</code>, e regole di avviso per Prometheus, <code>contrib/prometheus-rules.yml</code>. Il syslog verso un SIEM è descritto in <a href="#audit">Il registro di audit</a>.</p>
+</section>
+<section class="sec" id="backups"><h2><span class="n">14</span> Backup in più luoghi</h2>
 <p>Ogni Pi conserva i suoi ultimi 14 backup della configurazione sul proprio disco. Quella copia muore con il disco, per questo un admin può aggiungere fino a sei destinazioni in <b>Backup</b>. Ogni backup, quello notturno ed <b>Esegui backup ora</b>, viene copiato su ogni destinazione attiva, e ogni copia viene verificata all'arrivo. <b>Prova</b> invia un piccolo file, lo verifica e lo rimuove. Ogni destinazione conserva le copie più recenti di ogni Pi, 30 se non scegli diversamente, così tutti i Pi possono condividere una cartella.</p>
 <table><tr><th>Destinazione</th><th>Come configurarla</th></tr><tr><td>Condivisione NAS (SMB)</td><td><ul><li>Crea sul NAS una cartella condivisa e un utente che possa scriverci</li><li>Inserisci indirizzo del NAS, condivisione, cartella, utente e password</li></ul></td></tr><tr><td>Altra macchina (rsync via ssh)</td><td><ul><li>Salva la destinazione una volta, poi riapri Backup: mostra la chiave di ogni Pi</li><li>Aggiungi quella riga a <code>~/.ssh/authorized_keys</code> dell'utente su quella macchina, poi premi Prova</li></ul></td></tr><tr><td>Cloud (rclone)</td><td><ul><li>Sul Pi: <code>sudo apt install rclone</code>, poi <code>sudo rclone config</code> e crea un remote</li><li>Per SharePoint o OneDrive scegli onedrive, rispondi No alla configurazione automatica, esegui <code>rclone authorize "onedrive"</code> sul tuo computer e incolla il risultato</li><li>Google Drive, Dropbox, S3, Backblaze e molti altri funzionano allo stesso modo</li></ul></td></tr><tr><td>Una cartella su questo Pi</td><td><ul><li>Una chiavetta USB o un secondo disco sotto /mnt o /media</li><li>Protegge da un file danneggiato, non dalla perdita del Pi</li></ul></td></tr></table>
 <p>Spunta <b>Cifra prima che lasci il Pi</b> per ogni destinazione che non controlli del tutto. La copia viene cifrata con AES 256 e la tua passphrase, e solo quella passphrase la apre:</p>
-<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Conserva la passphrase in un posto diverso dai Pi.</p>
 </section>
-<section class="sec" id="maint"><h2><span class="n">13</span> Finestra di manutenzione</h2>
+<section class="sec" id="maint"><h2><span class="n">15</span> Finestra di manutenzione</h2>
 <p>In <b>Manutenzione</b> un admin sceglie un giorno, un'ora e quali aggiornamenti eseguire: aggiornamenti di sistema, Pi-hole, container Docker, firmware di avvio e DNS Pair Watch stesso. Ogni esecuzione inizia con un backup della configurazione e finisce con un riavvio quando gli aggiornamenti lo richiedono.</p>
 <p>In ogni sede i Pi procedono uno dopo l'altro. Prima i Pi che non servono la rete, per ultimo quello che detiene l'indirizzo condiviso. Ogni Pi successivo inizia dopo l'attesa impostata, 45 minuti di base, e solo quando ogni Pi prima di lui ha finito in buona salute e risponde al DNS. Altrimenti salta questa finestra, e un avviso spiega perché. Un passaggio fallito ferma l'esecuzione di quel Pi. Le sedi non si aspettano tra loro. Ogni scheda mostra com'è andata la sua ultima finestra, e ogni passaggio è nel registro di audit.</p>
 </section>
-<section class="sec" id="history"><h2><span class="n">14</span> Cronologia impostazioni</h2>
+<section class="sec" id="history"><h2><span class="n">16</span> Cronologia impostazioni</h2>
 <p>Ogni modifica salvata in Impostazioni, Avvisi, Backup, Manutenzione e Integrazioni conserva una versione, le ultime 60 su ogni Pi. In <b>Cronologia impostazioni</b> vedi chi ha cambiato cosa e quando, confronti qualsiasi versione con ora e la ripristini. Il ripristino conserva prima le impostazioni attuali come versione, così puoi sempre tornare indietro. <b>Esporta le impostazioni</b> le scarica come file, e <b>Importa un file</b> applica un tale file a ogni Pi, il modo più rapido anche per configurare nuovi Pi allo stesso modo. Password, token e chiavi non lasciano mai i Pi: un file esportato ha asterischi al loro posto, e un ripristino o un'importazione mantiene quelli impostati ora. Gli utenti non ne fanno parte.</p>
 </section>
-<section class="sec" id="failover"><h2><span class="n">15</span> Failover con keepalived</h2>
+<section class="sec" id="central"><h2><span class="n">17</span> Vista centrale</h2>
+<p>La <b>Vista centrale</b> mostra più installazioni una accanto all'altra, per esempio le case della tua famiglia o gli uffici che segui, ognuna con i suoi Pi, se rispondono al DNS, i loro problemi, le query al giorno e la versione.</p>
+<ol><li>Su ogni installazione da osservare accedi come admin, apri <b>Integrazioni</b> e premi <b>Crea un token per una vista centrale</b>. Copia l'indirizzo e il token mostrati. Il token legge solo un riepilogo e non può fare altro.</li><li>Sulla tua installazione apri <b>Vista centrale</b>, premi <b>Aggiungi un'installazione</b>, dai un nome, l'indirizzo e il token e premi <b>Salva su questo Pi</b>.</li><li>Premi <b>Chiedi ora</b> per vederle subito. Da allora questo Pi chiede a ognuna ogni due minuti.</li></ol>
+<p>Chiede questo Pi, non il tuo browser, quindi la pagina funziona ovunque tu raggiunga la tua panoramica. Al primo contatto via HTTPS ricorda il certificato dell'installazione e si rifiuta di inviare il token a una macchina che in seguito ne mostra un altro. Dopo aver cambiato certificato lì di proposito, premi <b>Dimentica il suo certificato</b>. Raggiungi le installazioni altrove tramite una VPN come WireGuard o Tailscale, mai aprendo una porta verso internet. Si può inviare un avviso quando un'installazione non è raggiungibile o uno dei suoi Pi smette di rispondere al DNS.</p>
+</section>
+<section class="sec" id="failover"><h2><span class="n">18</span> Failover con keepalived</h2>
 <p>Con un indirizzo condiviso, il router distribuisce un solo indirizzo DNS, e keepalived lo sposta su un altro Pi quando quello che lo detiene si guasta. DNS Pair Watch può configurarlo per te. Esegui l'installer con <code>DPW_FAILOVER=1</code> su ogni Pi della sede:</p>
-<pre>sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
 <p>Installa keepalived e scrive <code>/etc/keepalived/keepalived.conf</code> dalle impostazioni. Il primo Pi della sede nelle impostazioni è quello principale. Gli altri sono di riserva, nell'ordine dell'elenco. I Pi si parlano direttamente, senza multicast. Ogni pochi secondi keepalived esegue un controllo che considera sano un Pi solo mentre <code>pihole-FTL</code> gira e risponde a una domanda DNS. Così un Pi il cui DNS si è fermato cede l'indirizzo anche se il Pi stesso funziona ancora. Il Pi principale riprende l'indirizzo 60 secondi dopo essere tornato sano, così non oscilla.</p>
 <div class="box"><p>La sicurezza viene prima, perché un errore lascia tutta la casa senza DNS. La configurazione si rifiuta quando l'indirizzo condiviso risponde già sulla rete e non è uno dei tuoi Pi. Non sovrascrive mai una configurazione keepalived che non ha scritto, a meno che tu imposti <code>DPW_FAILOVER_REPLACE=1</code>, e in quel caso ne tiene una copia accanto. Provala sui tuoi Pi, poi esegui una prova di failover.</p></div>
 <p>La riga <b>keepalived</b> di ogni scheda mostra se il Pi detiene l'indirizzo condiviso, è in attesa o in guasto, e se keepalived è stato configurato da DNS Pair Watch o da te. <code>install.sh --uninstall</code> rimuove una configurazione che ha scritto, rimette quella che avevi prima e lascia intatta una configurazione che non ha creato. Per vedere cosa farebbe la configurazione senza cambiare nulla:</p>
-<pre>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
 <p>Il failover DHCP non ne fa parte. nebula-sync copia le impostazioni di Pi-hole tra i Pi.</p>
 </section>
-<section class="sec" id="proof"><h2><span class="n">16</span> Dimostrare la resilienza</h2>
+<section class="sec" id="proof"><h2><span class="n">19</span> Dimostrare la resilienza</h2>
 <h3>Prova di failover</h3>
 <p>Sul Pi che detiene l'indirizzo condiviso, <b>Prova di failover</b> mette in pausa keepalived lì e misura quanto impiega un altro Pi a rispondere al DNS sull'indirizzo condiviso. Attende cinque secondi per confermare che il DNS regge, riprende keepalived e misura il ritorno. keepalived viene sempre ripreso, qualunque cosa accada. La scheda mostra l'ultima prova. Eseguila una volta al mese: trasforma «dovrebbe passare all'altro» in un risultato misurato.</p>
 <h3>Rapporto di disponibilità</h3>
@@ -10508,11 +10695,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <p>Ogni Pi serve metriche Prometheus su <code>/metrics</code>: DNS attivo, tempo di risoluzione, temperatura, indirizzo condiviso, query delle ultime 24 ore, backup, nebula-sync e integrità del registro di audit. In <b>Integrazioni</b> un admin crea un token per le metriche, che Prometheus invia come token Bearer. Lì ogni voce di audit può anche andare via syslog (RFC 5424, UDP o TCP) a Wazuh, Splunk, Graylog o un altro SIEM, il che conserva anche una copia del registro di audit fuori dai Pi.</p>
 <p>Per un servizio di monitoraggio come Uptime Kuma, <code>/api/health</code> risponde 200 finché il Pi risponde al DNS e la sua ultima lettura ha meno di dieci minuti, altrimenti 503. Non chiede l'accesso e non dice altro.</p>
 </section>
-<section class="sec" id="audit"><h2><span class="n">17</span> Il registro di audit</h2>
+<section class="sec" id="audit"><h2><span class="n">20</span> Il registro di audit</h2>
 <p>Ogni Pi registra ogni accesso, accesso fallito e blocco, ogni attività con chi l'ha richiesta e come è finita, ogni modifica di impostazioni, utenti e certificati, ogni download di backup e ogni aggiornamento. Ogni voce porta l'hash della precedente, così modificare, rimuovere o inserire una voce interrompe la catena da quel punto. <b>Registro di audit</b> mostra le voci più recenti con l'esito di quel controllo, ed esporta l'intero registro in CSV o righe JSON. Conserva esportazioni regolari altrove: chi ha pieni diritti su un Pi potrebbe riscriverne la catena, ma non le copie che già possiedi.</p>
 <p>Quando il registro di un Pi supera 10 MB, viene compresso in un archivio sigillato accanto e la catena prosegue in un file nuovo. L'impronta di ogni archivio e l'ultimo anello della catena sono conservati in <code>anchor.json</code>, così il controllo si accorge di un archivio modificato o rimosso. Le esportazioni e il rapporto PDF leggono ancora gli archivi, e <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code> controlla anche ogni archivio riga per riga.</p>
 </section>
-<section class="sec" id="https"><h2><span class="n">18</span> HTTPS e l'autorità di certificazione privata</h2>
+<section class="sec" id="https"><h2><span class="n">21</span> HTTPS e l'autorità di certificazione privata</h2>
 <p>Senza HTTPS il pannello e la tua password viaggiano in chiaro nella rete. In una rete privata di cui ti fidi è accettabile, e HTTPS è meglio non appena altre persone o dispositivi ospiti la condividono.</p>
 <p>Spunta <b>Usa HTTPS</b> in Impostazioni e salva su ogni Pi. Ogni Pi crea allora la propria piccola autorità di certificazione e firma un certificato per i propri indirizzi e per l'indirizzo condiviso della sua sede. L'autorità può garantire solo indirizzi delle tue reti domestiche e i nomi propri di quel Pi, così nemmeno chi la rubasse potrebbe falsificare un altro sito. Il Pi rinnova il certificato un mese prima della scadenza, e i dispositivi che si fidano dell'autorità accettano il nuovo senza avvisi.</p>
 <h3>Rendere attendibile ogni Pi una volta</h3>
@@ -10520,26 +10707,30 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <table><tr><th>Dispositivo</th><th>Passaggi</th></tr><tr><td>Mac</td><td><ul><li>Fai doppio clic sul file, Accesso Portachiavi lo aggiunge</li><li>Fai doppio clic su DNS Pair Watch CA, apri Fidati, imposta Quando si utilizza questo certificato su Fidati sempre</li><li>Chiudi il browser e riapri il pannello</li></ul></td></tr><tr><td>iPhone o iPad</td><td><ul><li>Apri il link in Safari e consenti il download</li><li>Impostazioni, Generali, VPN e gestione dispositivi, installa il profilo</li><li>Impostazioni, Generali, Info, Impostazioni certificati, attiva l'attendibilità completa</li></ul></td></tr><tr><td>Windows</td><td><ul><li>Fai doppio clic sul file, Installa certificato, Utente corrente</li><li>Mettilo in Autorità di certificazione radice attendibili</li><li>Riavvia il browser</li></ul></td></tr></table>
 <p>Dopo aver cambiato l'indirizzo di un Pi, premi <b>Crea nuovi certificati</b>. Un indirizzo nella stessa rete domestica mantiene la stessa autorità. Un certificato nomina solo indirizzi che la sua autorità può garantire. Per coprire indirizzi IPv6 con un'autorità creata prima della versione 30, rimuovi <code>/var/lib/dnspairwatch/tls/ca.pem</code> e <code>ca.key</code> su quel Pi, premi <b>Crea nuovi certificati</b> e rendi attendibile la nuova autorità ancora una volta.</p>
 <p>Per usare un tuo certificato, installalo con <code>DPW_CERT</code> e <code>DPW_KEY</code>. Un Pi che non riesce a caricare il certificato torna al semplice HTTP, così puoi sempre raggiungerlo.</p>
+<h3>Let's Encrypt per un nome tuo</h3>
+<p>Quando raggiungi la panoramica con un nome tuo, come pihole.example.org, ogni browser si fida di un certificato di Let's Encrypt senza installare nulla. DNS Pair Watch lo ottiene tramite un record DNS, quindi non serve aprire alcuna porta verso internet. La zona del nome deve essere su Cloudflare.</p>
+<ol><li>In Cloudflare crea un token API con il permesso di modificare il DNS di quella zona.</li><li>In <b>Impostazioni</b> dai a ogni Pi il suo <b>nome DNS</b>, attiva HTTPS e salva su ogni Pi.</li><li>In <b>Let's Encrypt</b> inserisci il token e, se vuoi, un indirizzo email per gli avvisi di scadenza, spunta il Subscriber Agreement dopo averlo letto e premi <b>Ottieni i certificati Let's Encrypt</b>. Prova prima il servizio di test se vuoi verificare la configurazione senza consumare i limiti di Let's Encrypt.</li></ol>
+<p>Ogni Pi installa certbot se serve, dimostra il suo nome e riavvia la sua panoramica. Da allora aprila con il suo nome. certbot rinnova il certificato da solo, e arriva un avviso se un rinnovo non riesce. Anche i Pi si raggiungono tra loro con quei nomi e verificano i certificati come per qualsiasi sito.</p>
 </section>
-<section class="sec" id="signed"><h2><span class="n">19</span> Versioni firmate</h2>
+<section class="sec" id="signed"><h2><span class="n">22</span> Versioni firmate</h2>
 <p>Ogni versione porta una firma, <code>install.sh.sig</code>, fatta con la chiave di rilascio di DNS Pair Watch. Ogni Pi conserva la metà pubblica di questa chiave, e <b>Aggiorna il pannello</b> e la finestra di manutenzione installano un download solo se la firma corrisponde. Per verificare a mano un installer scaricato:</p>
-<pre>echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
 <p>La risposta deve essere Good "dpw-release" signature. L'impronta della chiave è <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 </section>
-<section class="sec" id="remote"><h2><span class="n">20</span> Vederlo fuori casa</h2>
+<section class="sec" id="remote"><h2><span class="n">23</span> Vederlo fuori casa</h2>
 <p>Non aprire mai la porta del pannello verso Internet sul router. Usa invece un collegamento di rete privato. Tailscale funziona bene: installalo su un Pi, annuncia la rete di casa come route di sottorete, approvala e installa Tailscale sul portatile o sul telefono. Una VPN WireGuard sul router fa lo stesso. Anche i Pi in sedi diverse hanno bisogno di un tale collegamento tra loro, per vedersi e controllarsi.</p>
 <p>Per aprire il pannello come app: in Safari su Mac <b>File</b>, <b>Aggiungi al Dock</b>, in Chrome <b>Trasmetti, salva e condividi</b>, <b>Crea scorciatoia</b>, <b>Apri come finestra</b>, in Edge <b>App</b>, <b>Installa questo sito come app</b>, e su iPhone <b>Condividi</b>, <b>Aggiungi alla schermata Home</b>.</p>
 </section>
-<section class="sec" id="data"><h2><span class="n">21</span> I tuoi dati</h2>
-<ul><li>Tutto resta sui tuoi Pi, in <code>/var/lib/dnspairwatch</code>. Nulla viene inviato all'autore o ad altri servizi.</li><li>Le misure sono conservate circa 13 mesi, meno di 20 MB per Pi.</li><li>I conteggi delle query vengono letti dal database di Pi-hole senza modificarlo. Il servizio web può leggere quel solo file e nient'altro di Pi-hole.</li><li>L'unico traffico che i Pi creano fuori dalla tua rete è una query di prova ogni 2 minuti e le prove di tre servizi DNS pubblici ogni 5 minuti. Contattano GitHub solo quando aggiorni il pannello.</li><li>Il browser chiede a GitHub, una volta per caricamento della pagina, se esiste una versione più recente, senza alcuna informazione su di te o sui tuoi Pi.</li></ul>
+<section class="sec" id="data"><h2><span class="n">24</span> I tuoi dati</h2>
+<ul><li>Tutto resta sui tuoi Pi, in <code>/var/lib/dnspairwatch</code>. Nulla viene inviato all'autore o ad altri servizi, tranne ciò che attivi tu: avvisi, copie di backup altrove, syslog, MQTT, il battito e la vista centrale.</li><li>Le misure sono conservate circa 13 mesi, meno di 20 MB per Pi.</li><li>I conteggi delle query vengono letti dal database di Pi-hole senza modificarlo. Il servizio web può leggere quel solo file, le liste di blocco di Pi-hole per le ricerche, e nient'altro di Pi-hole.</li><li>L'unico traffico che i Pi creano fuori dalla tua rete è una query di prova ogni 2 minuti e le prove di tre servizi DNS pubblici ogni 5 minuti. Contattano GitHub solo quando aggiorni il pannello.</li><li>Il browser chiede a GitHub, una volta per caricamento della pagina, se esiste una versione più recente, senza alcuna informazione su di te o sui tuoi Pi.</li></ul>
 </section>
-<section class="sec" id="doctor"><h2><span class="n">22</span> L'autocontrollo</h2>
+<section class="sec" id="doctor"><h2><span class="n">25</span> L'autocontrollo</h2>
 <p>Su qualsiasi Pi, esegui:</p>
-<pre>sudo dnspairwatch-doctor</pre>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
 <p>Passa in rassegna tutto ciò di cui DNS Pair Watch ha bisogno e dice per ogni controllo ok, WARN o FAIL, con cosa fare. Controlla le impostazioni e se questo Pi vi compare, Pi-hole e il DNS locale, i servizi del pannello, che il pannello risponda in IPv4 e IPv6, misure e dettagli, l'accesso al database delle query, l'orologio, il certificato, la chiave di rilascio, gli admin e il registro di audit, lo spazio su disco, DNS e versione di ogni altro Pi, keepalived, nebula-sync e le copie di backup. Non cambia nulla. <code>--json</code> dà lo stesso per uno script, e il codice di uscita è 1 quando qualcosa è guasto. Eseguilo dopo l'installazione, dopo un aggiornamento e ogni volta che qualcosa non torna.</p>
 </section>
-<section class="sec" id="trouble"><h2><span class="n">23</span> Risoluzione dei problemi</h2>
+<section class="sec" id="trouble"><h2><span class="n">26</span> Risoluzione dei problemi</h2>
 <h3>Una scheda dice che un Pi non è raggiungibile</h3>
 <p>Controlla che il Pi sia acceso e che il suo indirizzo in Impostazioni sia giusto. In HTTPS, apri il link sulla scheda e accetta il certificato. Sul Pi, <code>sudo dnspairwatch-doctor</code> mostra cosa non va.</p>
 <h3>Un'attività dice che nessun altro Pi di questa sede risponde</h3>
@@ -10555,21 +10746,26 @@ ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install
 <h3>Un indirizzo IPv6 non si apre</h3>
 <p>Scrivilo tra parentesi quadre nel browser, per esempio <code>http://[fd00::10]:8099</code>. Un indirizzo link-local, che inizia con fe80, non si può usare.</p>
 </section>
-<section class="sec" id="update"><h2><span class="n">24</span> Aggiornare e rimuovere</h2>
+<section class="sec" id="update"><h2><span class="n">27</span> Aggiornare e rimuovere</h2>
 <p>Per aggiornare, premi <b>Aggiorna il pannello</b> su ogni scheda quando esce una nuova versione, oppure esegui il nuovo <code>install.sh</code> su ogni Pi, uno dopo l'altro. Tutto ciò che hai impostato resta. Per rimuoverlo, esegui <code>sudo bash install.sh --uninstall</code>. Rimuove i servizi e i programmi, e una configurazione keepalived che ha creato. Cronologia e backup restano in <code>/var/lib/dnspairwatch</code> finché non elimini quella cartella.</p>
+<p>Se DNS Pair Watch arriva dal repository apt, <b>Aggiorna panoramica</b> lo aggiorna tramite apt, come il tuo solito <code>sudo apt upgrade</code>.</p>
 </section>
-<section class="sec" id="replace"><h2><span class="n">25</span> Sostituire un Pi</h2>
+<section class="sec" id="replace"><h2><span class="n">28</span> Sostituire un Pi</h2>
 <p>Quando un Pi si guasta o la sua scheda SD o il suo SSD cede, gli altri Pi del suo sito continuano a rispondere al DNS e il cruscotto lo mostra fuori servizio. Per mettere un sostituto al suo posto:</p>
-<ol><li>Installa Raspberry Pi OS sul nuovo hardware e dagli l'indirizzo del vecchio Pi, con una prenotazione nel router o un indirizzo fisso. Se riceve un indirizzo nuovo, cambialo poi nelle <b>Impostazioni</b> degli altri Pi.</li><li>Installa Pi-hole. Se nebula-sync gira sul Pi principale, porta liste, regole e impostazioni al suo prossimo passaggio. Altrimenti ripristina l'ultimo backup Teleporter, che si trova in <code>/var/lib/dnspairwatch/backups</code> sugli altri Pi e in ogni posto elencato sotto <b>Backup</b>.</li><li>Esegui l'installatore con le stesse risposte e la stessa password admin degli altri Pi. Utenti e accesso a due fattori sono tenuti su ogni Pi, quindi ricreali sotto <b>Utenti</b>, oppure copia <code>/var/lib/dnspairwatch/auth/users.json</code> da un altro Pi.</li><li>Se HTTPS è attivo, il nuovo Pi ha creato una nuova autorità di certificazione. Rendila attendibile sui tuoi dispositivi, vedi <a href="#https">HTTPS</a>, e su ogni altro Pi esegui <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> perché imparino la nuova alla lettura successiva.</li><li>Se keepalived è stato configurato da DNS Pair Watch, esegui l'installatore con <code>DPW_FAILOVER=1</code> perché il nuovo Pi riprenda il suo posto nell'ordine.</li><li>Esegui <code>sudo dnspairwatch-doctor</code> su ogni Pi del sito, poi la <b>Prova di failover</b>.</li></ol>
+<ol><li>Installa Raspberry Pi OS sul nuovo hardware e dagli l'indirizzo del vecchio Pi, con una prenotazione nel router o un indirizzo fisso. Se riceve un indirizzo nuovo, cambialo poi nelle <b>Impostazioni</b> degli altri Pi.</li><li>Installa Pi-hole. Se nebula-sync gira sul Pi principale, porta liste, regole e impostazioni al suo prossimo passaggio. Altrimenti ripristina l'ultimo backup Teleporter, che si trova in <code>/var/lib/dnspairwatch/backups</code> sugli altri Pi e in ogni posto elencato sotto <b>Backup</b>.</li><li>Esegui l'installatore con le stesse risposte e la stessa password admin degli altri Pi. Poi accedi, apri <b>Utenti</b> e premi <b>Copia gli utenti di</b> un altro Pi <b>su ogni altro Pi</b>, così il nuovo Pi riceve utenti, password e accesso a due fattori degli altri.</li><li>Se HTTPS è attivo, il nuovo Pi ha creato una nuova autorità di certificazione. Rendila attendibile sui tuoi dispositivi, vedi <a href="#https">HTTPS</a>, e su ogni altro Pi esegui <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> perché imparino la nuova alla lettura successiva.</li><li>Se keepalived è stato configurato da DNS Pair Watch, esegui l'installatore con <code>DPW_FAILOVER=1</code> perché il nuovo Pi riprenda il suo posto nell'ordine.</li><li>Esegui <code>sudo dnspairwatch-doctor</code> su ogni Pi del sito, poi la <b>Prova di failover</b>.</li></ol>
 <p>La cronologia del vecchio Pi si perde con la sua scheda, a meno che tu non abbia una copia di <code>/var/lib/dnspairwatch</code>. Lo stesso vale per il suo registro di audit, a meno che non andasse a un SIEM via syslog, ed è un buon motivo per attivare syslog.</p>
 </section>
-<section class="sec" id="commands"><h2><span class="n">26</span> Riferimento dei comandi</h2>
+<section class="sec" id="a11y"><h2><span class="n">29</span> Accessibilità</h2>
+<p>La panoramica e questa guida puntano al livello AA delle WCAG 2.1 e 2.2, il livello richiesto agli enti pubblici europei. Ogni modifica viene controllata automaticamente con axe-core, in chiaro e in scuro e in ogni lingua, e il controllo fallisce a ogni risultato. Il testo ha contrasto sufficiente in entrambi i temi, ogni campo ha un'etichetta, un anello visibile mostra dove si trova la tastiera, un collegamento in cima porta direttamente alla panoramica, le sezioni pieghevoli sul telefono funzionano con la tastiera e con un lettore di schermo, la lingua della pagina segue la tua scelta, e il movimento si ferma quando il sistema chiede animazioni ridotte. I grafici hanno una breve descrizione, e i loro valori sono scritti nella legenda.</p>
+<p>Un controllo automatico non trova tutto. Se qualcosa ti ostacola, apri una issue su GitHub e indica cosa usi, per esempio VoiceOver su un iPhone.</p>
+</section>
+<section class="sec" id="commands"><h2><span class="n">30</span> Riferimento dei comandi</h2>
 <table><tr><th>Comando</th><th>Cosa fa</th></tr><tr><td><code>sudo dnspairwatch-doctor</code></td><td>L'autocontrollo</td></tr><tr><td><code>sudo bash install.sh</code></td><td>Installa o aggiorna</td></tr><tr><td><code>sudo bash install.sh --uninstall</code></td><td>Rimuove DNS Pair Watch</td></tr><tr><td><code>sudo /usr/local/bin/dnspairwatch-collect</code></td><td>Prende una misura ora</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</code></td><td>Mostra cosa farebbe la configurazione del failover</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code></td><td>Controlla tutto il registro di audit, archivi compresi</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</code></td><td>Toglie ogni blocco di accesso</td></tr><tr><td><code>systemctl status dnspairwatch-web</code></td><td>Mostra se il pannello è in esecuzione</td></tr></table>
 </section>
-<section class="sec" id="glossary"><h2><span class="n">27</span> Glossario</h2>
+<section class="sec" id="glossary"><h2><span class="n">31</span> Glossario</h2>
 <table><tr><th>Parola</th><th>Significato</th></tr><tr><td>Sede</td><td>Un luogo i cui Pi servono gli stessi dispositivi e si sostituiscono a vicenda.</td></tr><tr><td>Indirizzo condiviso</td><td>L'indirizzo che il router distribuisce come server DNS, detenuto da un solo Pi della sede alla volta.</td></tr><tr><td>keepalived</td><td>Il programma che sposta l'indirizzo condiviso tra i Pi.</td></tr><tr><td>Failover</td><td>Il passaggio dell'indirizzo condiviso a un altro Pi quando quello che lo detiene si guasta.</td></tr><tr><td>nebula-sync</td><td>Uno strumento separato che copia le impostazioni di Pi-hole da un Pi agli altri.</td></tr><tr><td>Gravity</td><td>Il database dei domini bloccati di Pi-hole, ricostruito dalle liste di blocco.</td></tr><tr><td>Teleporter</td><td>Il backup della configurazione proprio di Pi-hole.</td></tr><tr><td>Registro di audit</td><td>La registrazione di tutto ciò che è stato fatto su un Pi, ogni voce legata alla precedente.</td></tr></table>
 </section>
-<section class="sec" id="licence"><h2><span class="n">28</span> Licenza e supporto</h2>
+<section class="sec" id="licence"><h2><span class="n">32</span> Licenza e supporto</h2>
 <p>DNS Pair Watch è © 2026 John Zeppos e rilasciato con licenza MIT. Puoi usarlo, copiarlo, modificarlo e condividerlo, anche a fini commerciali, purché la nota di copyright e la licenza lo accompagnino. È fornito senza alcuna garanzia. È stato scritto con l'aiuto dell'IA secondo il progetto e sotto la direzione di John Zeppos.</p>
 <p>Pi-hole è un marchio registrato di Pi-hole LLC. Questo progetto non è affiliato né approvato da Pi-hole LLC. Se DNS Pair Watch ti è utile, valuta di sostenere anche Pi-hole.</p>
 <p>Domande, idee e segnalazioni di errori sono benvenute sulla <a href="https://github.com/JZep2025/DNS-Pair-Watch" target="_blank" rel="noopener">pagina del progetto su GitHub</a>. Puoi sostenere il lavoro futuro su <a href="https://buymeacoffee.com/jzeppos" target="_blank" rel="noopener">buymeacoffee.com/jzeppos</a>.</p>
@@ -10596,7 +10792,7 @@ cat > "$D/www/help.es.html" <<'DPW_WWW'
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
   :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
@@ -10666,12 +10862,12 @@ cat > "$D/www/help.es.html" <<'DPW_WWW'
   <div class="sub" id="ver">Ayuda y guía de uso</div>
   <div class="tools">
     <a href="index.html">Volver al panel</a>
-    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html">Italiano</option><option value="help.es.html" selected>Español</option></select>
+    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html">Italiano</option><option value="help.es.html" selected>Español</option><option value="help.el.html">Ελληνικά</option></select>
     <button type="button" id="print">Imprimir</button>
     <button type="button" class="menu" id="menu">Contenido</button>
   </div>
   <input type="search" id="q" placeholder="Buscar en la ayuda" aria-label="Buscar en la ayuda" autocomplete="off">
-  <nav aria-label="Contenido"><ol id="toc"><li class="part">Primeros pasos</li><li><a href="#what">1. Qué es DNS Pair Watch</a></li><li><a href="#need">2. Qué necesita</a></li><li><a href="#install">3. Instalar</a></li><li><a href="#first">4. Primeros pasos tras instalar</a></li><li class="part">Uso diario</li><li><a href="#read">5. Leer el panel</a></li><li><a href="#tasks">6. Las tareas y sus protecciones</a></li><li><a href="#lookup">7. Consultar, permitir y bloquear un nombre</a></li><li><a href="#language">8. Idioma y colores</a></li><li class="part">Administración</li><li><a href="#settings">9. Ajustes</a></li><li><a href="#users">10. Usuarios, funciones e inicio de sesión en dos pasos</a></li><li><a href="#alerts">11. Alertas</a></li><li><a href="#backups">12. Copias en más de un lugar</a></li><li><a href="#maint">13. Ventana de mantenimiento</a></li><li><a href="#history">14. Historial de ajustes</a></li><li class="part">Resiliencia y pruebas</li><li><a href="#failover">15. Conmutación con keepalived</a></li><li><a href="#proof">16. Demostrar la resiliencia</a></li><li><a href="#audit">17. El registro de auditoría</a></li><li class="part">Seguridad</li><li><a href="#https">18. HTTPS y la autoridad de certificación privada</a></li><li><a href="#signed">19. Versiones firmadas</a></li><li><a href="#remote">20. Verlo fuera de casa</a></li><li><a href="#data">21. Sus datos</a></li><li class="part">Referencia</li><li><a href="#doctor">22. El autodiagnóstico</a></li><li><a href="#trouble">23. Solución de problemas</a></li><li><a href="#update">24. Actualizar y quitar</a></li><li><a href="#replace">25. Sustituir una Pi</a></li><li><a href="#commands">26. Referencia de órdenes</a></li><li><a href="#glossary">27. Glosario</a></li><li><a href="#licence">28. Licencia y apoyo</a></li></ol></nav>
+  <nav aria-label="Contenido"><ol id="toc"><li class="part">Primeros pasos</li><li><a href="#what">1. Qué es DNS Pair Watch</a></li><li><a href="#need">2. Qué necesita</a></li><li><a href="#install">3. Instalar</a></li><li><a href="#first">4. Primeros pasos tras instalar</a></li><li class="part">Uso diario</li><li><a href="#read">5. Leer el panel</a></li><li><a href="#tasks">6. Las tareas y sus protecciones</a></li><li><a href="#lookup">7. Consultar, permitir y bloquear un nombre</a></li><li><a href="#threats">8. Tráfico sospechoso</a></li><li><a href="#language">9. Idioma y colores</a></li><li class="part">Administración</li><li><a href="#settings">10. Ajustes</a></li><li><a href="#users">11. Usuarios, funciones e inicio de sesión en dos pasos</a></li><li><a href="#alerts">12. Alertas</a></li><li><a href="#integrations">13. Home Assistant y otros sistemas</a></li><li><a href="#backups">14. Copias en más de un lugar</a></li><li><a href="#maint">15. Ventana de mantenimiento</a></li><li><a href="#history">16. Historial de ajustes</a></li><li><a href="#central">17. Vista central</a></li><li class="part">Resiliencia y pruebas</li><li><a href="#failover">18. Conmutación con keepalived</a></li><li><a href="#proof">19. Demostrar la resiliencia</a></li><li><a href="#audit">20. El registro de auditoría</a></li><li class="part">Seguridad</li><li><a href="#https">21. HTTPS y la autoridad de certificación privada</a></li><li><a href="#signed">22. Versiones firmadas</a></li><li><a href="#remote">23. Verlo fuera de casa</a></li><li><a href="#data">24. Sus datos</a></li><li class="part">Referencia</li><li><a href="#doctor">25. El autodiagnóstico</a></li><li><a href="#trouble">26. Solución de problemas</a></li><li><a href="#update">27. Actualizar y quitar</a></li><li><a href="#replace">28. Sustituir una Pi</a></li><li><a href="#a11y">29. Accesibilidad</a></li><li><a href="#commands">30. Referencia de órdenes</a></li><li><a href="#glossary">31. Glosario</a></li><li><a href="#licence">32. Licencia y apoyo</a></li></ol></nav>
 </aside>
 <main id="main" data-empty="Ninguna sección coincide">
 <section class="sec" id="what"><h2><span class="n">1</span> Qué es DNS Pair Watch</h2>
@@ -10684,14 +10880,17 @@ cat > "$D/www/help.es.html" <<'DPW_WWW'
 <p>El servidor web nunca ejecuta nada como administrador. Deja una solicitud en una carpeta, y un servicio del sistema iniciado solo para eso la recoge. Así la parte expuesta a la red sigue siendo tan pequeña y tan limitada como es posible.</p>
 </section>
 <section class="sec" id="need"><h2><span class="n">2</span> Qué necesita</h2>
-<ul><li>Dos o más máquinas con Pi-hole versión 6, hasta ocho. Una Raspberry Pi 4 o Pi 5 es ideal. También sirve cualquier máquina con Debian o Ubuntu, como un mini PC o una máquina virtual. Una sola máquina también funciona, pero entonces nada puede cubrirla.</li><li>Pi-hole instalado directamente o en un contenedor Docker. El instalador encuentra el contenedor, o usted lo indica con <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Una dirección fija para cada Pi, IPv4 o IPv6.</li><li>Extras opcionales que el panel muestra cuando los encuentra: una dirección compartida con keepalived, nebula-sync para copiar ajustes entre las Pi, dnscrypt-proxy para DNS cifrado, un SSD NVMe y un ventilador. Una fila para algo que no tiene muestra un guion.</li></ul>
-<p>Algunas mediciones solo existen en cierto hardware. Una Pi 5 mide su tensión de entrada y su consumo, una Pi 4 no puede. Las tarjetas SD no tienen sensor de temperatura.</p>
+<ul><li>Dos o más máquinas con Pi-hole versión 6, hasta ocho. Una sola máquina también funciona, pero entonces nada puede sustituirla.</li><li>Raspberry Pi OS, Debian o Ubuntu en una versión que aún reciba actualizaciones, con systemd y Python 3.9 o posterior. Pi-hole también funciona en sistemas como Fedora o Alpine, que DNS Pair Watch no admite.</li><li>Pi-hole instalado directamente o en un contenedor Docker. El instalador encuentra el contenedor, o usted lo indica con <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Una dirección fija para cada Pi, IPv4 o IPv6.</li><li>Extras opcionales que el panel muestra cuando los encuentra: una dirección compartida con keepalived, nebula-sync para copiar ajustes entre las Pi, dnscrypt-proxy para DNS cifrado, un SSD NVMe y un ventilador. Una fila de algo que no tiene muestra un guion.</li></ul>
+<h3>Hardware</h3>
+<table><tr><th>Parte</th><th>Mínimo</th><th>Recomendado</th></tr><tr><td>Placa</td><td>Raspberry Pi 3 B o Zero 2 W, o cualquier máquina de 64 bits con Debian o Ubuntu</td><td>Raspberry Pi 4 con 2 GB o más, o Raspberry Pi 5</td></tr><tr><td>Memoria</td><td>1 GB</td><td>2 GB, y 4 GB para la red de una oficina o una vista central de muchas instalaciones</td></tr><tr><td>Almacenamiento</td><td>una tarjeta SD de 8 GB con 4 GB libres</td><td>un SSD NVMe o USB, o una tarjeta SD A2 de alta resistencia de 32 GB</td></tr><tr><td>Red</td><td>Wi-Fi</td><td>Ethernet por cable</td></tr><tr><td>Alimentación</td><td>la fuente oficial</td><td>la fuente oficial, cada Pi en su propio enchufe, y un pequeño SAI para el router y una Pi</td></tr></table>
+<p>DNS Pair Watch es ligero: su servicio web usa unos 30 MB de memoria, una lectura cuesta unos segundos de procesador cada dos minutos, y el historial, las copias y el registro de auditoría se quedan muy por debajo de 300 MB en un año. Pi-hole por sí solo pide 512 MB de memoria y 2 GB de espacio libre. La parte más pesada es la búsqueda de tráfico sospechoso, que lee un día de consultas cada diez minutos. Con 200.000 consultas al día tardó unos 4 segundos en una pequeña máquina x86: cuente con varias veces más en una Pi 3 y prefiera una Pi 4 o Pi 5 para una red con mucho tráfico.</p>
+<p>Algunas lecturas solo existen en cierto hardware. Una Pi 5 mide su tensión de entrada y su consumo, una Pi 4 no puede. Las tarjetas SD no tienen sensor de temperatura.</p>
 </section>
 <section class="sec" id="install"><h2><span class="n">3</span> Instalar</h2>
 <p>Copie <code>install.sh</code> en cada Pi y ejecútelo allí. Pide las direcciones de las dos primeras Pi y la dirección compartida. Dé las mismas respuestas y la misma contraseña de admin en cada Pi.</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
 <p>Puede indicarlo todo de antemano, útil para un script o una segunda ejecución:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
      DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
      DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
      DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
@@ -10700,6 +10899,13 @@ cat > "$D/www/help.es.html" <<'DPW_WWW'
 <h3>Más de dos Pi, y más de un lugar</h3>
 <p>Instale DNS Pair Watch en cada Pi con la misma contraseña de admin. Después abra <b>Ajustes</b>, pulse <b>Añadir una Pi</b> para cada Pi adicional, indique su dirección y su sede, y guarde en cada Pi. Cierre sesión y vuelva a iniciarla para tener sesión también en las Pi nuevas, y guarde una vez más para que reciban los mismos ajustes.</p>
 <p>Una sede es un lugar cuyas Pi sirven a los mismos dispositivos, normalmente una casa o una oficina. Las Pi de una misma sede se cubren entre sí: una tarea que interrumpe el DNS en una de ellas solo empieza mientras otra Pi de esa sede responde. Cada sede puede tener su propia dirección compartida.</p>
+<h3>Instalar desde el repositorio apt</h3>
+<p>DNS Pair Watch también es un paquete Debian en un repositorio apt firmado. Las actualizaciones llegan entonces con sus actualizaciones normales del sistema, y apt comprueba la firma de cada paquete.</p>
+<pre tabindex="0">curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./&quot; | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update &amp;&amp; sudo apt install dnspairwatch
+sudo dnspairwatch-setup</pre>
+<p><code>dnspairwatch-setup</code> hace las mismas preguntas que <code>install.sh</code> y acepta las mismas opciones. Una Pi que ya ejecuta DNS Pair Watch se actualiza en el sitio cuando llega el paquete. El repositorio contiene exactamente el instalador firmado por la clave de versiones, así que ambos caminos instalan lo mismo. <code>sudo apt remove dnspairwatch</code> lo quita y conserva su historial, <code>sudo apt purge dnspairwatch</code> borra también este.</p>
 </section>
 <section class="sec" id="first"><h2><span class="n">4</span> Primeros pasos tras instalar</h2>
 <ol><li>Abra el panel y pulse <b>Iniciar sesión</b> en el menú de la izquierda. Tras una actualización desde la versión 22 o anterior, inicie sesión como admin con su PIN antiguo y elija una contraseña.</li><li>Abra <b>Ajustes</b>, revise nombres, funciones, direcciones y sedes, y guarde en cada Pi.</li><li>En <b>Mi cuenta</b>, active el inicio de sesión en dos pasos.</li><li>Si usa HTTPS, confíe una vez en la autoridad de certificación de cada Pi en cada dispositivo, vea <a href="#https">HTTPS</a>.</li><li>En <b>Alertas</b>, configure al menos un canal y envíe una prueba.</li><li>En <b>Copias de seguridad</b>, añada un destino que no sea el propio disco de la Pi.</li><li>En cada Pi, ejecute el autodiagnóstico: <code>sudo dnspairwatch-doctor</code>. Debería terminar sin nada roto.</li></ol>
@@ -10725,20 +10931,27 @@ cat > "$D/www/help.es.html" <<'DPW_WWW'
 <p>Toda tarea que puede interrumpir el DNS solo empieza cuando otra Pi de la misma sede responde al DNS, y en una sede solo se ejecuta una tarea a la vez. Las Pi que cubren se toman de los ajustes de la propia Pi, así que una página web no puede desviar la comprobación. Los operadores y los admins pueden iniciar tareas, los lectores no.</p>
 <table><tr><th>Botón</th><th>Qué ocurre</th><th>Protecciones</th></tr><tr><td>Actualizar</td><td>Una medición nueva de esa Pi.</td><td><ul><li>No hace falta iniciar sesión</li><li>Como mucho cada 15 segundos</li></ul></td></tr><tr><td>Actualizar gravity ahora</td><td>Descarga de nuevo las listas de bloqueo. El DNS sigue funcionando.</td><td><ul><li>No en los 5 minutos siguientes a la última actualización</li><li>No mientras se ejecuta otra tarea</li></ul></td></tr><tr><td>Actualizar Pi-hole</td><td>Ejecuta <code>pihole -up</code>. El DNS de esa Pi se detiene uno o dos minutos.</td><td><ul><li>Otra Pi de la sede responde al DNS</li><li>Vuelve a comprobar el DNS después</li></ul></td></tr><tr><td>Buscar actualizaciones</td><td>Renueva las listas de paquetes, no instala nada.</td><td>Las mismas comprobaciones</td></tr><tr><td>Instalar actualizaciones del sistema</td><td>Una actualización completa que conserva sus archivos de configuración.</td><td><ul><li>Otra Pi de la sede responde al DNS</li><li>Indica cuándo hace falta reiniciar</li></ul></td></tr><tr><td>Actualizar firmware de arranque</td><td>En una Pi 4 o Pi 5, escribe un firmware de arranque más nuevo durante un reinicio. Solo aparece si hay una actualización.</td><td><ul><li>Otra Pi de la sede responde al DNS</li><li>No corte la corriente durante ese reinicio</li></ul></td></tr><tr><td>Actualizar contenedores</td><td>Descarga imágenes más nuevas para cada contenedor de Docker Compose y reinicia los que cambiaron.</td><td><ul><li>Otra Pi de la sede responde al DNS</li><li>Vuelve a comprobar el DNS después</li></ul></td></tr><tr><td>Sincronizar ahora</td><td>En la Pi que ejecuta nebula-sync, copia al momento ajustes, listas y registros DNS locales a las otras Pi.</td><td><ul><li>Espera a que nebula-sync indique el éxito</li><li>Comprueba después que cada otra Pi de la sede responde</li></ul></td></tr><tr><td>Simulacro de conmutación</td><td>En la Pi que tiene la dirección compartida, mide el traspaso, vea <a href="#proof">Demostrar la resiliencia</a>.</td><td>keepalived siempre se reanuda</td></tr><tr><td>Actualizar panel</td><td>Instala la última versión de DNS Pair Watch desde GitHub, conservando todo lo que ha configurado.</td><td><ul><li>Solo instala una versión firmada con la clave de publicación</li><li>El DNS no se ve afectado</li></ul></td></tr><tr><td>Servidores del proxy, Aplicar</td><td>Elige qué servidores cifrados puede usar dnscrypt-proxy.</td><td>Vuelve a poner la lista anterior si el DNS no responde después</td></tr><tr><td>Reiniciar</td><td>Reinicia la Pi. Queda fuera de la red cerca de un minuto.</td><td>Otra Pi de la sede responde al DNS</td></tr><tr><td>Copiar ahora, Descargar</td><td>Hace una copia Teleporter, o descarga una de las 14 últimas.</td><td>Las copias solo las puede leer el panel</td></tr></table>
 <p>Actualice una Pi, espere a que su tarjeta muestre hecho, y solo entonces actualice la siguiente. La página rechaza una segunda tarea mientras una está en marcha. Una Pi sola en su sede puede seguir haciendo copias y actualizando el panel, pero las tareas que interrumpen el DNS esperan a que tenga compañera. El botón <b>Pi-hole</b> de cada tarjeta abre la interfaz web de Pi-hole de esa Pi. <b>Terminal</b> abre el terminal de su ordenador con <code>ssh</code> hacia esa Pi, con el usuario SSH de los ajustes.</p>
+<p>Si no ha iniciado sesión cuando pulsa un botón de tarea, se abre el inicio de sesión y dice qué tarea espera. La tarea empieza en cuanto inicia sesión, y un mensaje arriba de la página confirma que ha empezado.</p>
 </section>
 <section class="sec" id="lookup"><h2><span class="n">7</span> Consultar, permitir y bloquear un nombre</h2>
 <p>En <b>Consultar un nombre</b>, escriba un nombre como example.com y pulse <b>Consultar</b>. Cada Pi responde entonces por sí misma: si bloquea el nombre o lo responde, cuánto tardó, y cuáles de sus listas de bloqueo, listas de permitidos y reglas propias contienen el nombre, reglas regex incluidas. Una diferencia entre las Pi se ve al momento, por ejemplo cuando solo una de ellas tiene una regla.</p>
 <p>Un operador o un admin ve botones bajo la respuesta. <b>Permitir en cada Pi</b> y <b>Bloquear en cada Pi</b> añaden el nombre con las órdenes propias de Pi-hole, <code>pihole allow</code> y <code>pihole deny</code>, en cada Pi. Cuando una Pi ya tiene esa regla, un botón la quita de nuevo en cada Pi. Pi-hole recarga sus listas sin detener el DNS, así que funciona también en una Pi sola en su sede, y cada cambio figura en el registro de auditoría. En <b>Dispositivos ruidosos</b>, <b>consultar</b> junto a un nombre bloqueado rellena el nombre por usted.</p>
 </section>
-<section class="sec" id="language"><h2><span class="n">8</span> Idioma y colores</h2>
-<p>El panel y esta ayuda están en inglés, alemán, francés, italiano y español. Elija el idioma al final del menú, y cada navegador recuerda su elección. La primera vez, la página sigue el idioma de su navegador. Fechas, números y duraciones siguen el idioma. Los nombres, dominios y direcciones que vienen de las Pi quedan tal cual. Claro, Oscuro o Sistema fija los colores.</p>
+<section class="sec" id="threats"><h2><span class="n">8</span> Tráfico sospechoso</h2>
+<p>Debajo de los dispositivos ruidosos, <b>Tráfico sospechoso en este periodo</b> lista los dispositivos cuyas preguntas DNS se parecen a dos comportamientos de software malicioso.</p>
+<ul><li><b>Nombres generados por máquina.</b> El malware que busca su servidor de control prueba cada día muchos nombres de aspecto aleatorio, la mayoría de los cuales no existen. Un dispositivo aparece cuando en un día pidió al menos diez nombres así y la mayoría resultaron inexistentes.</li><li><b>Posible túnel DNS.</b> Los datos pueden salir de una red escondidos en preguntas DNS, como una serie de nombres largos, aleatorios y siempre distintos bajo un mismo dominio, a menudo pidiendo registros TXT. Un dispositivo aparece cuando envió muchos nombres así bajo un mismo dominio.</li></ul>
+<p>Los antivirus, filtros de correo, redes de distribución de contenidos y búsquedas inversas hacen cosas parecidas a propósito y se excluyen. Un hallazgo merece una mirada, no es un veredicto: abra el dispositivo para ver todo lo que pidió y busque el nombre. Cuando sepa que un dominio es inofensivo, un admin pulsa <b>Ignorar</b> y desde entonces cada Pi lo deja fuera. <b>vigilar de nuevo</b> lo deshace.</p>
+<p>Se puede enviar una alerta cuando un dispositivo muestra tráfico sospechoso, una vez al mes por dispositivo y comportamiento. En Home Assistant el número de hallazgos del último día es un sensor.</p>
 </section>
-<section class="sec" id="settings"><h2><span class="n">9</span> Ajustes</h2>
+<section class="sec" id="language"><h2><span class="n">9</span> Idioma y colores</h2>
+<p>El panel y esta ayuda están en inglés, alemán, francés, italiano, español y griego, y cada idioma tiene su propia página de ayuda. Elija el idioma al final del menú, y cada navegador recuerda su elección. La primera vez, la página sigue el idioma de su navegador. Fechas, números y duraciones siguen el idioma. Los nombres, dominios y direcciones que vienen de las Pi quedan tal cual. Claro, Oscuro o Sistema fija los colores.</p>
+</section>
+<section class="sec" id="settings"><h2><span class="n">10</span> Ajustes</h2>
 <p>Abra <b>Ajustes</b> en el menú. Guardar requiere un admin. Cada Pi guarda su propia copia de los ajustes, así que guarde en cada Pi.</p>
-<table><tr><th>Ajuste</th><th>Para qué sirve</th></tr><tr><td>Nombre</td><td>Cómo se llama la Pi en su tarjeta y en los gráficos.</td></tr><tr><td>Función</td><td>Una etiqueta corta como Master o Backup, usada en leyendas, botones y la tabla de eventos.</td></tr><tr><td>Dirección</td><td>La dirección IPv4 o IPv6 fija de la Pi. Las direcciones IPv6 se escriben como de costumbre, por ejemplo <code>fd00::10</code>.</td></tr><tr><td>Usuario SSH</td><td>El usuario para el botón Terminal, por ejemplo <code>pi</code>.</td></tr><tr><td>Sede</td><td>El lugar al que pertenece la Pi. Las Pi de una misma sede se cubren entre sí.</td></tr><tr><td>Dirección compartida</td><td>Una por sede: la dirección de keepalived que su router reparte como servidor DNS y que pasa a otra Pi de la sede cuando una falla. Déjela vacía si no usa ninguna.</td></tr><tr><td>Temperaturas de aviso y de alarma</td><td>Desde la temperatura de aviso los valores se ven en rojo. La alarma es una línea en el gráfico y el umbral de las alertas. Una Pi se limita a 80 °C.</td></tr><tr><td>Puerto y HTTPS</td><td>Dónde escucha el panel y si cifra. Cambiarlos reinicia el panel, y la página pasa a la nueva dirección.</td></tr><tr><td>Todos deben iniciar sesión</td><td>Oculta el panel a quien no haya iniciado sesión.</td></tr></table>
+<table><tr><th>Ajuste</th><th>Para qué sirve</th></tr><tr><td>Nombre</td><td>Cómo se llama la Pi en su tarjeta y en los gráficos.</td></tr><tr><td>Función</td><td>Una etiqueta corta como Master o Backup, usada en leyendas, botones y la tabla de eventos.</td></tr><tr><td>Dirección</td><td>La dirección IPv4 o IPv6 fija de la Pi. Las direcciones IPv6 se escriben como de costumbre, por ejemplo <code>fd00::10</code>.</td></tr><tr><td>Nombre DNS</td><td>Solo para un certificado de Let's Encrypt: un nombre completo como pihole.example.org, vea <a href="#https">HTTPS</a>.</td></tr><tr><td>Usuario SSH</td><td>El usuario para el botón Terminal, por ejemplo <code>pi</code>.</td></tr><tr><td>Sede</td><td>El lugar al que pertenece la Pi. Las Pi de una misma sede se cubren entre sí.</td></tr><tr><td>Dirección compartida</td><td>Una por sede: la dirección de keepalived que su router reparte como servidor DNS y que pasa a otra Pi de la sede cuando una falla. Déjela vacía si no usa ninguna.</td></tr><tr><td>Temperaturas de aviso y de alarma</td><td>Desde la temperatura de aviso los valores se ven en rojo. La alarma es una línea en el gráfico y el umbral de las alertas. Una Pi se limita a 80 °C.</td></tr><tr><td>Puerto y HTTPS</td><td>Dónde escucha el panel y si cifra. Cambiarlos reinicia el panel, y la página pasa a la nueva dirección.</td></tr><tr><td>Todos deben iniciar sesión</td><td>Oculta el panel a quien no haya iniciado sesión.</td></tr></table>
 <p><b>Añadir una Pi</b> añade una Pi, hasta ocho, y <b>Quitar esta Pi</b> quita una. Un nombre de sede nuevo recibe al momento su propio campo de dirección compartida.</p>
 </section>
-<section class="sec" id="users"><h2><span class="n">10</span> Usuarios, funciones e inicio de sesión en dos pasos</h2>
+<section class="sec" id="users"><h2><span class="n">11</span> Usuarios, funciones e inicio de sesión en dos pasos</h2>
 <p>Quien cambia algo inicia sesión con su propio nombre, para que el registro de auditoría muestre quién hizo qué. <b>Iniciar sesión</b> inicia sesión en cada Pi durante 12 horas. La sesión se guarda en este navegador y se envía con cada petición, nunca como cookie, así que ningún otro sitio puede actuar en su nombre.</p>
 <table><tr><th>Función</th><th>Puede</th></tr><tr><td>lector</td><td>Ver el panel</td></tr><tr><td>operador</td><td><ul><li>Todo lo que puede un lector</li><li>Ejecutar tareas, reiniciar una Pi, sincronizar, hacer y descargar copias</li></ul></td></tr><tr><td>admin</td><td><ul><li>Todo lo que puede un operador</li><li>Cambiar ajustes y certificados</li><li>Gestionar usuarios, alertas, copias, mantenimiento e integraciones</li><li>Leer y exportar el registro de auditoría</li></ul></td></tr></table>
 <p>Un admin gestiona los usuarios en <b>Usuarios</b>. Cada cambio se guarda en cada Pi. Siempre hay al menos un admin, y nadie puede quitarse a sí mismo. Las contraseñas tienen al menos 8 caracteres y solo se guardan como hashes PBKDF2 con sal. Cinco contraseñas erróneas bloquean a ese usuario 15 minutos, y diez desde una dirección bloquean esa dirección. Un admin puede levantar un bloqueo en <b>Usuarios</b>.</p>
@@ -10747,41 +10960,60 @@ cat > "$D/www/help.es.html" <<'DPW_WWW'
 <p>La página muestra entonces ocho códigos de recuperación, una sola vez. Guárdelos en un lugar seguro: cada uno le permite iniciar sesión una vez en lugar de un código si pierde el teléfono. Un código de la aplicación se acepta una vez y durante cerca de un minuto, así que los relojes de las Pi deben estar bien. Un admin puede desactivar el inicio en dos pasos de alguien en <b>Usuarios</b>.</p>
 <h3>Contraseña olvidada o acceso bloqueado</h3>
 <p>En la Pi, ponga una contraseña de admin nueva y levante todos los bloqueos, y haga lo mismo en las otras Pi:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
+<h3>Los mismos usuarios en cada Pi</h3>
+<p>Cada cambio en un usuario se envía a cada Pi en la que haya iniciado sesión. El panel <b>Usuarios</b> también compara una huella de los usuarios, contraseñas, roles y ajustes de dos pasos de cada Pi. Si difieren, por ejemplo tras instalar una Pi nueva o sustituida con su propia contraseña de admin, el panel lo dice y ofrece <b>copiar los usuarios</b> de la primera Pi <b>a cada una de las demás</b>. Inicie sesión primero en la Pi nueva con la contraseña de su instalación y después pulse el botón. La copia incluye las huellas de las contraseñas y los secretos de dos pasos, así que todos entran en todas partes como antes. Los usuarios que solo existían en la otra Pi se eliminan allí y se cierra su sesión. La copia se rechaza si dejara una Pi sin admin o le quitara su propio rol de admin.</p>
 </section>
-<section class="sec" id="alerts"><h2><span class="n">11</span> Alertas</h2>
+<section class="sec" id="alerts"><h2><span class="n">12</span> Alertas</h2>
 <p>Un admin configura las alertas en <b>Alertas</b> y las guarda en cada Pi. Cada Pi comprueba una vez por minuto si el DNS responde en ella misma y en cada otra Pi, si supera la línea de alarma, si la dirección compartida pasó a ella, si nebula-sync falló, si su almacenamiento indica desgaste o errores, si una ventana de mantenimiento falló y si un certificado caduca en menos de tres semanas. Como cada Pi vigila a las demás, la alerta llega aunque una Pi esté del todo caída, y solo una Pi la envía: la primera de la lista que aún responde.</p>
 <p>Un problema recibe un mensaje, un recordatorio cada pocas horas mientras dura, y un mensaje de vuelta a la normalidad cuando termina. Una pausa y un límite por hora evitan que una mala hora inunde su teléfono. <b>Enviar una prueba</b> comprueba los canales guardados.</p>
 <p>Dos opciones más: una alerta cuando las listas de bloqueo de Pi-hole no se actualizaron en más de una semana, lo que suele significar que su actualización semanal falla, y un resumen cada lunes por la mañana en el que cada Pi dice cómo fue su semana: DNS respondido, consultas y parte bloqueada, el momento más caluroso, actualizaciones pendientes, su última copia, su registro de auditoría y si las otras Pi responden.</p>
 <table><tr><th>Canal</th><th>Cómo configurarlo</th></tr><tr><td>ntfy</td><td><ul><li>Instale la aplicación ntfy y suscríbase a un tema difícil de adivinar</li><li>Escriba aquí el mismo tema, el servidor sigue siendo https://ntfy.sh si no tiene uno propio</li></ul></td></tr><tr><td>Telegram</td><td><ul><li>Escriba a @BotFather, envíe /newbot y copie el token</li><li>Envíe un mensaje a su bot, abra https://api.telegram.org/bot&lt;token&gt;/getUpdates y copie el ID del chat</li></ul></td></tr><tr><td>Correo electrónico</td><td><ul><li>Cualquier buzón que permita SMTP, por ejemplo smtp.office365.com, puerto 587 con STARTTLS</li><li>Muchos proveedores piden una contraseña de aplicación</li></ul></td></tr><tr><td>WhatsApp</td><td><ul><li>Usa CallMeBot, una pasarela gratuita para uso personal</li><li>Añada +34 644 66 32 62 a sus contactos y envíele: I allow callmebot to send me messages</li><li>Escriba la clave API de su respuesta y su número con el prefijo del país</li></ul></td></tr></table>
 <p>Tokens, contraseñas y claves se quedan en las Pi y se ven como asteriscos en la página. Cada alerta enviada, y cada fallo al enviarla, figura en el registro de auditoría.</p>
+<h3>Más canales</h3>
+<table><tr><th>Canal</th><th>Cómo configurarlo</th></tr><tr><td>Viber</td><td><ul><li>La API de bots de Viber necesita un bot propio, que Viber aprueba bajo solicitud</li><li>Viber cobra una cuota mensual por los bots creados desde febrero de 2024</li><li>Introduzca el token del bot y su id de usuario de Viber, que el bot recibe cuando le escribe por primera vez</li></ul></td></tr><tr><td>Slack</td><td><ul><li>En Slack, cree una app con Incoming Webhooks para el canal</li><li>Pegue la dirección del webhook, que empieza por https://hooks.slack.com</li></ul></td></tr><tr><td>Microsoft Teams</td><td><ul><li>En el canal, abra Workflows y añada la plantilla Post to a channel when a webhook request is received</li><li>Pegue la dirección que le da</li><li>La alerta llega como tarjeta</li></ul></td></tr><tr><td>Discord</td><td><ul><li>Ajustes del canal, Integraciones, Webhooks, Nuevo webhook</li><li>Pegue su dirección</li></ul></td></tr><tr><td>Gotify</td><td><ul><li>Cree una aplicación en su servidor Gotify</li><li>Introduzca la dirección del servidor y el token de la aplicación</li></ul></td></tr><tr><td>Pushover</td><td>Introduzca su clave de usuario y el token de una aplicación creada en pushover.net</td></tr><tr><td>PagerDuty</td><td><ul><li>Añada a un servicio una integración Events API v2</li><li>Introduzca su clave de integración</li><li>Un problema abre un incidente y su mensaje de vuelta a la normalidad resuelve el mismo incidente</li></ul></td></tr><tr><td>Webhook</td><td><ul><li>Cualquier cosa que acepte un POST JSON, como n8n, Node-RED o un script propio</li><li>El mensaje lleva el título, el texto, la urgencia, el tipo de problema y la hora</li><li>Se puede añadir un token Bearer</li></ul></td></tr><tr><td>Home Assistant</td><td>Envía también cada alerta por MQTT, vea <a href="#integrations">Home Assistant y otros sistemas</a></td></tr></table>
 </section>
-<section class="sec" id="backups"><h2><span class="n">12</span> Copias en más de un lugar</h2>
+<section class="sec" id="integrations"><h2><span class="n">13</span> Home Assistant y otros sistemas</h2>
+<p>Un admin los configura en <b>Integraciones</b> y los guarda en cada Pi.</p>
+<h3>Home Assistant por MQTT</h3>
+<p>Indique el broker, normalmente el complemento Mosquitto de Home Assistant, con su usuario y contraseña, y pulse <b>Probar el broker</b>. Cada Pi aparece entonces sola en Home Assistant como dispositivo, por el descubrimiento MQTT, con estos sensores: DNS responde, tiene la dirección compartida, problema (con los problemas actuales como atributos), temperatura del procesador, tiempo de respuesta DNS, consultas y bloqueadas hoy, parte bloqueada, actualizaciones del sistema pendientes, activa desde, nombres sospechosos hoy y la última alerta. Cada Pi informa cada dos minutos, y sus sensores pasan a no disponibles diez minutos después de su último informe: así aparece allí una Pi caída.</p>
+<p>Marque <b>Enviar las alertas también por MQTT</b> en <b>Alertas</b>, y cada alerta llega también al tema <code>dnspairwatch/&lt;Pi&gt;/alert</code> como JSON, lista para una automatización, por ejemplo hacer parpadear una luz o hablar por un altavoz.</p>
+<h3>Latido</h3>
+<p>Una Pi sin corriente o sin línea no puede enviar una alerta. El <b>latido</b> cubre eso: cada dos minutos, mientras el DNS responda, cada Pi llama a una dirección que usted le da, por ejemplo una comprobación en healthchecks.io o un monitor push en Uptime Kuma. Cuando las llamadas se detienen, ese servicio le avisa. Dé a cada Pi su propia comprobación para saber cuál se detuvo.</p>
+<h3>Monitores de disponibilidad, Prometheus y Grafana</h3>
+<p><code>/api/health</code> responde 200 en cada Pi mientras responda al DNS y su última lectura sea reciente, y 503 si no, sin iniciar sesión. <code>/metrics</code> da las lecturas en formato Prometheus. El repositorio tiene un panel listo para Grafana, <code>contrib/grafana-dashboard.json</code>, y reglas de alerta para Prometheus, <code>contrib/prometheus-rules.yml</code>. El syslog hacia un SIEM se describe en <a href="#audit">El registro de auditoría</a>.</p>
+</section>
+<section class="sec" id="backups"><h2><span class="n">14</span> Copias en más de un lugar</h2>
 <p>Cada Pi guarda sus últimas 14 copias de la configuración en su propio disco. Esa copia muere con el disco, por eso un admin puede añadir hasta seis destinos en <b>Copias de seguridad</b>. Cada copia, la nocturna y <b>Copiar ahora</b>, se copia a cada destino activado, y cada copia se comprueba al llegar. <b>Probar</b> envía un archivo pequeño, lo comprueba y lo borra. Cada destino conserva las copias más recientes de cada Pi, 30 si no elige otra cosa, así que todas las Pi pueden compartir una carpeta.</p>
 <table><tr><th>Destino</th><th>Cómo configurarlo</th></tr><tr><td>Carpeta compartida de NAS (SMB)</td><td><ul><li>Cree en el NAS una carpeta compartida y un usuario que pueda escribir en ella</li><li>Escriba la dirección del NAS, la carpeta compartida, la carpeta, el usuario y la contraseña</li></ul></td></tr><tr><td>Otro equipo (rsync por ssh)</td><td><ul><li>Guarde el destino una vez y vuelva a abrir Copias de seguridad: muestra la clave de cada Pi</li><li>Añada esa línea a <code>~/.ssh/authorized_keys</code> del usuario en ese equipo y pulse Probar</li></ul></td></tr><tr><td>Nube (rclone)</td><td><ul><li>En la Pi: <code>sudo apt install rclone</code>, luego <code>sudo rclone config</code> y cree un remoto</li><li>Para SharePoint u OneDrive elija onedrive, responda No a la configuración automática, ejecute <code>rclone authorize "onedrive"</code> en su ordenador y pegue el resultado</li><li>Google Drive, Dropbox, S3, Backblaze y muchos más funcionan igual</li></ul></td></tr><tr><td>Una carpeta en esta Pi</td><td><ul><li>Una memoria USB o un segundo disco bajo /mnt o /media</li><li>Protege de un archivo dañado, no de perder la Pi</li></ul></td></tr></table>
 <p>Marque <b>Cifrar antes de salir de la Pi</b> para cualquier destino que no controle del todo. La copia se cifra entonces con AES 256 y su frase de contraseña, y solo esa frase la abre:</p>
-<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Guarde la frase de contraseña en un lugar distinto de las Pi.</p>
 </section>
-<section class="sec" id="maint"><h2><span class="n">13</span> Ventana de mantenimiento</h2>
+<section class="sec" id="maint"><h2><span class="n">15</span> Ventana de mantenimiento</h2>
 <p>En <b>Mantenimiento</b> un admin elige un día, una hora y qué actualizaciones se ejecutan entonces: actualizaciones del sistema, Pi-hole, contenedores Docker, firmware de arranque y el propio DNS Pair Watch. Cada ejecución empieza con una copia de la configuración y termina con un reinicio cuando las actualizaciones lo necesitan.</p>
 <p>En cada sede las Pi van una tras otra. Primero las Pi que no sirven la red, la que tiene la dirección compartida al final. Cada Pi siguiente empieza tras la espera configurada, 45 minutos de forma predeterminada, y solo cuando cada Pi anterior terminó en buen estado y responde al DNS. Si no, omite esta ventana y una alerta explica el motivo. Un paso fallido detiene la ejecución de esa Pi. Las sedes no se esperan entre sí. Cada tarjeta muestra cómo fue su última ventana, y cada paso figura en el registro de auditoría.</p>
 </section>
-<section class="sec" id="history"><h2><span class="n">14</span> Historial de ajustes</h2>
+<section class="sec" id="history"><h2><span class="n">16</span> Historial de ajustes</h2>
 <p>Cada cambio guardado en Ajustes, Alertas, Copias de seguridad, Mantenimiento e Integraciones conserva una versión, las últimas 60 en cada Pi. En <b>Historial de ajustes</b> ve quién cambió qué y cuándo, compara cualquier versión con ahora y la restaura. Restaurar guarda antes los ajustes actuales como versión, así que siempre puede volver atrás. <b>Exportar los ajustes</b> los descarga como archivo, e <b>Importar un archivo</b> aplica ese archivo a cada Pi, que es también la forma más rápida de configurar Pi nuevas igual. Contraseñas, tokens y claves nunca salen de las Pi: un archivo exportado lleva asteriscos en su lugar, y restaurar o importar conserva los que están puestos ahora. Los usuarios no forman parte.</p>
 </section>
-<section class="sec" id="failover"><h2><span class="n">15</span> Conmutación con keepalived</h2>
+<section class="sec" id="central"><h2><span class="n">17</span> Vista central</h2>
+<p>La <b>Vista central</b> muestra varias instalaciones una al lado de otra, por ejemplo las casas de su familia o las oficinas que atiende, cada una con sus Pi, si responden al DNS, sus problemas, las consultas al día y la versión.</p>
+<ol><li>En cada instalación que quiera vigilar, inicie sesión como admin, abra <b>Integraciones</b> y pulse <b>Crear un token para una vista central</b>. Copie la dirección y el token que aparecen. El token solo lee un resumen y no puede hacer nada más.</li><li>En su propia instalación, abra <b>Vista central</b>, pulse <b>Añadir una instalación</b>, dé un nombre, la dirección y el token, y pulse <b>Guardar en esta Pi</b>.</li><li>Pulse <b>Preguntarles ahora</b> para verlas enseguida. Desde entonces esta Pi pregunta a cada una cada dos minutos.</li></ol>
+<p>Pregunta esta Pi, no su navegador, así que la página funciona desde cualquier lugar donde llegue a su propio panel. La primera vez que llega a una instalación por HTTPS recuerda su certificado, y se niega a enviar el token a una máquina que después muestre otro. Si cambia los certificados allí a propósito, pulse <b>Olvidar su certificado</b>. Llegue a las instalaciones de otros lugares por una VPN como WireGuard o Tailscale, nunca abriendo un puerto a internet. Se puede enviar una alerta cuando una instalación no responde o una de sus Pi deja de responder al DNS.</p>
+</section>
+<section class="sec" id="failover"><h2><span class="n">18</span> Conmutación con keepalived</h2>
 <p>Con una dirección compartida, su router reparte una sola dirección DNS, y keepalived la mueve a otra Pi cuando la que la tiene falla. DNS Pair Watch puede configurarlo por usted. Ejecute el instalador con <code>DPW_FAILOVER=1</code> en cada Pi de la sede:</p>
-<pre>sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
 <p>Instala keepalived y escribe <code>/etc/keepalived/keepalived.conf</code> a partir de los ajustes. La primera Pi de la sede en los ajustes es la principal. Las demás son de respaldo, en el orden de la lista. Las Pi hablan directamente entre sí, sin multicast. Cada pocos segundos keepalived ejecuta una comprobación que solo considera sana una Pi mientras <code>pihole-FTL</code> funciona y responde a una pregunta DNS. Así una Pi cuyo DNS se detuvo cede la dirección aunque la Pi en sí siga funcionando. La Pi principal recupera la dirección 60 segundos después de volver a estar sana, para que no oscile.</p>
 <div class="box"><p>La seguridad va primero, porque un error deja sin DNS a toda la casa. La configuración se niega a ejecutarse cuando la dirección compartida ya responde en la red y no es una de sus Pi. Nunca sobrescribe una configuración de keepalived que no escribió, salvo que ponga <code>DPW_FAILOVER_REPLACE=1</code>, y entonces guarda una copia al lado. Pruébela en sus Pi y después haga un simulacro de conmutación.</p></div>
 <p>La fila <b>keepalived</b> de cada tarjeta muestra si la Pi tiene la dirección compartida, está en espera o en fallo, y si keepalived lo configuró DNS Pair Watch o usted. <code>install.sh --uninstall</code> quita una configuración que escribió, devuelve la que tenía antes y deja intacta una configuración que no creó. Para ver qué haría la configuración sin cambiar nada:</p>
-<pre>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
 <p>La conmutación de DHCP no forma parte de esto. nebula-sync copia los ajustes de Pi-hole entre las Pi.</p>
 </section>
-<section class="sec" id="proof"><h2><span class="n">16</span> Demostrar la resiliencia</h2>
+<section class="sec" id="proof"><h2><span class="n">19</span> Demostrar la resiliencia</h2>
 <h3>Simulacro de conmutación</h3>
 <p>En la Pi que tiene la dirección compartida, <b>Simulacro de conmutación</b> pausa allí keepalived y mide cuánto tarda otra Pi en responder al DNS en la dirección compartida. Espera cinco segundos para confirmar que el DNS se mantiene, reanuda keepalived y mide la vuelta. keepalived siempre se reanuda, pase lo que pase. La tarjeta muestra el último simulacro. Hágalo una vez al mes: convierte «debería conmutar» en un resultado medido.</p>
 <h3>Informe de disponibilidad</h3>
@@ -10790,11 +11022,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <p>Cada Pi sirve métricas de Prometheus en <code>/metrics</code>: DNS activo, tiempo de resolución, temperatura, dirección compartida, consultas de las últimas 24 horas, copias, nebula-sync y si el registro de auditoría está intacto. En <b>Integraciones</b> un admin crea un token de métricas que Prometheus envía como token Bearer. Allí cada entrada de auditoría puede ir también por syslog (RFC 5424, UDP o TCP) a Wazuh, Splunk, Graylog u otro SIEM, lo que además guarda una copia del registro de auditoría fuera de las Pi.</p>
 <p>Para un monitor de disponibilidad como Uptime Kuma, <code>/api/health</code> responde 200 mientras la Pi responde al DNS y su última lectura tiene menos de diez minutos, y 503 si no. No pide iniciar sesión y no dice nada más.</p>
 </section>
-<section class="sec" id="audit"><h2><span class="n">17</span> El registro de auditoría</h2>
+<section class="sec" id="audit"><h2><span class="n">20</span> El registro de auditoría</h2>
 <p>Cada Pi registra cada inicio de sesión, intento fallido y bloqueo, cada tarea con quién la pidió y cómo terminó, cada cambio de ajustes, usuarios y certificados, cada descarga de copia y cada actualización. Cada entrada lleva el hash de la anterior, así que cambiar, quitar o insertar una entrada rompe la cadena desde ese punto. <b>Registro de auditoría</b> muestra las entradas más recientes con el resultado de esa comprobación, y exporta el registro completo en CSV o líneas JSON. Guarde exportaciones regulares en otro lugar: alguien con todos los derechos en una Pi podría reescribir su cadena, pero no las copias que usted ya tiene.</p>
 <p>Cuando el registro de una Pi supera 10 MB, se comprime en un archivo sellado a su lado y la cadena sigue en un fichero nuevo. La huella de cada archivo y el último eslabón de la cadena se guardan en <code>anchor.json</code>, así la comprobación nota un archivo cambiado o borrado. Las exportaciones y el informe PDF siguen leyendo los archivos, y <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code> recorre además cada archivo línea por línea.</p>
 </section>
-<section class="sec" id="https"><h2><span class="n">18</span> HTTPS y la autoridad de certificación privada</h2>
+<section class="sec" id="https"><h2><span class="n">21</span> HTTPS y la autoridad de certificación privada</h2>
 <p>Sin HTTPS, el panel y su contraseña viajan sin cifrar por su red. En una red privada de confianza es aceptable, y HTTPS es mejor en cuanto otras personas o dispositivos invitados la comparten.</p>
 <p>Marque <b>Usar HTTPS</b> en Ajustes y guarde en cada Pi. Cada Pi crea entonces su propia pequeña autoridad de certificación y firma un certificado para sus propias direcciones y la dirección compartida de su sede. La autoridad solo puede avalar direcciones de sus redes domésticas y los nombres propios de esa Pi, así que ni quien la robara podría falsificar otro sitio. La Pi renueva su certificado un mes antes de que caduque, y los dispositivos que confían en la autoridad aceptan el nuevo sin aviso.</p>
 <h3>Confiar una vez en cada Pi</h3>
@@ -10802,26 +11034,30 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <table><tr><th>Dispositivo</th><th>Pasos</th></tr><tr><td>Mac</td><td><ul><li>Haga doble clic en el archivo, Acceso a Llaveros lo añade</li><li>Haga doble clic en DNS Pair Watch CA, abra Confiar, ponga Al utilizar este certificado en Confiar siempre</li><li>Cierre el navegador y vuelva a abrir el panel</li></ul></td></tr><tr><td>iPhone o iPad</td><td><ul><li>Abra el enlace en Safari y permita la descarga</li><li>Ajustes, General, VPN y gestión de dispositivos, instale el perfil</li><li>Ajustes, General, Información, Ajustes de confianza de certificados, active la confianza total</li></ul></td></tr><tr><td>Windows</td><td><ul><li>Haga doble clic en el archivo, Instalar certificado, Usuario actual</li><li>Colóquelo en Entidades de certificación raíz de confianza</li><li>Reinicie el navegador</li></ul></td></tr></table>
 <p>Después de cambiar la dirección de una Pi, pulse <b>Crear certificados nuevos</b>. Una dirección en la misma red doméstica conserva la misma autoridad. Un certificado solo nombra direcciones que su autoridad puede avalar. Para cubrir direcciones IPv6 con una autoridad creada antes de la versión 30, quite <code>/var/lib/dnspairwatch/tls/ca.pem</code> y <code>ca.key</code> en esa Pi, pulse <b>Crear certificados nuevos</b> y confíe una vez más en la nueva autoridad.</p>
 <p>Para usar su propio certificado, instálelo con <code>DPW_CERT</code> y <code>DPW_KEY</code>. Una Pi que no puede cargar su certificado vuelve al HTTP simple, así que siempre puede llegar a ella.</p>
+<h3>Let's Encrypt para un nombre propio</h3>
+<p>Cuando llega al panel con un nombre propio, como pihole.example.org, cualquier navegador confía en un certificado de Let's Encrypt sin instalar nada. DNS Pair Watch lo obtiene con un registro DNS, así que no hay que abrir ningún puerto a internet. La zona del nombre debe estar en Cloudflare.</p>
+<ol><li>En Cloudflare, cree un token de API con permiso para editar el DNS de esa zona.</li><li>En <b>Ajustes</b>, dé a cada Pi su <b>nombre DNS</b>, active HTTPS y guarde en cada Pi.</li><li>En <b>Let's Encrypt</b>, introduzca el token y, si quiere, un correo para los avisos de caducidad, marque el Subscriber Agreement después de leerlo y pulse <b>Obtener certificados de Let's Encrypt</b>. Pruebe antes el servicio de pruebas si quiere comprobar la configuración sin gastar los límites de Let's Encrypt.</li></ol>
+<p>Cada Pi instala certbot si hace falta, demuestra su nombre y reinicia su panel. Desde entonces ábralo con su nombre. certbot renueva el certificado por sí solo, y llega una alerta si falla una renovación. Las Pi también se comunican entre sí por esos nombres y comprueban los certificados como en cualquier web.</p>
 </section>
-<section class="sec" id="signed"><h2><span class="n">19</span> Versiones firmadas</h2>
+<section class="sec" id="signed"><h2><span class="n">22</span> Versiones firmadas</h2>
 <p>Cada versión lleva una firma, <code>install.sh.sig</code>, hecha con la clave de publicación de DNS Pair Watch. Cada Pi guarda la mitad pública de esa clave, y <b>Actualizar panel</b> y la ventana de mantenimiento solo instalan una descarga cuando su firma coincide. Para comprobar a mano un instalador descargado:</p>
-<pre>echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
 <p>Debe responder Good "dpw-release" signature. La huella de la clave es <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 </section>
-<section class="sec" id="remote"><h2><span class="n">20</span> Verlo fuera de casa</h2>
+<section class="sec" id="remote"><h2><span class="n">23</span> Verlo fuera de casa</h2>
 <p>No abra nunca el puerto del panel a Internet en su router. Use en su lugar un enlace de red privado. Tailscale funciona bien: instálelo en una Pi, anuncie su red doméstica como ruta de subred, apruébela e instale Tailscale en su portátil o teléfono. Una VPN WireGuard en su router hace lo mismo. Las Pi de sedes distintas también necesitan un enlace así entre ellas, para verse y vigilarse.</p>
 <p>Para abrir el panel como aplicación: en Safari en Mac <b>Archivo</b>, <b>Añadir al Dock</b>, en Chrome <b>Enviar, guardar y compartir</b>, <b>Crear acceso directo</b>, <b>Abrir como ventana</b>, en Edge <b>Aplicaciones</b>, <b>Instalar este sitio como una aplicación</b>, y en iPhone <b>Compartir</b>, <b>Añadir a pantalla de inicio</b>.</p>
 </section>
-<section class="sec" id="data"><h2><span class="n">21</span> Sus datos</h2>
-<ul><li>Todo se queda en sus Pi, en <code>/var/lib/dnspairwatch</code>. No se envía nada al autor ni a ningún otro servicio.</li><li>Las mediciones se guardan unos 13 meses, menos de 20 MB por Pi.</li><li>Los recuentos de consultas se leen de la base de datos de Pi-hole sin cambiarla. El servicio web puede leer ese único archivo y nada más de Pi-hole.</li><li>El único tráfico que las Pi crean fuera de su red es una consulta de prueba cada 2 minutos y las pruebas de tres servicios DNS públicos cada 5 minutos. Solo contactan con GitHub cuando actualiza el panel.</li><li>Su navegador pregunta a GitHub, una vez por carga de página, si existe una versión más nueva, sin ninguna información sobre usted o sus Pi.</li></ul>
+<section class="sec" id="data"><h2><span class="n">24</span> Sus datos</h2>
+<ul><li>Todo se queda en sus Pi, en <code>/var/lib/dnspairwatch</code>. No se envía nada al autor ni a ningún otro servicio, salvo lo que usted active: alertas, copias de seguridad en otro lugar, syslog, MQTT, el latido y la vista central.</li><li>Las mediciones se guardan unos 13 meses, menos de 20 MB por Pi.</li><li>Los recuentos de consultas se leen de la base de datos de Pi-hole sin cambiarla. El servicio web puede leer ese único archivo, las listas de bloqueo de Pi-hole para las búsquedas, y nada más de Pi-hole.</li><li>El único tráfico que las Pi crean fuera de su red es una consulta de prueba cada 2 minutos y las pruebas de tres servicios DNS públicos cada 5 minutos. Solo contactan con GitHub cuando actualiza el panel.</li><li>Su navegador pregunta a GitHub, una vez por carga de página, si existe una versión más nueva, sin ninguna información sobre usted o sus Pi.</li></ul>
 </section>
-<section class="sec" id="doctor"><h2><span class="n">22</span> El autodiagnóstico</h2>
+<section class="sec" id="doctor"><h2><span class="n">25</span> El autodiagnóstico</h2>
 <p>En cualquier Pi, ejecute:</p>
-<pre>sudo dnspairwatch-doctor</pre>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
 <p>Revisa todo aquello de lo que depende DNS Pair Watch y dice para cada comprobación ok, WARN o FAIL, con qué hacer. Comprueba los ajustes y si esta Pi figura en ellos, Pi-hole y el DNS local, los servicios del panel, que el panel responde por IPv4 e IPv6, las mediciones y los detalles, el acceso a la base de datos de consultas, el reloj, el certificado, la clave de publicación, los admins y el registro de auditoría, el espacio en disco, el DNS y la versión de cada otra Pi, keepalived, nebula-sync y las copias. No cambia nada. <code>--json</code> da lo mismo para un script, y el código de salida es 1 cuando algo está roto. Ejecútelo tras instalar, tras una actualización y siempre que algo parezca ir mal.</p>
 </section>
-<section class="sec" id="trouble"><h2><span class="n">23</span> Solución de problemas</h2>
+<section class="sec" id="trouble"><h2><span class="n">26</span> Solución de problemas</h2>
 <h3>Una tarjeta dice que una Pi no responde</h3>
 <p>Compruebe que la Pi está encendida y que su dirección en Ajustes es correcta. Por HTTPS, abra el enlace de la tarjeta y acepte el certificado. En la Pi, <code>sudo dnspairwatch-doctor</code> muestra qué falla.</p>
 <h3>Una tarea dice que ninguna otra Pi de esta sede responde</h3>
@@ -10837,26 +11073,358 @@ ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install
 <h3>Una dirección IPv6 no se abre</h3>
 <p>Escríbala entre corchetes en el navegador, por ejemplo <code>http://[fd00::10]:8099</code>. Una dirección de enlace local, que empieza por fe80, no se puede usar.</p>
 </section>
-<section class="sec" id="update"><h2><span class="n">24</span> Actualizar y quitar</h2>
+<section class="sec" id="update"><h2><span class="n">27</span> Actualizar y quitar</h2>
 <p>Para actualizar, pulse <b>Actualizar panel</b> en cada tarjeta cuando salga una versión nueva, o ejecute el nuevo <code>install.sh</code> en cada Pi, una tras otra. Todo lo que configuró se mantiene. Para quitarlo, ejecute <code>sudo bash install.sh --uninstall</code>. Quita los servicios y los programas, y una configuración de keepalived que haya creado. Su historial y sus copias quedan en <code>/var/lib/dnspairwatch</code> hasta que borre esa carpeta.</p>
+<p>Si DNS Pair Watch vino del repositorio apt, <b>Actualizar panel</b> lo actualiza con apt, igual que su habitual <code>sudo apt upgrade</code>.</p>
 </section>
-<section class="sec" id="replace"><h2><span class="n">25</span> Sustituir una Pi</h2>
+<section class="sec" id="replace"><h2><span class="n">28</span> Sustituir una Pi</h2>
 <p>Cuando una Pi se estropea o falla su tarjeta SD o su SSD, las demás Pi de su sitio siguen respondiendo al DNS y el panel la muestra caída. Para poner una sustituta en su lugar:</p>
-<ol><li>Instale Raspberry Pi OS en el nuevo equipo y dele la dirección de la Pi antigua, con una reserva en el router o una dirección fija. Si recibe una dirección nueva, cámbiela después en <b>Ajustes</b> en las demás Pi.</li><li>Instale Pi-hole. Si nebula-sync funciona en la Pi principal, trae las listas, las reglas y los ajustes en su siguiente pasada. Si no, restaure la última copia de Teleporter, que está en <code>/var/lib/dnspairwatch/backups</code> en las demás Pi y en cada lugar indicado en <b>Copias de seguridad</b>.</li><li>Ejecute el instalador con las mismas respuestas y la misma contraseña de admin que en las demás Pi. Los usuarios y el inicio de sesión en dos pasos se guardan en cada Pi, así que créelos de nuevo en <b>Usuarios</b> o copie <code>/var/lib/dnspairwatch/auth/users.json</code> desde otra Pi.</li><li>Si HTTPS está activado, la nueva Pi ha creado una nueva autoridad de certificación. Confíe en ella en sus dispositivos, vea <a href="#https">HTTPS</a>, y ejecute en cada una de las demás Pi <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> para que aprendan la nueva en su siguiente lectura.</li><li>Si DNS Pair Watch configuró keepalived, ejecute el instalador con <code>DPW_FAILOVER=1</code> para que la nueva Pi ocupe su antiguo puesto en el orden.</li><li>Ejecute <code>sudo dnspairwatch-doctor</code> en cada Pi del sitio y después el <b>Simulacro de conmutación</b>.</li></ol>
+<ol><li>Instale Raspberry Pi OS en el nuevo equipo y dele la dirección de la Pi antigua, con una reserva en el router o una dirección fija. Si recibe una dirección nueva, cámbiela después en <b>Ajustes</b> en las demás Pi.</li><li>Instale Pi-hole. Si nebula-sync funciona en la Pi principal, trae las listas, las reglas y los ajustes en su siguiente pasada. Si no, restaure la última copia de Teleporter, que está en <code>/var/lib/dnspairwatch/backups</code> en las demás Pi y en cada lugar indicado en <b>Copias de seguridad</b>.</li><li>Ejecute el instalador con las mismas respuestas y la misma contraseña de admin que en las demás Pi. Después inicie sesión, abra <b>Usuarios</b> y pulse <b>Copiar los usuarios de</b> otra Pi <b>a cada una de las demás</b>, para que la Pi nueva reciba los usuarios, contraseñas e inicio de sesión en dos pasos de las otras.</li><li>Si HTTPS está activado, la nueva Pi ha creado una nueva autoridad de certificación. Confíe en ella en sus dispositivos, vea <a href="#https">HTTPS</a>, y ejecute en cada una de las demás Pi <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> para que aprendan la nueva en su siguiente lectura.</li><li>Si DNS Pair Watch configuró keepalived, ejecute el instalador con <code>DPW_FAILOVER=1</code> para que la nueva Pi ocupe su antiguo puesto en el orden.</li><li>Ejecute <code>sudo dnspairwatch-doctor</code> en cada Pi del sitio y después el <b>Simulacro de conmutación</b>.</li></ol>
 <p>El historial de la Pi antigua se pierde con su tarjeta, salvo que guardara una copia de <code>/var/lib/dnspairwatch</code>. Lo mismo ocurre con su registro de auditoría, salvo que se enviara a un SIEM por syslog, lo que es un buen motivo para activar syslog.</p>
 </section>
-<section class="sec" id="commands"><h2><span class="n">26</span> Referencia de órdenes</h2>
+<section class="sec" id="a11y"><h2><span class="n">29</span> Accesibilidad</h2>
+<p>El panel y esta ayuda apuntan al nivel AA de las WCAG 2.1 y 2.2, el nivel que se pide a los organismos públicos europeos. Cada cambio se comprueba automáticamente con axe-core, en claro y en oscuro y en cada idioma, y la comprobación falla ante cualquier hallazgo. El texto tiene contraste suficiente en ambos temas, cada campo tiene una etiqueta, un anillo visible muestra dónde está el teclado, un enlace arriba del todo lleva directamente al panel, las secciones plegables en el móvil funcionan con el teclado y con un lector de pantalla, el idioma de la página sigue su elección, y el movimiento se detiene cuando su sistema pide menos animaciones. Los gráficos llevan una breve descripción, y sus valores aparecen escritos en la leyenda.</p>
+<p>Una comprobación automática no lo encuentra todo. Si algo le estorba, abra una incidencia en GitHub y diga qué usa, por ejemplo VoiceOver en un iPhone.</p>
+</section>
+<section class="sec" id="commands"><h2><span class="n">30</span> Referencia de órdenes</h2>
 <table><tr><th>Orden</th><th>Qué hace</th></tr><tr><td><code>sudo dnspairwatch-doctor</code></td><td>El autodiagnóstico</td></tr><tr><td><code>sudo bash install.sh</code></td><td>Instala o actualiza</td></tr><tr><td><code>sudo bash install.sh --uninstall</code></td><td>Quita DNS Pair Watch</td></tr><tr><td><code>sudo /usr/local/bin/dnspairwatch-collect</code></td><td>Toma una medición ahora</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</code></td><td>Muestra qué haría la configuración de la conmutación</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code></td><td>Comprueba todo el registro de auditoría, archivos incluidos</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</code></td><td>Levanta todos los bloqueos de inicio de sesión</td></tr><tr><td><code>systemctl status dnspairwatch-web</code></td><td>Muestra si el panel está en marcha</td></tr></table>
 </section>
-<section class="sec" id="glossary"><h2><span class="n">27</span> Glosario</h2>
+<section class="sec" id="glossary"><h2><span class="n">31</span> Glosario</h2>
 <table><tr><th>Palabra</th><th>Significado</th></tr><tr><td>Sede</td><td>Un lugar cuyas Pi sirven a los mismos dispositivos y se cubren entre sí.</td></tr><tr><td>Dirección compartida</td><td>La dirección que el router reparte como servidor DNS, en manos de una sola Pi de la sede cada vez.</td></tr><tr><td>keepalived</td><td>El programa que mueve la dirección compartida entre las Pi.</td></tr><tr><td>Conmutación</td><td>El paso de la dirección compartida a otra Pi cuando la que la tiene falla.</td></tr><tr><td>nebula-sync</td><td>Una herramienta aparte que copia los ajustes de Pi-hole de una Pi a las demás.</td></tr><tr><td>Gravity</td><td>La base de datos de dominios bloqueados de Pi-hole, reconstruida a partir de las listas de bloqueo.</td></tr><tr><td>Teleporter</td><td>La copia de la configuración propia de Pi-hole.</td></tr><tr><td>Registro de auditoría</td><td>El registro de todo lo hecho en una Pi, cada entrada ligada a la anterior.</td></tr></table>
 </section>
-<section class="sec" id="licence"><h2><span class="n">28</span> Licencia y apoyo</h2>
+<section class="sec" id="licence"><h2><span class="n">32</span> Licencia y apoyo</h2>
 <p>DNS Pair Watch es © 2026 John Zeppos y se publica con licencia MIT. Puede usarlo, copiarlo, cambiarlo y compartirlo, también con fines comerciales, siempre que el aviso de copyright y la licencia lo acompañen. Se ofrece sin ninguna garantía. Se escribió con ayuda de IA según el diseño y bajo la dirección de John Zeppos.</p>
 <p>Pi-hole es una marca registrada de Pi-hole LLC. Este proyecto no está afiliado a Pi-hole LLC ni respaldado por ella. Si DNS Pair Watch le resulta útil, piense en apoyar también a Pi-hole.</p>
 <p>Las preguntas, ideas e informes de errores son bienvenidos en la <a href="https://github.com/JZep2025/DNS-Pair-Watch" target="_blank" rel="noopener">página del proyecto en GitHub</a>. Puede apoyar el trabajo futuro en <a href="https://buymeacoffee.com/jzeppos" target="_blank" rel="noopener">buymeacoffee.com/jzeppos</a>.</p>
 </section>
 <div class="empty" id="empty">Ninguna sección coincide</div>
+<div class="foot">DNS Pair Watch for Pi-hole · © 2026 John Zeppos · MIT licence</div>
+</main>
+</div>
+<script src="help.js"></script>
+</body>
+</html>
+DPW_WWW
+cat > "$D/www/help.el.html" <<'DPW_WWW'
+<!DOCTYPE html>
+<!-- DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+     Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+     Made by help/build_help.py from help/el.md, edit that file and run build.py. -->
+<html lang="el">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Βοήθεια, DNS Pair Watch</title>
+<link rel="icon" href="favicon.ico?v=15" sizes="any">
+<link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
+<link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
+<style>
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
+  }
+  * { box-sizing: border-box; }
+  html { scroll-padding-top: 16px; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 15px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .layout { display: grid; grid-template-columns: 280px minmax(0, 1fr); max-width: 1240px; margin: 0 auto; }
+  aside { position: sticky; top: 0; height: 100vh; overflow-y: auto; padding: 24px 18px; border-right: 1px solid var(--line); background: var(--card); }
+  main { padding: 28px 32px 60px; min-width: 0; }
+  h1 { font-size: 20px; margin: 0; font-weight: 600; }
+  h1 .for { display: block; font-weight: 400; color: var(--muted); font-size: 14px; }
+  .sub { color: var(--muted); font-size: 13px; margin: 4px 0 14px; }
+  .tools { display: flex; gap: 6px; flex-wrap: wrap; margin: 0 0 14px; }
+  .tools a, .tools button, .tools select { border: 1px solid var(--line); background: var(--card); color: var(--text); border-radius: 6px; padding: 4px 9px; font: inherit; font-size: 13px; text-decoration: none; cursor: pointer; }
+  #q { width: 100%; border: 1px solid var(--line); background: var(--bg); color: var(--text); border-radius: 6px; padding: 7px 9px; font: inherit; font-size: 14px; margin-bottom: 12px; }
+  nav ol { list-style: none; margin: 0; padding: 0; font-size: 13.5px; }
+  nav li a { display: block; padding: 3px 6px; border-radius: 5px; color: var(--text); text-decoration: none; }
+  nav li a:hover, nav li a.on { background: var(--bg); color: var(--link); }
+  nav li.part { color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; margin: 14px 0 4px 6px; }
+  nav li.hidden { display: none; }
+  .sec { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 6px 26px 14px; margin: 0 0 16px; }
+  .sec.hidden { display: none; }
+  h2 { font-size: 19px; margin: 16px 0 8px; }
+  h2 .n { color: var(--muted); font-weight: 500; margin-right: 4px; }
+  h3 { font-size: 15px; margin: 20px 0 4px; }
+  p, li { max-width: 76ch; }
+  a { color: var(--link); }
+  code, pre { font: 13px/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; background: var(--code); border-radius: 5px; }
+  code { padding: 1px 5px; overflow-wrap: anywhere; }
+  pre { padding: 10px 12px; overflow-x: auto; white-space: pre; }
+  table { border-collapse: collapse; width: 100%; font-size: 14px; margin: 8px 0 12px; }
+  th, td { text-align: left; vertical-align: top; padding: 7px 8px; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; }
+  td ul, th ul { margin: 0; padding-left: 18px; }
+  .box { border-left: 3px solid var(--link); background: var(--bg); border-radius: 0 8px 8px 0; padding: 4px 14px; margin: 12px 0; }
+  mark { background: var(--mark); color: inherit; border-radius: 2px; }
+  .empty { color: var(--muted); display: none; }
+  .foot { color: var(--muted); font-size: 13px; margin-top: 30px; }
+  .menu { display: none; }
+  @media (max-width: 900px) {
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    aside { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--line); padding: 16px; }
+    nav { display: none; }
+    aside.open nav { display: block; }
+    .menu { display: inline-block; }
+    main { padding: 16px 12px 40px; }
+    .sec { padding: 4px 14px 10px; }
+    table { display: block; overflow-x: auto; }
+  }
+  @media print {
+    aside, .tools, #q { display: none !important; }
+    .layout { display: block; }
+    body { background: #fff; color: #000; font-size: 11pt; }
+    .sec { border: 0; padding: 0; break-inside: auto; }
+    .sec.hidden { display: block; }
+    h2 { break-after: avoid; }
+    a { color: #000; }
+    pre, table { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+<div class="layout">
+<aside id="side">
+  <h1>DNS Pair Watch<span class="for">για Pi-hole</span></h1>
+  <div class="sub" id="ver">Βοήθεια και οδηγός χρήσης</div>
+  <div class="tools">
+    <a href="index.html">Πίσω στον πίνακα</a>
+    <select id="lang" aria-label="Language"><option value="help.html">English</option><option value="help.de.html">Deutsch</option><option value="help.fr.html">Français</option><option value="help.it.html">Italiano</option><option value="help.es.html">Español</option><option value="help.el.html" selected>Ελληνικά</option></select>
+    <button type="button" id="print">Εκτύπωση</button>
+    <button type="button" class="menu" id="menu">Περιεχόμενα</button>
+  </div>
+  <input type="search" id="q" placeholder="Αναζήτηση στη βοήθεια" aria-label="Αναζήτηση στη βοήθεια" autocomplete="off">
+  <nav aria-label="Περιεχόμενα"><ol id="toc"><li class="part">Ξεκινώντας</li><li><a href="#what">1. Τι είναι το DNS Pair Watch</a></li><li><a href="#need">2. Τι χρειάζεστε</a></li><li><a href="#install">3. Εγκατάσταση</a></li><li><a href="#first">4. Πρώτα βήματα μετά την εγκατάσταση</a></li><li class="part">Καθημερινή χρήση</li><li><a href="#read">5. Διαβάζοντας τον πίνακα</a></li><li><a href="#tasks">6. Εργασίες και οι δικλίδες τους</a></li><li><a href="#lookup">7. Αναζήτηση, άδεια και αποκλεισμός ονόματος</a></li><li><a href="#threats">8. Ύποπτη κίνηση</a></li><li><a href="#language">9. Γλώσσα και χρώματα</a></li><li class="part">Διαχείριση</li><li><a href="#settings">10. Ρυθμίσεις</a></li><li><a href="#users">11. Χρήστες, ρόλοι και σύνδεση δύο παραγόντων</a></li><li><a href="#alerts">12. Ειδοποιήσεις</a></li><li><a href="#integrations">13. Home Assistant και άλλα συστήματα</a></li><li><a href="#backups">14. Αντίγραφα ασφαλείας σε περισσότερα από ένα μέρη</a></li><li><a href="#maint">15. Παράθυρο συντήρησης</a></li><li><a href="#history">16. Ιστορικό ρυθμίσεων</a></li><li><a href="#central">17. Κεντρική προβολή</a></li><li class="part">Ανθεκτικότητα και αποδείξεις</li><li><a href="#failover">18. Εναλλαγή με keepalived</a></li><li><a href="#proof">19. Απόδειξη ανθεκτικότητας</a></li><li><a href="#audit">20. Το αρχείο ελέγχου</a></li><li class="part">Ασφάλεια</li><li><a href="#https">21. HTTPS και η ιδιωτική αρχή πιστοποίησης</a></li><li><a href="#signed">22. Υπογεγραμμένες εκδόσεις</a></li><li><a href="#remote">23. Πρόσβαση μακριά από το σπίτι</a></li><li><a href="#data">24. Τα δεδομένα σας</a></li><li class="part">Αναφορά</li><li><a href="#doctor">25. Ο αυτοέλεγχος</a></li><li><a href="#trouble">26. Αντιμετώπιση προβλημάτων</a></li><li><a href="#update">27. Ενημέρωση και αφαίρεση</a></li><li><a href="#replace">28. Αντικατάσταση ενός Pi</a></li><li><a href="#a11y">29. Προσβασιμότητα</a></li><li><a href="#commands">30. Αναφορά εντολών</a></li><li><a href="#glossary">31. Γλωσσάρι</a></li><li><a href="#licence">32. Άδεια και υποστήριξη</a></li></ol></nav>
+</aside>
+<main id="main" data-empty="Καμία ενότητα δεν ταιριάζει">
+<section class="sec" id="what"><h2><span class="n">1</span> Τι είναι το DNS Pair Watch</h2>
+<p>Το DNS Pair Watch είναι ένας πίνακας ελέγχου για όσους τρέχουν το Pi-hole σε περισσότερα από ένα μηχανήματα, ώστε το DNS να συνεχίζει να λειτουργεί όταν ένα από αυτά σταματήσει. Οι περισσότεροι έχουν ένα ζευγάρι στο σπίτι, ένα κύριο Pi και ένα εφεδρικό. Κάποιοι έχουν τρία ή περισσότερα, ή Pi σε διάφορα μέρη, όπως ένα σπίτι και ένα γραφείο. Το DNS Pair Watch τρέχει σε καθένα από αυτά και τα δείχνει δίπλα δίπλα, ώστε να βλέπετε με μια ματιά αν το καθένα απαντά, αν όλα αποκλείουν τα ίδια, πόσο ζεσταίνονται και αν χρειάζονται ενημερώσεις.</p>
+<p>Κάνει επίσης για εσάς τη ρουτίνα, ένα Pi κάθε φορά και μόνο ενώ ένα άλλο Pi απαντά DNS: ενημέρωση των λιστών αποκλεισμού, αναβάθμιση του Pi-hole, εγκατάσταση ενημερώσεων συστήματος, επανεκκινήσεις, αντίγραφα ασφαλείας και αντιγραφή τους αλλού. Και σας δίνει την απόδειξη ότι το DNS σας αντέχει: μια άσκηση εναλλαγής που μετρά την παράδοση, μια μηνιαία αναφορά διαθεσιμότητας και ένα αρχείο ελέγχου που δείχνει ποιος έκανε τι.</p>
+<p>Είναι ανεξάρτητο έργο. Δεν το φτιάχνει, δεν το υποστηρίζει και δεν το εγκρίνει η Pi-hole LLC, και λειτουργεί δίπλα στο Pi-hole χωρίς να αλλάζει τον τρόπο που δουλεύει το Pi-hole.</p>
+<h3>Πώς λειτουργεί</h3>
+<p>Κάθε Pi τρέχει το δικό του αντίγραφο, και κάθε αντίγραφο μετρά μόνο τον εαυτό του. Η σελίδα που ανοίγετε ζητά από κάθε Pi τις μετρήσεις του και τις συνθέτει. Γι' αυτό μπορείτε να ανοίξετε τον πίνακα από οποιοδήποτε Pi, ή από την κοινή διεύθυνση, και να τα βλέπετε όλα.</p>
+<table><tr><th>Μέρος</th><th>Τι κάνει</th></tr><tr><td>Δειγματολήπτης</td><td>Κάθε 2 λεπτά καταγράφει θερμοκρασία, μια δοκιμαστική αναζήτηση, περιορισμό επιδόσεων, ενημερώσεις σε αναμονή, ανεμιστήρα, τροφοδοσία και αν το Pi κρατά την κοινή διεύθυνση.</td></tr><tr><td>Λεπτομέρειες</td><td>Κάθε 5 λεπτά καταγράφει το υλικό, τις εκδόσεις, τους διακομιστές DNS, τις λίστες αποκλεισμού, την υγεία της αποθήκευσης, το keepalived και το nebula-sync, και δοκιμάζει τρεις δημόσιες υπηρεσίες DNS (Quad9, Google και Cloudflare).</td></tr><tr><td>Διακομιστής web</td><td>Σερβίρει τη σελίδα και το ιστορικό στη θύρα 8099, μέσω IPv4 και IPv6. Τρέχει ως ο χρήστης χωρίς δικαιώματα <code>nobody</code>.</td></tr><tr><td>Εκτελεστές εργασιών</td><td>Μικρές υπηρεσίες συστήματος που εκτελούν τις εργασίες που ξεκινάτε από τη σελίδα, αφού ο διακομιστής web ελέγξει ότι επιτρέπεται.</td></tr><tr><td>Νυχτερινό αντίγραφο</td><td>Ένα αντίγραφο Teleporter των ρυθμίσεων του Pi-hole στις 03:30, που κρατιέται στο Pi και αντιγράφεται στους προορισμούς που επιλέγετε.</td></tr></table>
+<p>Ο διακομιστής web δεν εκτελεί ποτέ τίποτα ως διαχειριστής. Αφήνει ένα αίτημα σε έναν φάκελο, και μια υπηρεσία συστήματος που ξεκινά μόνο γι' αυτόν τον σκοπό το παραλαμβάνει. Το μέρος που βλέπει προς το δίκτυο μένει όσο πιο μικρό και αδύναμο γίνεται.</p>
+</section>
+<section class="sec" id="need"><h2><span class="n">2</span> Τι χρειάζεστε</h2>
+<ul><li>Δύο ή περισσότερα μηχανήματα με Pi-hole έκδοση 6, έως οκτώ. Λειτουργεί και με ένα μηχάνημα, αλλά τότε τίποτα δεν μπορεί να το αντικαταστήσει.</li><li>Raspberry Pi OS, Debian ή Ubuntu σε έκδοση που παίρνει ακόμη ενημερώσεις, με systemd και Python 3.9 ή νεότερη. Το Pi-hole τρέχει και σε συστήματα όπως το Fedora ή το Alpine, που το DNS Pair Watch δεν υποστηρίζει.</li><li>Το Pi-hole εγκατεστημένο απευθείας ή σε container Docker. Ο εγκαταστάτης βρίσκει το container, ή το ορίζετε με <code>DPW_PIHOLE_CONTAINER</code>.</li><li>Μια σταθερή διεύθυνση για κάθε Pi, IPv4 ή IPv6.</li><li>Προαιρετικά πρόσθετα που δείχνει ο πίνακας όταν τα βρίσκει: κοινή διεύθυνση με keepalived, nebula-sync για αντιγραφή ρυθμίσεων ανάμεσα στα Pi, dnscrypt-proxy για κρυπτογραφημένο DNS, SSD NVMe και ανεμιστήρας. Μια γραμμή για κάτι που δεν έχετε δείχνει μια παύλα.</li></ul>
+<h3>Υλικό</h3>
+<table><tr><th>Μέρος</th><th>Ελάχιστο</th><th>Προτεινόμενο</th></tr><tr><td>Πλακέτα</td><td>Raspberry Pi 3 B ή Zero 2 W, ή οποιοδήποτε μηχάνημα 64 bit με Debian ή Ubuntu</td><td>Raspberry Pi 4 με 2 GB ή περισσότερα, ή Raspberry Pi 5</td></tr><tr><td>Μνήμη</td><td>1 GB</td><td>2 GB, και 4 GB για δίκτυο γραφείου ή για Κεντρική προβολή πολλών εγκαταστάσεων</td></tr><tr><td>Αποθήκευση</td><td>κάρτα SD 8 GB με 4 GB ελεύθερα</td><td>SSD NVMe ή USB, ή κάρτα SD A2 υψηλής αντοχής 32 GB</td></tr><tr><td>Δίκτυο</td><td>Wi-Fi</td><td>Ethernet με καλώδιο</td></tr><tr><td>Τροφοδοσία</td><td>το επίσημο τροφοδοτικό</td><td>το επίσημο τροφοδοτικό, κάθε Pi στη δική του πρίζα, και ένα μικρό UPS για τον router και ένα Pi</td></tr></table>
+<p>Το ίδιο το DNS Pair Watch είναι ελαφρύ: η υπηρεσία web χρησιμοποιεί περίπου 30 MB μνήμης, μια μέτρηση κοστίζει λίγα δευτερόλεπτα επεξεργαστή κάθε δύο λεπτά, και το ιστορικό, τα αντίγραφα και το αρχείο ελέγχου μένουν πολύ κάτω από 300 MB σε ένα έτος. Το Pi-hole μόνο του ζητά 512 MB μνήμης και 2 GB ελεύθερου χώρου. Το πιο βαρύ κομμάτι είναι ο έλεγχος για ύποπτη κίνηση, που διαβάζει τα ερωτήματα μιας ημέρας κάθε δέκα λεπτά. Με 200.000 ερωτήματα την ημέρα χρειάστηκε περίπου 4 δευτερόλεπτα σε ένα μικρό μηχάνημα x86, οπότε σε ένα Pi 3 υπολογίστε αρκετές φορές περισσότερο και για πολυσύχναστο δίκτυο προτιμήστε Pi 4 ή Pi 5.</p>
+<p>Κάποιες μετρήσεις υπάρχουν μόνο σε κάποιο υλικό. Ένα Pi 5 μετρά την τάση εισόδου και την κατανάλωσή του, ένα Pi 4 δεν μπορεί. Οι κάρτες SD δεν έχουν αισθητήρα θερμοκρασίας.</p>
+</section>
+<section class="sec" id="install"><h2><span class="n">3</span> Εγκατάσταση</h2>
+<p>Αντιγράψτε το <code>install.sh</code> σε κάθε Pi και τρέξτε το εκεί. Ρωτά τις διευθύνσεις των δύο πρώτων Pi και την κοινή διεύθυνση. Δώστε τις ίδιες απαντήσεις και τον ίδιο κωδικό admin σε κάθε Pi.</p>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<p>Μπορείτε να απαντήσετε σε όλα από πριν, κάτι που ταιριάζει σε script ή σε δεύτερη εκτέλεση:</p>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+     DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
+     DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
+     DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
+<table><tr><th>Επιλογή</th><th>Σημασία</th></tr><tr><td><code>DPW_ADMIN</code></td><td>Το όνομα χρήστη του πρώτου admin, admin αν δεν επιλέξετε άλλο.</td></tr><tr><td><code>DPW_PASSWORD</code></td><td>Ο κωδικός αυτού του admin, τουλάχιστον 8 χαρακτήρες. Χωρίς αυτόν, η πρώτη εγκατάσταση τον ζητά.</td></tr><tr><td><code>DPW_PI1_*</code>, <code>DPW_PI2_*</code></td><td>Όνομα, ρόλος και διεύθυνση του πρώτου και του δεύτερου Pi. Προσθέστε άλλα Pi αργότερα στις Ρυθμίσεις.</td></tr><tr><td><code>DPW_SHARED_IP</code></td><td>Η κοινή διεύθυνση της πρώτης τοποθεσίας, ή παραλείψτε την αν δεν χρησιμοποιείτε.</td></tr><tr><td><code>DPW_PORT</code></td><td>Η θύρα, 8099 αν δεν επιλέξετε άλλη.</td></tr><tr><td><code>DPW_HTTPS=1</code></td><td>Ξεκινά με ενεργό το HTTPS.</td></tr><tr><td><code>DPW_CERT</code>, <code>DPW_KEY</code></td><td>Δικό σας πιστοποιητικό και κλειδί, αντί για ένα που φτιάχνει το Pi.</td></tr><tr><td><code>DPW_FAILOVER=1</code></td><td>Ρυθμίζει επίσης εναλλαγή με keepalived, δείτε <a href="#failover">Εναλλαγή με keepalived</a>.</td></tr><tr><td><code>DPW_FAILOVER_REPLACE=1</code></td><td>Αντικαθιστά μια ρύθμιση keepalived που φτιάξατε μόνοι σας. Κρατιέται αντίγραφό της.</td></tr><tr><td><code>DPW_LOG2RAM=1</code></td><td>Κρατά τα αρχεία καταγραφής του συστήματος στη μνήμη για να γλιτώνει την κάρτα SD. Χρειάζεται επανεκκίνηση μετά.</td></tr><tr><td><code>DPW_PIHOLE_CONTAINER</code></td><td>Το container Docker όπου τρέχει το Pi-hole, όταν ο εγκαταστάτης δεν πρέπει να το ψάξει.</td></tr><tr><td><code>DPW_PIN</code></td><td>Το κοινό PIN της έκδοσης 22 και παλαιότερων, που γίνεται ακόμη δεκτό ως κωδικός admin.</td></tr></table>
+<p>Όταν τελειώσει, ο εγκαταστάτης τυπώνει τη διεύθυνση του πίνακα, για παράδειγμα <code>http://192.168.1.10:8099</code>. Αν τον τρέξετε ξανά, κρατά ρυθμίσεις, χρήστες, αρχείο ελέγχου, ιστορικό και αντίγραφα.</p>
+<h3>Περισσότερα από δύο Pi, και περισσότερα από ένα μέρη</h3>
+<p>Εγκαταστήστε το DNS Pair Watch σε κάθε Pi με τον ίδιο κωδικό admin. Μετά ανοίξτε τις <b>Ρυθμίσεις</b>, πατήστε <b>Προσθήκη Pi</b> για κάθε επιπλέον Pi, δώστε του τη διεύθυνση και την τοποθεσία του, και αποθηκεύστε σε κάθε Pi. Αποσυνδεθείτε και συνδεθείτε ξανά ώστε να είστε συνδεδεμένος και στα νέα Pi, και αποθηκεύστε άλλη μία φορά για να πάρουν τις ίδιες ρυθμίσεις.</p>
+<p>Τοποθεσία είναι ένα μέρος του οποίου τα Pi εξυπηρετούν τις ίδιες συσκευές, συνήθως ένα σπίτι ή ένα γραφείο. Τα Pi της ίδιας τοποθεσίας καλύπτουν το ένα το άλλο: μια εργασία που διακόπτει το DNS σε ένα από αυτά ξεκινά μόνο ενώ ένα άλλο Pi της τοποθεσίας απαντά. Κάθε τοποθεσία μπορεί να έχει τη δική της κοινή διεύθυνση.</p>
+<h3>Εγκατάσταση από το αποθετήριο apt</h3>
+<p>Το DNS Pair Watch υπάρχει και ως πακέτο Debian σε υπογεγραμμένο αποθετήριο apt. Οι ενημερώσεις έρχονται τότε με τις κανονικές ενημερώσεις συστήματος, και το apt ελέγχει την υπογραφή κάθε πακέτου.</p>
+<pre tabindex="0">curl -fsSL https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt/dnspairwatch-archive-keyring.gpg | sudo tee /usr/share/keyrings/dnspairwatch.gpg &gt; /dev/null
+echo &quot;deb [signed-by=/usr/share/keyrings/dnspairwatch.gpg] https://raw.githubusercontent.com/JZep2025/DNS-Pair-Watch/apt ./&quot; | sudo tee /etc/apt/sources.list.d/dnspairwatch.list
+sudo apt update &amp;&amp; sudo apt install dnspairwatch
+sudo dnspairwatch-setup</pre>
+<p>Το <code>dnspairwatch-setup</code> κάνει τις ίδιες ερωτήσεις με το <code>install.sh</code> και δέχεται τις ίδιες επιλογές. Ένα Pi που τρέχει ήδη το DNS Pair Watch ενημερώνεται επί τόπου όταν φτάσει το πακέτο. Το αποθετήριο περιέχει ακριβώς τον εγκαταστάτη που υπέγραψε το κλειδί εκδόσεων, άρα και οι δύο δρόμοι εγκαθιστούν το ίδιο. Το <code>sudo apt remove dnspairwatch</code> το αφαιρεί και κρατά το ιστορικό σας, το <code>sudo apt purge dnspairwatch</code> σβήνει και αυτό.</p>
+</section>
+<section class="sec" id="first"><h2><span class="n">4</span> Πρώτα βήματα μετά την εγκατάσταση</h2>
+<ol><li>Ανοίξτε τον πίνακα και πατήστε <b>Σύνδεση</b> στο μενού αριστερά. Μετά από ενημέρωση από την έκδοση 22 ή παλαιότερη, συνδεθείτε ως admin με το παλιό PIN και επιλέξτε κωδικό.</li><li>Ανοίξτε τις <b>Ρυθμίσεις</b>, ελέγξτε ονόματα, ρόλους, διευθύνσεις και τοποθεσίες, και αποθηκεύστε σε κάθε Pi.</li><li>Στο <b>Ο λογαριασμός μου</b>, ενεργοποιήστε τη σύνδεση δύο παραγόντων.</li><li>Αν χρησιμοποιείτε HTTPS, εμπιστευτείτε μία φορά την αρχή πιστοποίησης κάθε Pi σε κάθε συσκευή, δείτε <a href="#https">HTTPS</a>.</li><li>Στις <b>Ειδοποιήσεις</b>, ρυθμίστε τουλάχιστον ένα κανάλι και στείλτε δοκιμή.</li><li>Στα <b>Αντίγραφα ασφαλείας</b>, προσθέστε έναν προορισμό που δεν είναι ο δίσκος του ίδιου του Pi.</li><li>Σε κάθε Pi, τρέξτε τον αυτοέλεγχο: <code>sudo dnspairwatch-doctor</code>. Πρέπει να τελειώνει χωρίς τίποτα χαλασμένο.</li></ol>
+</section>
+<section class="sec" id="read"><h2><span class="n">5</span> Διαβάζοντας τον πίνακα</h2>
+<h3>Το μενού αριστερά</h3>
+<p>Πάνω πάνω: το όνομα, η έκδοση και η ημερομηνία της, μετά κάθε Pi με τον χρόνο λειτουργίας του, αν οι λίστες τους είναι ίδιες και πότε έτρεξε τελευταία φορά το nebula-sync. Από κάτω, οι λειτουργίες, η γλώσσα και το χρωματικό θέμα. Στο τηλέφωνο το μενού διπλώνει στο κουμπί <b>Μενού</b>.</p>
+<h3>Το πάνω πλαίσιο</h3>
+<p>Το <b>Εξυπηρετεί το δίκτυο</b> δείχνει, για κάθε τοποθεσία, ποιο Pi κρατά την κοινή διεύθυνση. Προειδοποιεί όταν πολλά Pi τη διεκδικούν ή όταν κανένα. Το <b>Ρυθμίσεις σε κάθε Pi</b> συγκρίνει λίστες αποκλεισμού, κανόνες άδειας και αποκλεισμού, ομάδες, τοπικές εγγραφές DNS και διακομιστές DNS όλων των Pi. Όταν διαφέρουν, το <b>δείξε τι</b> απαριθμεί κάθε εγγραφή που έχουν μόνο κάποια Pi. Το <b>Εργαλείο συγχρονισμού</b> δείχνει πότε αντέγραψε τελευταία φορά τις ρυθμίσεις το nebula-sync.</p>
+<h3>Οι κάρτες</h3>
+<p>Κάθε Pi έχει μια κάρτα, και όλες οι κάρτες δείχνουν τις ίδιες γραμμές με την ίδια σειρά, ώστε να διαβάζετε οριζόντια. Με περισσότερες από μία τοποθεσίες, οι κάρτες ομαδοποιούνται κάτω από το όνομα της τοποθεσίας τους. Η κουκκίδα δίπλα στο όνομα είναι πράσινη όταν απαντά το DNS, κόκκινη όταν δεν απαντά και γκρίζα όταν το Pi δεν είναι προσβάσιμο ή δεν έχει στείλει τίποτα για 5 λεπτά.</p>
+<table><tr><th>Ενότητα</th><th>Τι βλέπετε</th></tr><tr><td>Κατάσταση</td><td><ul><li>Αν απαντά το DNS, και το ποσοστό των ελέγχων που απαντήθηκαν στην περίοδο</li><li>Η τελευταία άσκηση εναλλαγής και η κατάσταση του keepalived</li><li>Χρόνος αναζήτησης, χρόνος λειτουργίας και η τελευταία μέτρηση</li></ul></td></tr><tr><td>Ενημερώσεις</td><td><ul><li>Εκδόσεις Pi-hole και αναβαθμίσεις σε αναμονή</li><li>nebula-sync, πακέτα συστήματος και containers Docker</li><li>Το παράθυρο συντήρησης, η τελευταία εργασία και τα κουμπιά εργασιών</li></ul></td></tr><tr><td>Θερμοκρασίες, Τροφοδοσία και ψύξη</td><td><ul><li>Θερμοκρασία επεξεργαστή και SSD, περιορισμός επιδόσεων</li><li>Ανεμιστήρας, τάση εισόδου και κατανάλωση σε Pi 5, ενέργεια που καταναλώθηκε</li></ul></td></tr><tr><td>Δίκτυο, διακομιστές DNS</td><td><ul><li>Σύνδεση Ethernet και πηγή τροφοδοσίας</li><li>Πού στέλνει το Pi-hole τις ερωτήσεις του</li><li>dnscrypt-proxy με κάθε κρυπτογραφημένο διακομιστή, τον χρόνο απάντησής του και τον ταχύτερο</li></ul></td></tr><tr><td>Λίστες αποκλεισμού, Ερωτήματα</td><td><ul><li>Αποκλεισμένα domain και η τελευταία ενημέρωση gravity</li><li>Ερωτήματα και το αποκλεισμένο ποσοστό στην περίοδο, μετρημένα ζωντανά κάθε 15 δευτερόλεπτα</li><li>Τα πιο αποκλεισμένα domain και οι πιο πολυάσχολες συσκευές</li></ul></td></tr><tr><td>Υγεία αποθήκευσης, Αντίγραφα</td><td><ul><li>Εγγραφές και σφάλματα κάρτας SD, φθορά και σφάλματα SSD</li><li>Το τελευταίο αντίγραφο ρυθμίσεων, πού αντιγράφηκε, λήψη και αντίγραφο τώρα</li></ul></td></tr><tr><td>Υλικό, Περιφερειακά</td><td><ul><li>Μοντέλο, πλακέτα, επεξεργαστής, μνήμη, firmware, αποθήκευση και λειτουργικό</li><li>Συσκευές USB και PCIe, HAT, οθόνες, κάμερες, Wi-Fi, Bluetooth και θύρες δικτύου</li></ul></td></tr></table>
+<h3>Στο τηλέφωνο</h3>
+<p>Σε στενή οθόνη η σελίδα ξεκινά με μία γραμμή ανά Pi: την κουκκίδα, αν απαντά το DNS, τη θερμοκρασία και αν περιμένουν ενημερώσεις. Πατήστε μια γραμμή για να πάτε στην κάρτα της. Οι ενότητες των καρτών είναι διπλωμένες κάτω από τους τίτλους τους, πατήστε έναν τίτλο για να ανοίξει ή να κλείσει. Η σελίδα θυμάται ποιες ενότητες ανοίξατε. Τα κουμπιά περιόδου βρίσκονται σε μία σειρά που κυλά οριζόντια.</p>
+<h3>Διαγράμματα</h3>
+<p>Επιλέξτε περίοδο πάνω, από 6 ώρες μέχρι ένα έτος, ή διαλέξτε δικές σας ημερομηνίες. Οι περίοδοι μεγαλύτερες από 8 ημέρες δείχνουν ωριαίους μέσους όρους, και η μεγαλύτερη τιμή σε κάθε υπόμνημα είναι πάντα η πραγματική κορυφή. Περάστε τον δείκτη πάνω από ένα διάγραμμα για να διαβάσετε ακριβείς τιμές.</p>
+<ul><li>Το <b>Ερωτήματα στον χρόνο</b> δείχνει τα ερωτήματα όλων των Pi μαζί ανά ώρα, ή ανά ημέρα για μεγαλύτερες περιόδους, με το αποκλεισμένο μέρος.</li><li>Το <b>Θερμοκρασία</b> δείχνει κάθε Pi με τις γραμμές προειδοποίησης και συναγερμού.</li><li>Το <b>Το DNS απαντά</b> δείχνει μια πράσινη, κόκκινη ή γκρίζα λωρίδα ανά Pi. Γκρίζο σημαίνει χωρίς στοιχεία, συνήθως επειδή το Pi ήταν σβηστό ή σε επανεκκίνηση.</li><li>Το <b>Χρόνος αναζήτησης</b> δείχνει, για κάθε Pi, πόσο χρειάζεται για να επιλύσει ένα όνομα που δεν έχει ξαναδεί.</li><li>Το <b>Δημόσιες υπηρεσίες DNS</b> δείχνει τα Quad9, Google και Cloudflare όπως δοκιμάζονται από τη γραμμή σας, κρυπτογραφημένα και στην κανονική θύρα 53. Τα κόκκινα σημάδια στο κάτω μέρος είναι δοκιμές χωρίς απάντηση. Όταν οι κρυπτογραφημένες δοκιμές απαντούν και οι δοκιμές στη θύρα 53 αποτυγχάνουν, κάτι στη γραμμή σας μπλοκάρει το κανονικό DNS.</li></ul>
+<h3>Θορυβώδεις συσκευές, συμβάντα και το εικονίδιο της καρτέλας</h3>
+<p>Το <b>Θορυβώδεις συσκευές σε αυτή την περίοδο</b> απαριθμεί κάθε συσκευή που ζητά το ίδιο αποκλεισμένο όνομα εκατοντάδες φορές την ημέρα, και κάθε συσκευή που αναζητά κατά όνομα κάθε διεύθυνση του δικτύου σας, όπως κάνει ένας σαρωτής δικτύου. Κάθε γραμμή λέει τι το προκαλεί συνήθως και τι να κάνετε. Πατήστε μια συσκευή για να δείτε τα ονόματα που ζήτησε περισσότερο.</p>
+<p>Ο πίνακας στο κάτω μέρος απαριθμεί διακοπές, κενά, επανεκκινήσεις και εναλλαγές στην περίοδο. Η καρτέλα του browser δείχνει μια κουκκίδα ανά Pi στα χρώματα των καρτών, και ο τίτλος της μετρά τα Pi που χρειάζονται προσοχή.</p>
+</section>
+<section class="sec" id="tasks"><h2><span class="n">6</span> Εργασίες και οι δικλίδες τους</h2>
+<p>Κάθε εργασία που μπορεί να διακόψει το DNS ξεκινά μόνο όταν ένα άλλο Pi της ίδιας τοποθεσίας απαντά DNS, και τρέχει μόνο μία εργασία τη φορά σε μια τοποθεσία. Τα Pi που καλύπτουν λαμβάνονται από τις ρυθμίσεις του ίδιου του Pi, ώστε μια σελίδα web να μην μπορεί να στρέψει τον έλεγχο αλλού. Οι χειριστές και οι admin μπορούν να ξεκινούν εργασίες, οι θεατές όχι.</p>
+<table><tr><th>Κουμπί</th><th>Τι γίνεται</th><th>Δικλίδες</th></tr><tr><td>Ανανέωση</td><td>Μια νέα μέτρηση εκείνου του Pi.</td><td><ul><li>Δεν χρειάζεται σύνδεση</li><li>Το πολύ μία φορά κάθε 15 δευτερόλεπτα</li></ul></td></tr><tr><td>Ενημέρωση gravity τώρα</td><td>Κατεβάζει ξανά τις λίστες αποκλεισμού. Το DNS συνεχίζει να λειτουργεί.</td><td><ul><li>Όχι μέσα σε 5 λεπτά από την τελευταία ενημέρωση</li><li>Όχι ενώ τρέχει άλλη εργασία</li></ul></td></tr><tr><td>Αναβάθμιση Pi-hole</td><td>Εκτελεί <code>pihole -up</code>. Το DNS σε εκείνο το Pi σταματά για ένα με δύο λεπτά.</td><td><ul><li>Άλλο Pi της τοποθεσίας απαντά DNS</li><li>Ελέγχει ξανά το DNS μετά</li></ul></td></tr><tr><td>Έλεγχος για ενημερώσεις</td><td>Ανανεώνει τις λίστες πακέτων, δεν εγκαθιστά τίποτα.</td><td>Οι ίδιοι έλεγχοι</td></tr><tr><td>Εγκατάσταση ενημερώσεων συστήματος</td><td>Πλήρης αναβάθμιση συστήματος που κρατά τα αρχεία ρυθμίσεών σας.</td><td><ul><li>Άλλο Pi της τοποθεσίας απαντά DNS</li><li>Λέει πότε χρειάζεται επανεκκίνηση</li></ul></td></tr><tr><td>Ενημέρωση firmware εκκίνησης</td><td>Σε Pi 4 ή Pi 5, γράφει νεότερο firmware εκκίνησης κατά την επανεκκίνηση. Εμφανίζεται μόνο όταν υπάρχει ενημέρωση.</td><td><ul><li>Άλλο Pi της τοποθεσίας απαντά DNS</li><li>Μην κόψετε το ρεύμα κατά την επανεκκίνηση</li></ul></td></tr><tr><td>Ενημέρωση containers</td><td>Κατεβάζει νεότερες εικόνες για κάθε container του Docker Compose και επανεκκινεί όσα άλλαξαν.</td><td><ul><li>Άλλο Pi της τοποθεσίας απαντά DNS</li><li>Ελέγχει ξανά το DNS μετά</li></ul></td></tr><tr><td>Συγχρονισμός τώρα</td><td>Στο Pi που τρέχει το nebula-sync, αντιγράφει ρυθμίσεις, λίστες και τοπικές εγγραφές DNS στα άλλα Pi αμέσως.</td><td><ul><li>Περιμένει το nebula-sync να αναφέρει επιτυχία</li><li>Ελέγχει ότι κάθε άλλο Pi της τοποθεσίας απαντά μετά</li></ul></td></tr><tr><td>Άσκηση εναλλαγής</td><td>Στο Pi που κρατά την κοινή διεύθυνση, χρονομετρά την παράδοση, δείτε <a href="#proof">Απόδειξη ανθεκτικότητας</a>.</td><td>Το keepalived ξαναξεκινά πάντα</td></tr><tr><td>Ενημέρωση πίνακα</td><td>Εγκαθιστά την τελευταία έκδοση του DNS Pair Watch από το GitHub, κρατώντας όλα όσα ρυθμίσατε.</td><td><ul><li>Εγκαθιστά μόνο έκδοση υπογεγραμμένη με το κλειδί εκδόσεων</li><li>Το DNS δεν επηρεάζεται</li></ul></td></tr><tr><td>Διακομιστές proxy, Εφαρμογή</td><td>Επιλέγει ποιους κρυπτογραφημένους διακομιστές μπορεί να χρησιμοποιεί το dnscrypt-proxy.</td><td>Επαναφέρει την προηγούμενη λίστα αν το DNS δεν απαντά μετά</td></tr><tr><td>Επανεκκίνηση</td><td>Επανεκκινεί το Pi. Βγαίνει από το δίκτυο για περίπου ένα λεπτό.</td><td>Άλλο Pi της τοποθεσίας απαντά DNS</td></tr><tr><td>Αντίγραφο τώρα, Λήψη</td><td>Φτιάχνει αντίγραφο Teleporter, ή κατεβάζει ένα από τα 14 τελευταία.</td><td>Τα αντίγραφα τα διαβάζει μόνο ο πίνακας</td></tr></table>
+<p>Ενημερώστε ένα Pi, περιμένετε μέχρι η κάρτα του να γράψει ολοκληρώθηκε, και μόνο τότε ενημερώστε το επόμενο. Η σελίδα αρνείται δεύτερη εργασία ενώ τρέχει μία. Ένα Pi που είναι μόνο του στην τοποθεσία του μπορεί ακόμη να φτιάχνει αντίγραφα και να ενημερώνει τον πίνακα, αλλά οι εργασίες που διακόπτουν το DNS περιμένουν μέχρι να έχει ταίρι. Το κουμπί <b>Pi-hole</b> σε κάθε κάρτα ανοίγει τη διεπαφή web του Pi-hole εκείνου του Pi. Το <b>Τερματικό</b> ανοίγει το τερματικό του υπολογιστή σας με <code>ssh</code> προς εκείνο το Pi, με τον χρήστη SSH από τις Ρυθμίσεις.</p>
+<p>Αν δεν έχετε συνδεθεί όταν πατάτε ένα κουμπί εργασίας, ανοίγει η Σύνδεση και λέει ποια εργασία περιμένει. Η εργασία ξεκινά μόλις συνδεθείτε, και ένα μήνυμα στο πάνω μέρος της σελίδας επιβεβαιώνει ότι ξεκίνησε.</p>
+</section>
+<section class="sec" id="lookup"><h2><span class="n">7</span> Αναζήτηση, άδεια και αποκλεισμός ονόματος</h2>
+<p>Στο <b>Αναζήτηση ονόματος</b>, γράψτε ένα όνομα όπως example.com και πατήστε <b>Αναζήτηση</b>. Κάθε Pi απαντά τότε για τον εαυτό του: αν αποκλείει το όνομα ή το απαντά, πόσο χρειάστηκε, και ποιες από τις λίστες αποκλεισμού, λίστες άδειας και δικούς του κανόνες περιέχουν το όνομα, μαζί με τους κανόνες regex. Μια διαφορά ανάμεσα στα Pi φαίνεται αμέσως, για παράδειγμα όταν μόνο ένα έχει κάποιον κανόνα.</p>
+<p>Ένας χειριστής ή admin βλέπει κουμπιά κάτω από την απάντηση. Το <b>Άδεια σε κάθε Pi</b> και το <b>Αποκλεισμός σε κάθε Pi</b> προσθέτουν το όνομα με τις εντολές του ίδιου του Pi-hole, <code>pihole allow</code> και <code>pihole deny</code>, σε κάθε Pi. Όταν ένα Pi έχει ήδη τέτοιον κανόνα, ένα κουμπί τον αφαιρεί ξανά σε κάθε Pi. Το Pi-hole ξαναφορτώνει τις λίστες του χωρίς να σταματήσει το DNS, οπότε αυτό λειτουργεί και σε Pi που είναι μόνο του στην τοποθεσία του, και κάθε αλλαγή μπαίνει στο αρχείο ελέγχου. Στις <b>Θορυβώδεις συσκευές</b>, το <b>αναζήτηση</b> δίπλα σε ένα αποκλεισμένο όνομα συμπληρώνει το όνομα για εσάς.</p>
+</section>
+<section class="sec" id="threats"><h2><span class="n">8</span> Ύποπτη κίνηση</h2>
+<p>Κάτω από τις θορυβώδεις συσκευές, το <b>Ύποπτη κίνηση σε αυτή την περίοδο</b> απαριθμεί συσκευές των οποίων οι ερωτήσεις DNS μοιάζουν με δύο συμπεριφορές κακόβουλου λογισμικού.</p>
+<ul><li><b>Ονόματα από μηχανή.</b> Κακόβουλο λογισμικό που ψάχνει τον διακομιστή ελέγχου του δοκιμάζει κάθε μέρα πολλά ονόματα με τυχαία όψη, τα περισσότερα από τα οποία δεν υπάρχουν. Μια συσκευή εμφανίζεται όταν ζήτησε τουλάχιστον δέκα τέτοια ονόματα μέσα σε μια μέρα και τα περισσότερα επέστρεψαν ως ανύπαρκτα.</li><li><b>Πιθανό tunneling μέσω DNS.</b> Δεδομένα μπορούν να φύγουν από ένα δίκτυο κρυμμένα σε ερωτήσεις DNS, ως σειρά από μακριά, τυχαία και διαρκώς διαφορετικά ονόματα κάτω από ένα domain, συχνά ζητώντας εγγραφές TXT. Μια συσκευή εμφανίζεται όταν έστειλε πολλά τέτοια ονόματα κάτω από ένα domain.</li></ul>
+<p>Τα antivirus, τα φίλτρα αλληλογραφίας, τα δίκτυα διανομής περιεχομένου και οι αντίστροφες αναζητήσεις κάνουν παρόμοια πράγματα σκόπιμα και εξαιρούνται. Ένα εύρημα αξίζει μια ματιά, δεν είναι ετυμηγορία: ανοίξτε τη συσκευή για να δείτε όλα όσα ζήτησε, και αναζητήστε το όνομα. Όταν ξέρετε ότι ένα domain είναι ακίνδυνο, ένας admin πατά <b>Αγνόησε</b> και από τότε κάθε Pi το αφήνει έξω. Το <b>παρακολούθηση ξανά</b> το αναιρεί.</p>
+<p>Μπορεί να σταλεί ειδοποίηση όταν μια συσκευή δείχνει ύποπτη κίνηση, μία φορά τον μήνα ανά συσκευή και συμπεριφορά. Στο Home Assistant ο αριθμός των ευρημάτων της τελευταίας ημέρας είναι αισθητήρας.</p>
+</section>
+<section class="sec" id="language"><h2><span class="n">9</span> Γλώσσα και χρώματα</h2>
+<p>Ο πίνακας και αυτή η βοήθεια υπάρχουν στα Αγγλικά, Γερμανικά, Γαλλικά, Ιταλικά, Ισπανικά και Ελληνικά, και κάθε γλώσσα έχει τη δική της σελίδα βοήθειας. Επιλέξτε τη γλώσσα στο κάτω μέρος του μενού, και κάθε browser θυμάται την επιλογή του. Την πρώτη φορά, η σελίδα ακολουθεί τη γλώσσα του browser σας. Ημερομηνίες, αριθμοί και διάρκειες ακολουθούν τη γλώσσα. Ονόματα, domain και διευθύνσεις που έρχονται από τα Pi μένουν όπως είναι. Το Φωτεινό, Σκοτεινό ή Σύστημα ορίζει τα χρώματα.</p>
+</section>
+<section class="sec" id="settings"><h2><span class="n">10</span> Ρυθμίσεις</h2>
+<p>Ανοίξτε τις <b>Ρυθμίσεις</b> στο μενού. Η αποθήκευση χρειάζεται admin. Κάθε Pi κρατά το δικό του αντίγραφο των ρυθμίσεων, οπότε αποθηκεύστε σε κάθε Pi.</p>
+<table><tr><th>Ρύθμιση</th><th>Σε τι χρησιμεύει</th></tr><tr><td>Όνομα</td><td>Πώς λέγεται το Pi στην κάρτα του και στα διαγράμματα.</td></tr><tr><td>Ρόλος</td><td>Μια σύντομη ετικέτα όπως Master ή Backup, που χρησιμοποιείται σε υπομνήματα, κουμπιά και στον πίνακα συμβάντων.</td></tr><tr><td>Διεύθυνση</td><td>Η σταθερή διεύθυνση IPv4 ή IPv6 του Pi. Οι διευθύνσεις IPv6 γράφονται όπως συνήθως, για παράδειγμα <code>fd00::10</code>.</td></tr><tr><td>Όνομα DNS</td><td>Μόνο για πιστοποιητικό Let's Encrypt: ένα πλήρες όνομα όπως pihole.example.org, δείτε <a href="#https">HTTPS</a>.</td></tr><tr><td>Χρήστης SSH</td><td>Ο χρήστης για το κουμπί Τερματικό, για παράδειγμα <code>pi</code>.</td></tr><tr><td>Τοποθεσία</td><td>Το μέρος όπου ανήκει το Pi. Τα Pi της ίδιας τοποθεσίας καλύπτουν το ένα το άλλο.</td></tr><tr><td>Κοινή διεύθυνση</td><td>Μία ανά τοποθεσία: η διεύθυνση keepalived που δίνει ο router σας ως διακομιστή DNS, που περνά σε άλλο Pi της τοποθεσίας όταν ένα σταματήσει. Αφήστε την κενή αν δεν χρησιμοποιείτε.</td></tr><tr><td>Θερμοκρασία προειδοποίησης και συναγερμού</td><td>Από τη θερμοκρασία προειδοποίησης οι μετρήσεις φαίνονται κόκκινες. Ο συναγερμός είναι μια γραμμή στο διάγραμμα και το όριο για ειδοποιήσεις. Ένα Pi επιβραδύνει μόνο του στους 80 °C.</td></tr><tr><td>Θύρα και HTTPS</td><td>Πού ακούει ο πίνακας και αν κρυπτογραφεί. Η αλλαγή τους επανεκκινεί τον πίνακα και η σελίδα μεταφέρεται στη νέα διεύθυνση.</td></tr><tr><td>Όλοι πρέπει να συνδεθούν</td><td>Κρύβει τον πίνακα από όποιον δεν έχει συνδεθεί.</td></tr></table>
+<p>Το <b>Προσθήκη Pi</b> προσθέτει ένα Pi, έως οκτώ, και το <b>Αφαίρεση αυτού του Pi</b> αφαιρεί ένα. Ένα νέο όνομα τοποθεσίας παίρνει αμέσως το δικό του πεδίο κοινής διεύθυνσης.</p>
+</section>
+<section class="sec" id="users"><h2><span class="n">11</span> Χρήστες, ρόλοι και σύνδεση δύο παραγόντων</h2>
+<p>Όποιος αλλάζει κάτι συνδέεται με το δικό του όνομα, ώστε το αρχείο ελέγχου να δείχνει ποιος έκανε τι. Η <b>Σύνδεση</b> σας συνδέει σε κάθε Pi για 12 ώρες. Η συνεδρία κρατιέται σε αυτόν τον browser και στέλνεται με κάθε αίτημα, ποτέ ως cookie, ώστε άλλη ιστοσελίδα να μην μπορεί να ενεργήσει στο όνομά σας.</p>
+<table><tr><th>Ρόλος</th><th>Μπορεί</th></tr><tr><td>θεατής</td><td>Να βλέπει τον πίνακα</td></tr><tr><td>χειριστής</td><td><ul><li>Ό,τι και ένας θεατής</li><li>Να εκτελεί εργασίες, να επανεκκινεί ένα Pi, να συγχρονίζει, να φτιάχνει και να κατεβάζει αντίγραφα</li></ul></td></tr><tr><td>admin</td><td><ul><li>Ό,τι και ένας χειριστής</li><li>Να αλλάζει ρυθμίσεις και πιστοποιητικά</li><li>Να διαχειρίζεται χρήστες και ειδοποιήσεις, αντίγραφα, συντήρηση και ενοποιήσεις</li><li>Να διαβάζει και να εξάγει το αρχείο ελέγχου</li></ul></td></tr></table>
+<p>Ένας admin διαχειρίζεται τους χρήστες στο <b>Χρήστες</b>. Κάθε αλλαγή αποθηκεύεται σε κάθε Pi. Υπάρχει πάντα τουλάχιστον ένας admin, και κανείς δεν μπορεί να αφαιρέσει τον εαυτό του. Οι κωδικοί χρειάζονται τουλάχιστον 8 χαρακτήρες και αποθηκεύονται μόνο ως hash PBKDF2 με αλάτι. Πέντε λάθος κωδικοί κλειδώνουν τον χρήστη για 15 λεπτά, και δέκα από μία διεύθυνση κλειδώνουν τη διεύθυνση. Ένας admin μπορεί να ξεκλειδώσει στο <b>Χρήστες</b>.</p>
+<h3>Σύνδεση δύο παραγόντων</h3>
+<p>Στο <b>Ο λογαριασμός μου</b> ο καθένας μπορεί να προσθέσει στον κωδικό του έναν κωδικό από εφαρμογή ταυτοποίησης: Microsoft Authenticator, Google Authenticator, 1Password και κάθε εφαρμογή που δείχνει εξαψήφιους κωδικούς. Πατήστε <b>Ρύθμιση σύνδεσης δύο παραγόντων</b>, μετά στο Microsoft Authenticator επιλέξτε <b>Προσθήκη λογαριασμού</b>, <b>Άλλος λογαριασμός</b> και σαρώστε τον κωδικό, ή επιλέξτε <b>Χειροκίνητη εισαγωγή κωδικού</b> και πληκτρολογήστε το κλειδί. Γράψτε τον κωδικό που δείχνει η εφαρμογή για να την ενεργοποιήσετε.</p>
+<p>Η σελίδα δείχνει τότε οκτώ κωδικούς ανάκτησης, μία φορά. Φυλάξτε τους: ο καθένας σας συνδέει μία φορά στη θέση ενός κωδικού αν χάσετε το τηλέφωνό σας. Ένας κωδικός από την εφαρμογή γίνεται δεκτός μία φορά και για περίπου ένα λεπτό, οπότε τα ρολόγια των Pi πρέπει να είναι σωστά. Ένας admin μπορεί να απενεργοποιήσει τη σύνδεση δύο παραγόντων για κάποιον στο <b>Χρήστες</b>.</p>
+<h3>Ξεχασμένος κωδικός ή κλείδωμα</h3>
+<p>Στο Pi, ορίστε νέο κωδικό admin και άρετε κάθε κλείδωμα, και κάντε το ίδιο στα άλλα Pi:</p>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
+sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
+<h3>Οι ίδιοι χρήστες σε κάθε Pi</h3>
+<p>Κάθε αλλαγή σε έναν χρήστη στέλνεται σε κάθε Pi όπου έχετε συνδεθεί. Το πλαίσιο <b>Χρήστες</b> συγκρίνει επίσης ένα αποτύπωμα των χρηστών, κωδικών, ρόλων και ρυθμίσεων δύο παραγόντων κάθε Pi. Όταν διαφέρουν, για παράδειγμα αφού ένα νέο ή αντικατεστημένο Pi εγκαταστάθηκε με δικό του κωδικό admin, το πλαίσιο το λέει και προτείνει <b>Αντιγραφή των χρηστών</b> του πρώτου Pi <b>σε κάθε άλλο Pi</b>. Συνδεθείτε πρώτα στο νέο Pi με τον κωδικό που δόθηκε στην εγκατάστασή του και μετά πατήστε το. Η αντιγραφή περιλαμβάνει τα hash των κωδικών και τα μυστικά δύο παραγόντων, οπότε όλοι συνδέονται παντού όπως πριν. Οι χρήστες που υπήρχαν μόνο στο άλλο Pi αφαιρούνται εκεί και αποσυνδέονται. Η αντιγραφή απορρίπτεται αν θα άφηνε ένα Pi χωρίς admin ή θα σας αφαιρούσε τον δικό σας ρόλο admin.</p>
+</section>
+<section class="sec" id="alerts"><h2><span class="n">12</span> Ειδοποιήσεις</h2>
+<p>Ένας admin ρυθμίζει τις ειδοποιήσεις στο <b>Ειδοποιήσεις</b> και τις αποθηκεύει σε κάθε Pi. Κάθε Pi ελέγχει μία φορά το λεπτό αν απαντά το DNS στο ίδιο και σε κάθε άλλο Pi, αν ζεσταίνεται πάνω από τη γραμμή συναγερμού, αν πέρασε σε αυτό η κοινή διεύθυνση, αν απέτυχε το nebula-sync, αν η αποθήκευσή του δείχνει φθορά ή σφάλματα, αν απέτυχε ένα παράθυρο συντήρησης και αν ένα πιστοποιητικό λήγει μέσα σε τρεις εβδομάδες. Επειδή κάθε Pi παρακολουθεί τα άλλα, μια ειδοποίηση έρχεται ακόμη κι όταν ένα Pi έχει πέσει εντελώς, και τη στέλνει μόνο ένα Pi: το πρώτο της λίστας που απαντά ακόμη.</p>
+<p>Ένα πρόβλημα παίρνει ένα μήνυμα, μια υπενθύμιση κάθε λίγες ώρες όσο διαρκεί, και ένα μήνυμα επιστροφής στην κανονικότητα όταν τελειώσει. Μια περίοδος ησυχίας και ένα ωριαίο όριο εμποδίζουν μια κακή ώρα να πλημμυρίσει το τηλέφωνό σας. Η <b>Αποστολή δοκιμής</b> ελέγχει τα κανάλια που αποθηκεύσατε.</p>
+<p>Δύο ακόμη επιλογές: μια ειδοποίηση όταν οι λίστες αποκλεισμού του Pi-hole δεν ενημερώθηκαν για πάνω από μία εβδομάδα, που συνήθως σημαίνει ότι η εβδομαδιαία ενημέρωσή του αποτυγχάνει, και μια σύνοψη κάθε Δευτέρα πρωί όπου κάθε Pi λέει πώς πήγε η εβδομάδα του: πόσο απάντησε το DNS, ερωτήματα και αποκλεισμένο ποσοστό, η πιο ζεστή στιγμή, ενημερώσεις σε αναμονή, το τελευταίο αντίγραφο, το αρχείο ελέγχου και αν απαντούν τα άλλα Pi.</p>
+<table><tr><th>Κανάλι</th><th>Πώς ρυθμίζεται</th></tr><tr><td>ntfy</td><td><ul><li>Εγκαταστήστε την εφαρμογή ntfy και εγγραφείτε σε ένα θέμα δύσκολο να μαντευτεί</li><li>Γράψτε το ίδιο θέμα εδώ, ο διακομιστής μένει https://ntfy.sh εκτός αν τρέχετε δικό σας</li></ul></td></tr><tr><td>Telegram</td><td><ul><li>Μιλήστε στο @BotFather, στείλτε /newbot και αντιγράψτε το token</li><li>Στείλτε οποιοδήποτε μήνυμα στο bot σας, ανοίξτε το https://api.telegram.org/bot&lt;token&gt;/getUpdates και αντιγράψτε το chat id</li></ul></td></tr><tr><td>Email</td><td><ul><li>Οποιοδήποτε γραμματοκιβώτιο επιτρέπει SMTP, για παράδειγμα smtp.office365.com, θύρα 587 με STARTTLS</li><li>Πολλοί πάροχοι χρειάζονται κωδικό εφαρμογής</li></ul></td></tr><tr><td>WhatsApp</td><td><ul><li>Χρησιμοποιεί το CallMeBot, μια δωρεάν πύλη για προσωπική χρήση</li><li>Προσθέστε το +34 644 66 32 62 στις επαφές σας και στείλτε του: I allow callmebot to send me messages</li><li>Γράψτε το κλειδί API που σας απαντά και τον αριθμό σας με κωδικό χώρας</li></ul></td></tr></table>
+<p>Τα token, οι κωδικοί και τα κλειδιά μένουν στα Pi και φαίνονται ως αστεράκια στη σελίδα. Κάθε ειδοποίηση που στάλθηκε, και κάθε αποτυχία αποστολής, βρίσκεται στο αρχείο ελέγχου.</p>
+<h3>Περισσότερα κανάλια</h3>
+<table><tr><th>Κανάλι</th><th>Πώς ρυθμίζεται</th></tr><tr><td>Viber</td><td><ul><li>Το API bot του Viber χρειάζεται δικό σας bot, που το Viber εγκρίνει κατόπιν αιτήματος</li><li>Το Viber χρεώνει μηνιαίο τέλος για bots που φτιάχτηκαν από τον Φεβρουάριο 2024</li><li>Γράψτε το token του bot και το αναγνωριστικό χρήστη Viber σας, που το bot λαμβάνει όταν του γράψετε για πρώτη φορά</li></ul></td></tr><tr><td>Slack</td><td><ul><li>Στο Slack, φτιάξτε μια εφαρμογή με Incoming Webhooks για το κανάλι</li><li>Επικολλήστε τη διεύθυνση του webhook, που αρχίζει με https://hooks.slack.com</li></ul></td></tr><tr><td>Microsoft Teams</td><td><ul><li>Στο κανάλι, ανοίξτε τα Workflows και προσθέστε το πρότυπο Post to a channel when a webhook request is received</li><li>Επικολλήστε τη διεύθυνση που σας δίνει</li><li>Η ειδοποίηση φτάνει ως κάρτα</li></ul></td></tr><tr><td>Discord</td><td><ul><li>Ρυθμίσεις καναλιού, Ενοποιήσεις, Webhooks, Νέο Webhook</li><li>Επικολλήστε τη διεύθυνσή του</li></ul></td></tr><tr><td>Gotify</td><td><ul><li>Φτιάξτε μια εφαρμογή στον διακομιστή Gotify σας</li><li>Γράψτε τη διεύθυνση του διακομιστή και το token της εφαρμογής</li></ul></td></tr><tr><td>Pushover</td><td>Γράψτε το κλειδί χρήστη σας και το token μιας εφαρμογής που φτιάξατε στο pushover.net</td></tr><tr><td>PagerDuty</td><td><ul><li>Προσθέστε σε μια υπηρεσία μια ενοποίηση Events API v2</li><li>Γράψτε το κλειδί ενοποίησής της</li><li>Ένα πρόβλημα ανοίγει περιστατικό και το μήνυμα επιστροφής στην κανονικότητα κλείνει το ίδιο περιστατικό</li></ul></td></tr><tr><td>Webhook</td><td><ul><li>Οτιδήποτε δέχεται JSON POST, όπως n8n, Node-RED ή δικό σας script</li><li>Το μήνυμα περιέχει τίτλο, κείμενο, αν είναι επείγον, το είδος του προβλήματος και την ώρα</li><li>Μπορεί να προστεθεί bearer token</li></ul></td></tr><tr><td>Home Assistant</td><td>Στέλνει κάθε ειδοποίηση και μέσω MQTT, δείτε <a href="#integrations">Home Assistant και άλλα συστήματα</a></td></tr></table>
+</section>
+<section class="sec" id="integrations"><h2><span class="n">13</span> Home Assistant και άλλα συστήματα</h2>
+<p>Ένας admin τα ρυθμίζει στο <b>Ενοποιήσεις</b> και τα αποθηκεύει σε κάθε Pi.</p>
+<h3>Home Assistant μέσω MQTT</h3>
+<p>Συμπληρώστε τον broker, συνήθως το πρόσθετο Mosquitto του Home Assistant, με χρήστη και κωδικό, και πατήστε <b>Δοκιμή του broker</b>. Κάθε Pi εμφανίζεται τότε μόνο του στο Home Assistant ως συσκευή, μέσω του MQTT discovery, με αυτούς τους αισθητήρες: το DNS απαντά, κρατά την κοινή διεύθυνση, πρόβλημα (με τα τρέχοντα προβλήματα ως χαρακτηριστικά), θερμοκρασία επεξεργαστή, χρόνος απάντησης DNS, ερωτήματα και αποκλεισμένα σήμερα, αποκλεισμένο ποσοστό, ενημερώσεις συστήματος σε αναμονή, σε λειτουργία από, ύποπτα ονόματα σήμερα και η τελευταία ειδοποίηση. Κάθε Pi αναφέρει κάθε δύο λεπτά, και οι αισθητήρες του γίνονται μη διαθέσιμοι δέκα λεπτά αφού σταματήσει, έτσι φαίνεται εκεί ένα Pi που έπεσε.</p>
+<p>Επιλέξτε <b>Αποστολή ειδοποιήσεων και μέσω MQTT</b> στο <b>Ειδοποιήσεις</b>, και κάθε ειδοποίηση φτάνει επίσης στο θέμα <code>dnspairwatch/&lt;Pi&gt;/alert</code> ως JSON, έτοιμη για αυτοματισμό, για παράδειγμα να αναβοσβήσει ένα φως ή να μιλήσει ένα ηχείο.</p>
+<h3>Σήμα ζωής</h3>
+<p>Ένα Pi που έχασε ρεύμα ή γραμμή δεν μπορεί να στείλει ειδοποίηση. Το <b>Σήμα ζωής</b> καλύπτει αυτή την περίπτωση: κάθε δύο λεπτά, όσο απαντά το DNS, κάθε Pi καλεί μια διεύθυνση που του δίνετε, για παράδειγμα έναν έλεγχο στο healthchecks.io ή ένα push monitor στο Uptime Kuma. Όταν σταματήσουν οι κλήσεις, εκείνη η υπηρεσία σας ειδοποιεί. Δώστε σε κάθε Pi τον δικό του έλεγχο, ώστε να ξέρετε ποιο σταμάτησε.</p>
+<h3>Παρακολούθηση διαθεσιμότητας, Prometheus και Grafana</h3>
+<p>Το <code>/api/health</code> σε κάθε Pi απαντά 200 όσο το Pi απαντά DNS και η τελευταία του μέτρηση είναι πρόσφατη, αλλιώς 503, χωρίς σύνδεση. Το <code>/metrics</code> δίνει τις μετρήσεις σε μορφή Prometheus. Το αποθετήριο περιέχει έτοιμο πίνακα για το Grafana, <code>contrib/grafana-dashboard.json</code>, και κανόνες ειδοποίησης για το Prometheus, <code>contrib/prometheus-rules.yml</code>. Το syslog προς ένα SIEM περιγράφεται στο <a href="#audit">Το αρχείο ελέγχου</a>.</p>
+</section>
+<section class="sec" id="backups"><h2><span class="n">14</span> Αντίγραφα ασφαλείας σε περισσότερα από ένα μέρη</h2>
+<p>Κάθε Pi κρατά τα 14 τελευταία αντίγραφα ρυθμίσεων στον δικό του δίσκο. Εκείνο το αντίγραφο χάνεται μαζί με τον δίσκο, γι' αυτό ένας admin μπορεί να προσθέσει έως έξι προορισμούς στο <b>Αντίγραφα ασφαλείας</b>. Κάθε αντίγραφο, το νυχτερινό και το <b>Αντίγραφο τώρα</b>, αντιγράφεται σε κάθε ενεργό προορισμό, και κάθε αντίγραφο ελέγχεται όταν φτάσει. Η <b>Δοκιμή</b> στέλνει ένα μικρό αρχείο, το ελέγχει και το σβήνει. Κάθε προορισμός κρατά τα νεότερα αντίγραφα κάθε Pi, 30 αν δεν επιλέξετε άλλο, ώστε όλα τα Pi να μπορούν να μοιράζονται έναν φάκελο.</p>
+<table><tr><th>Προορισμός</th><th>Πώς ρυθμίζεται</th></tr><tr><td>Κοινόχρηστος φάκελος NAS (SMB)</td><td><ul><li>Φτιάξτε έναν κοινόχρηστο φάκελο στο NAS και έναν χρήστη που μπορεί να γράφει σε αυτόν</li><li>Γράψτε διεύθυνση NAS, κοινόχρηστο φάκελο, υποφάκελο, χρήστη και κωδικό</li></ul></td></tr><tr><td>Άλλο μηχάνημα (rsync μέσω ssh)</td><td><ul><li>Αποθηκεύστε τον προορισμό μία φορά και ανοίξτε ξανά τα Αντίγραφα: δείχνει το δικό κλειδί κάθε Pi</li><li>Προσθέστε εκείνη τη γραμμή στο <code>~/.ssh/authorized_keys</code> του χρήστη σε εκείνο το μηχάνημα και πατήστε Δοκιμή</li></ul></td></tr><tr><td>Cloud (rclone)</td><td><ul><li>Στο Pi: <code>sudo apt install rclone</code>, μετά <code>sudo rclone config</code> και φτιάξτε ένα remote</li><li>Για SharePoint ή OneDrive επιλέξτε onedrive, απαντήστε No στην αυτόματη ρύθμιση, τρέξτε <code>rclone authorize "onedrive"</code> στον υπολογιστή σας και επικολλήστε πίσω το αποτέλεσμα</li><li>Google Drive, Dropbox, S3, Backblaze και πολλά άλλα λειτουργούν με τον ίδιο τρόπο</li></ul></td></tr><tr><td>Ένας φάκελος σε αυτό το Pi</td><td><ul><li>Ένα USB ή δεύτερος δίσκος κάτω από /mnt ή /media</li><li>Προστατεύει από χαλασμένο αρχείο, όχι από απώλεια του Pi</li></ul></td></tr></table>
+<p>Επιλέξτε <b>Κρυπτογράφηση πριν φύγει από το Pi</b> για κάθε προορισμό που δεν ελέγχετε πλήρως. Το αντίγραφο κρυπτογραφείται τότε με AES 256 και τη φράση πρόσβασής σας, και μόνο εκείνη η φράση το ανοίγει:</p>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<p>Φυλάξτε τη φράση πρόσβασης κάπου αλλού, όχι στα Pi.</p>
+</section>
+<section class="sec" id="maint"><h2><span class="n">15</span> Παράθυρο συντήρησης</h2>
+<p>Στο <b>Συντήρηση</b> ένας admin επιλέγει ημέρα και ώρα, και ποιες ενημερώσεις τρέχουν τότε: ενημερώσεις συστήματος, Pi-hole, containers Docker, firmware εκκίνησης και το ίδιο το DNS Pair Watch. Κάθε εκτέλεση ξεκινά με αντίγραφο ρυθμίσεων και τελειώνει με επανεκκίνηση όταν τη χρειάζονται οι ενημερώσεις.</p>
+<p>Σε κάθε τοποθεσία τα Pi πηγαίνουν το ένα μετά το άλλο. Πρώτα πηγαίνουν τα Pi που δεν εξυπηρετούν το δίκτυο, τελευταίο αυτό που κρατά την κοινή διεύθυνση. Κάθε επόμενο Pi ξεκινά μετά την αναμονή που ορίζετε, 45 λεπτά από προεπιλογή, και μόνο όταν κάθε προηγούμενο Pi τελείωσε σε καλή κατάσταση και απαντά DNS. Αλλιώς παραλείπει αυτό το παράθυρο και μια ειδοποίηση λέει γιατί. Ένα βήμα που αποτυγχάνει σταματά την εκτέλεση εκείνου του Pi. Οι τοποθεσίες δεν περιμένουν η μία την άλλη. Κάθε κάρτα δείχνει πώς πήγε το τελευταίο της παράθυρο, και κάθε βήμα βρίσκεται στο αρχείο ελέγχου.</p>
+</section>
+<section class="sec" id="history"><h2><span class="n">16</span> Ιστορικό ρυθμίσεων</h2>
+<p>Κάθε αποθηκευμένη αλλαγή σε Ρυθμίσεις, Ειδοποιήσεις, Αντίγραφα, Συντήρηση και Ενοποιήσεις κρατά μια έκδοση, τις 60 τελευταίες σε κάθε Pi. Στο <b>Ιστορικό ρυθμίσεων</b> βλέπετε ποιος άλλαξε τι και πότε, συγκρίνετε οποιαδήποτε έκδοση με τώρα, και την επαναφέρετε. Η επαναφορά κρατά πρώτα τις τρέχουσες ρυθμίσεις ως έκδοση, ώστε να μπορείτε πάντα να γυρίσετε πίσω. Το <b>Εξαγωγή ρυθμίσεων</b> τις κατεβάζει ως αρχείο, και το <b>Εισαγωγή αρχείου</b> εφαρμόζει ένα τέτοιο αρχείο σε κάθε Pi, που είναι και ο πιο γρήγορος τρόπος να στήσετε νέα Pi με τον ίδιο τρόπο. Κωδικοί, token και κλειδιά δεν φεύγουν ποτέ από τα Pi: ένα αρχείο εξαγωγής έχει αστεράκια στη θέση τους, και μια επαναφορά ή εισαγωγή κρατά όσα ισχύουν τώρα. Οι χρήστες δεν περιλαμβάνονται.</p>
+</section>
+<section class="sec" id="central"><h2><span class="n">17</span> Κεντρική προβολή</h2>
+<p>Η <b>Κεντρική προβολή</b> δείχνει πολλές εγκαταστάσεις δίπλα δίπλα, για παράδειγμα τα σπίτια της οικογένειάς σας ή τα γραφεία που φροντίζετε, την καθεμία με τα Pi της, αν απαντούν DNS, τα προβλήματά τους, τα ερωτήματα την ημέρα και την έκδοση.</p>
+<ol><li>Σε κάθε εγκατάσταση που θέλετε να παρακολουθείτε, συνδεθείτε ως admin, ανοίξτε τις <b>Ενοποιήσεις</b> και πατήστε <b>Token για κεντρική προβολή</b>. Αντιγράψτε τη διεύθυνση και το token που εμφανίζονται. Το token διαβάζει μόνο μια σύνοψη και δεν μπορεί να κάνει τίποτα άλλο.</li><li>Στη δική σας εγκατάσταση, ανοίξτε την <b>Κεντρική προβολή</b>, πατήστε <b>Προσθήκη εγκατάστασης</b>, δώστε ένα όνομα, τη διεύθυνση και το token, και πατήστε <b>Αποθήκευση σε αυτό το Pi</b>.</li><li>Πατήστε <b>Ρώτα τες τώρα</b> για να τις δείτε αμέσως. Από τότε αυτό το Pi ρωτά την καθεμία κάθε δύο λεπτά.</li></ol>
+<p>Ρωτά αυτό το Pi, όχι ο browser σας, οπότε η σελίδα λειτουργεί από οπουδήποτε φτάνετε τον δικό σας πίνακα. Την πρώτη φορά που φτάνει μια εγκατάσταση μέσω HTTPS θυμάται το πιστοποιητικό της, και αρνείται να στείλει το token σε μηχάνημα που αργότερα δείχνει άλλο. Αφού αλλάξετε σκόπιμα πιστοποιητικά εκεί, πατήστε <b>Ξέχνα το πιστοποιητικό του</b>. Φτάστε τις εγκαταστάσεις αλλού μέσω VPN όπως WireGuard ή Tailscale, ποτέ ανοίγοντας θύρα προς το internet. Μπορεί να σταλεί ειδοποίηση όταν μια εγκατάσταση δεν απαντά ή ένα από τα Pi της σταματά να απαντά DNS.</p>
+</section>
+<section class="sec" id="failover"><h2><span class="n">18</span> Εναλλαγή με keepalived</h2>
+<p>Με κοινή διεύθυνση, ο router σας δίνει μία διεύθυνση DNS, και το keepalived τη μεταφέρει σε άλλο Pi όταν αυτό που την κρατά σταματήσει. Το DNS Pair Watch μπορεί να το ρυθμίσει για εσάς. Τρέξτε τον εγκαταστάτη με <code>DPW_FAILOVER=1</code> σε κάθε Pi της τοποθεσίας:</p>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<p>Εγκαθιστά το keepalived και γράφει το <code>/etc/keepalived/keepalived.conf</code> από τις ρυθμίσεις. Το πρώτο Pi της τοποθεσίας στις ρυθμίσεις είναι το κύριο. Τα άλλα είναι εφεδρικά με τη σειρά που εμφανίζονται. Τα Pi μιλούν απευθείας μεταξύ τους, χωρίς multicast. Κάθε λίγα δευτερόλεπτα το keepalived τρέχει έναν έλεγχο υγείας που θεωρεί ένα Pi υγιές μόνο όσο τρέχει το <code>pihole-FTL</code> και απαντά σε μια ερώτηση DNS, ώστε ένα Pi του οποίου σταμάτησε το DNS να παραδίδει τη διεύθυνση ακόμη κι αν το ίδιο το Pi λειτουργεί. Το κύριο Pi παίρνει πίσω τη διεύθυνση 60 δευτερόλεπτα αφού γίνει ξανά υγιές, ώστε να μην ταλαντεύεται.</p>
+<div class="box"><p>Η ασφάλεια έρχεται πρώτη, γιατί ένα λάθος ρίχνει το DNS όλου του σπιτιού. Η ρύθμιση αρνείται να τρέξει όταν η κοινή διεύθυνση απαντά ήδη στο δίκτυο και δεν είναι ένα από τα Pi σας. Δεν αντικαθιστά ποτέ ρύθμιση keepalived που δεν έγραψε η ίδια, εκτός αν ορίσετε <code>DPW_FAILOVER_REPLACE=1</code>, και τότε κρατά αντίγραφο δίπλα. Δοκιμάστε την στα Pi σας και μετά κάντε μια άσκηση εναλλαγής.</p></div>
+<p>Η γραμμή <b>keepalived</b> σε κάθε κάρτα δείχνει αν το Pi κρατά την κοινή διεύθυνση, είναι σε αναμονή ή σε σφάλμα, και αν το keepalived ρυθμίστηκε από το DNS Pair Watch ή από εσάς. Το <code>install.sh --uninstall</code> αφαιρεί μια ρύθμιση που έγραψε και επαναφέρει αυτήν που είχατε πριν, και δεν αγγίζει ρύθμιση που δεν δημιούργησε. Για να δείτε τι θα έκανε η ρύθμιση χωρίς να αλλάξει τίποτα:</p>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<p>Η εναλλαγή DHCP δεν περιλαμβάνεται. Το nebula-sync αντιγράφει τις ρυθμίσεις του Pi-hole ανάμεσα στα Pi.</p>
+</section>
+<section class="sec" id="proof"><h2><span class="n">19</span> Απόδειξη ανθεκτικότητας</h2>
+<h3>Άσκηση εναλλαγής</h3>
+<p>Στο Pi που κρατά την κοινή διεύθυνση, η <b>Άσκηση εναλλαγής</b> σταματά προσωρινά το keepalived εκεί και χρονομετρά πόσο χρειάζεται ένα άλλο Pi για να απαντήσει DNS στην κοινή διεύθυνση. Περιμένει πέντε δευτερόλεπτα για να επιβεβαιώσει ότι το DNS μένει ενεργό, ξαναξεκινά το keepalived και χρονομετρά την επιστροφή. Το keepalived ξαναξεκινά πάντα, ό,τι κι αν συμβεί. Η κάρτα δείχνει την τελευταία άσκηση. Κάντε την μία φορά τον μήνα: μετατρέπει το «θα έπρεπε να γίνει εναλλαγή» σε μετρημένο αποτέλεσμα.</p>
+<h3>Αναφορά διαθεσιμότητας</h3>
+<p>Στο <b>Αναφορά</b> ένας admin επιλέγει μήνα και βλέπει, ή κατεβάζει ως PDF, τη διαθεσιμότητα DNS, κάθε διακοπή με τη διάρκειά της, τον μέσο χρόνο αποκατάστασης, κάθε μετακίνηση κοινής διεύθυνσης, κάθε άσκηση εναλλαγής και κάθε εργασία συντήρησης και αλλαγή από όλα τα αρχεία ελέγχου. Μια τοποθεσία μετρά ως ενεργή σε ένα δίλεπτο όταν τουλάχιστον ένα από τα Pi της απάντησε στον έλεγχο DNS. Με πολλές τοποθεσίες, η υπηρεσία μετρά ως ενεργή μόνο όταν κάθε τοποθεσία που ανέφερε ήταν ενεργή, και η αναφορά δείχνει και κάθε τοποθεσία. Ένα αποτύπωμα SHA-256 των αριθμών γράφεται στο αρχείο ελέγχου όταν φτιάχνεται το PDF, ώστε ένα αντίγραφο να μπορεί να ελεγχθεί αργότερα. Κάθε Pi πρέπει να είναι προσβάσιμο, και να έχετε συνδεθεί σε καθένα, για πλήρη αναφορά.</p>
+<h3>Παρακολούθηση και SIEM</h3>
+<p>Κάθε Pi σερβίρει μετρήσεις Prometheus στο <code>/metrics</code>: αν απαντά το DNS, χρόνος αναζήτησης, θερμοκρασία, η κοινή διεύθυνση, ερωτήματα των τελευταίων 24 ωρών, αντίγραφα, nebula-sync και αν το αρχείο ελέγχου είναι ακέραιο. Στο <b>Ενοποιήσεις</b> ένας admin φτιάχνει token μετρήσεων, που το Prometheus στέλνει ως Bearer token. Εκεί κάθε εγγραφή ελέγχου μπορεί επίσης να πηγαίνει μέσω syslog (RFC 5424, UDP ή TCP) σε Wazuh, Splunk, Graylog ή άλλο SIEM, που κρατά επίσης αντίγραφο του αρχείου ελέγχου μακριά από τα Pi.</p>
+<p>Για υπηρεσία παρακολούθησης διαθεσιμότητας όπως το Uptime Kuma, το <code>/api/health</code> απαντά 200 όσο το Pi απαντά DNS και η τελευταία του μέτρηση είναι νεότερη από δέκα λεπτά, αλλιώς 503. Δεν χρειάζεται σύνδεση και δεν λέει τίποτα άλλο.</p>
+</section>
+<section class="sec" id="audit"><h2><span class="n">20</span> Το αρχείο ελέγχου</h2>
+<p>Κάθε Pi καταγράφει κάθε σύνδεση, αποτυχημένη σύνδεση και κλείδωμα, κάθε εργασία με το ποιος τη ζήτησε και πώς τελείωσε, κάθε αλλαγή ρυθμίσεων, χρηστών και πιστοποιητικών, κάθε λήψη αντιγράφου και κάθε ενημέρωση. Κάθε εγγραφή φέρει το hash της προηγούμενης, οπότε η αλλαγή, αφαίρεση ή προσθήκη εγγραφής σπάει την αλυσίδα από εκείνο το σημείο. Το <b>Αρχείο ελέγχου</b> δείχνει τις νεότερες εγγραφές με το αποτέλεσμα αυτού του ελέγχου, και εξάγει όλο το αρχείο ως CSV ή γραμμές JSON. Κρατάτε τακτικά εξαγωγές αλλού: κάποιος με πλήρη δικαιώματα σε ένα Pi θα μπορούσε να ξαναγράψει την αλυσίδα του, όχι όμως τα αντίγραφα που ήδη έχετε.</p>
+<p>Όταν το αρχείο σε ένα Pi ξεπεράσει τα 10 MB, συμπιέζεται σε σφραγισμένο αρχείο δίπλα του και η αλυσίδα συνεχίζει σε νέο αρχείο. Το αποτύπωμα κάθε σφραγισμένου αρχείου και ο τελευταίος κρίκος της αλυσίδας κρατιούνται στο <code>anchor.json</code>, ώστε ο έλεγχος να εντοπίζει σφραγισμένο αρχείο που άλλαξε ή αφαιρέθηκε. Οι εξαγωγές και η αναφορά PDF διαβάζουν ακόμη τα σφραγισμένα αρχεία, και το <code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code> ελέγχει επιπλέον κάθε σφραγισμένο αρχείο γραμμή γραμμή.</p>
+</section>
+<section class="sec" id="https"><h2><span class="n">21</span> HTTPS και η ιδιωτική αρχή πιστοποίησης</h2>
+<p>Χωρίς HTTPS ο πίνακας και ο κωδικός σας ταξιδεύουν μη κρυπτογραφημένα στο δίκτυό σας. Αυτό είναι αποδεκτό σε ιδιωτικό δίκτυο που εμπιστεύεστε, και το HTTPS είναι καλύτερο μόλις το μοιράζονται άλλοι άνθρωποι ή συσκευές επισκεπτών.</p>
+<p>Επιλέξτε <b>Χρήση HTTPS</b> στις Ρυθμίσεις και αποθηκεύστε σε κάθε Pi. Κάθε Pi φτιάχνει τότε τη δική του μικρή αρχή πιστοποίησης και υπογράφει ένα πιστοποιητικό για τις δικές του διευθύνσεις και την κοινή διεύθυνση της τοποθεσίας του. Η αρχή μπορεί να εγγυάται μόνο για διευθύνσεις των οικιακών σας δικτύων και για τα ονόματα του ίδιου του Pi, ώστε ακόμη και κάποιος που θα την έκλεβε να μην μπορεί να πλαστογραφήσει άλλη ιστοσελίδα. Το Pi ανανεώνει το πιστοποιητικό του έναν μήνα πριν λήξει, και οι συσκευές που εμπιστεύονται την αρχή δέχονται το νέο χωρίς προειδοποίηση.</p>
+<h3>Εμπιστοσύνη σε κάθε Pi μία φορά</h3>
+<p>Ανοίξτε κάθε Pi μία φορά μέσω HTTPS και αποδεχτείτε την προειδοποίηση. Μετά στις Ρυθμίσεις, χρησιμοποιήστε το <b>Λήψη της αρχής πιστοποίησης</b> για κάθε Pi, και εμπιστευτείτε εκείνο το αρχείο σε κάθε συσκευή. Ελέγξτε ότι το αποτύπωμα SHA-256 που εμφανίζεται ταιριάζει με αυτό που δείχνει η συσκευή σας.</p>
+<table><tr><th>Συσκευή</th><th>Βήματα</th></tr><tr><td>Mac</td><td><ul><li>Διπλό κλικ στο αρχείο, η Πρόσβαση στην κλειδοθήκη το προσθέτει</li><li>Διπλό κλικ στο DNS Pair Watch CA, ανοίξτε την Εμπιστοσύνη, ορίστε Κατά τη χρήση του πιστοποιητικού σε Πάντα εμπιστοσύνη</li><li>Κλείστε τον browser και ανοίξτε ξανά τον πίνακα</li></ul></td></tr><tr><td>iPhone ή iPad</td><td><ul><li>Ανοίξτε τον σύνδεσμο στο Safari και επιτρέψτε τη λήψη</li><li>Ρυθμίσεις, Γενικά, VPN και Διαχείριση συσκευών, εγκαταστήστε το προφίλ</li><li>Ρυθμίσεις, Γενικά, Πληροφορίες, Ρυθμίσεις εμπιστοσύνης πιστοποιητικών, ενεργοποιήστε την πλήρη εμπιστοσύνη</li></ul></td></tr><tr><td>Windows</td><td><ul><li>Διπλό κλικ στο αρχείο, Εγκατάσταση πιστοποιητικού, Τρέχων χρήστης</li><li>Τοποθετήστε το στις Αξιόπιστες ριζικές αρχές έκδοσης πιστοποιητικών</li><li>Επανεκκινήστε τον browser</li></ul></td></tr></table>
+<p>Αφού αλλάξετε τη διεύθυνση ενός Pi, πατήστε <b>Νέα πιστοποιητικά</b>. Μια διεύθυνση στο ίδιο οικιακό δίκτυο κρατά την ίδια αρχή. Ένα πιστοποιητικό αναφέρει μόνο διευθύνσεις για τις οποίες μπορεί να εγγυάται η αρχή του. Για να καλύψετε διευθύνσεις IPv6 με αρχή που φτιάχτηκε πριν από την έκδοση 30, σβήστε τα <code>/var/lib/dnspairwatch/tls/ca.pem</code> και <code>ca.key</code> σε εκείνο το Pi, πατήστε <b>Νέα πιστοποιητικά</b> και εμπιστευτείτε ξανά τη νέα αρχή.</p>
+<p>Για δικό σας πιστοποιητικό, εγκαταστήστε το με <code>DPW_CERT</code> και <code>DPW_KEY</code>. Ένα Pi που δεν μπορεί να φορτώσει το πιστοποιητικό του επιστρέφει σε απλό HTTP, ώστε να μπορείτε πάντα να το φτάσετε.</p>
+<h3>Let's Encrypt για δικό σας όνομα</h3>
+<p>Όταν φτάνετε τον πίνακα με δικό σας όνομα, όπως pihole.example.org, ένα πιστοποιητικό από το Let's Encrypt είναι αξιόπιστο για κάθε browser χωρίς να εγκαταστήσετε τίποτα. Το DNS Pair Watch το παίρνει μέσω μιας εγγραφής DNS, οπότε δεν χρειάζεται να ανοίξει καμία θύρα προς το internet. Η ζώνη του ονόματος πρέπει να βρίσκεται στο Cloudflare.</p>
+<ol><li>Στο Cloudflare, φτιάξτε ένα token API με άδεια να αλλάζει το DNS εκείνης της ζώνης.</li><li>Στις <b>Ρυθμίσεις</b>, δώστε σε κάθε Pi το <b>Όνομα DNS</b> του, ενεργοποιήστε το <b>Χρήση HTTPS</b> και αποθηκεύστε σε κάθε Pi.</li><li>Στο <b>Let's Encrypt</b>, γράψτε το token και, αν θέλετε, ένα email για ειδοποιήσεις λήξης, επιλέξτε το Subscriber Agreement αφού το διαβάσετε, και πατήστε <b>Λήψη πιστοποιητικών Let's Encrypt</b>. Δοκιμάστε πρώτα την υπηρεσία δοκιμών αν θέλετε να ελέγξετε τη ρύθμιση χωρίς να εξαντλήσετε τα όρια του Let's Encrypt.</li></ol>
+<p>Κάθε Pi εγκαθιστά το certbot αν χρειάζεται, αποδεικνύει το όνομά του και επανεκκινεί τον πίνακά του. Από τότε ανοίξτε τον με το όνομά του. Το certbot ανανεώνει το πιστοποιητικό μόνο του, και έρχεται ειδοποίηση όταν μια ανανέωση αποτύχει. Και τα Pi επικοινωνούν μεταξύ τους με αυτά τα ονόματα και ελέγχουν τα πιστοποιητικά όπως σε κάθε ιστοσελίδα.</p>
+</section>
+<section class="sec" id="signed"><h2><span class="n">22</span> Υπογεγραμμένες εκδόσεις</h2>
+<p>Κάθε έκδοση φέρει μια υπογραφή, <code>install.sh.sig</code>, φτιαγμένη με το κλειδί εκδόσεων του DNS Pair Watch. Κάθε Pi κρατά το δημόσιο μισό εκείνου του κλειδιού, και το <b>Ενημέρωση πίνακα</b> και το παράθυρο συντήρησης εγκαθιστούν μια λήψη μόνο όταν ταιριάζει η υπογραφή της. Για να ελέγξετε με το χέρι έναν εγκαταστάτη που κατεβάσατε:</p>
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
+<p>Πρέπει να απαντήσει Good "dpw-release" signature. Το αποτύπωμα του κλειδιού είναι <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
+</section>
+<section class="sec" id="remote"><h2><span class="n">23</span> Πρόσβαση μακριά από το σπίτι</h2>
+<p>Μην ανοίγετε ποτέ τη θύρα του πίνακα στον router σας προς το internet. Χρησιμοποιήστε αντί γι' αυτό μια ιδιωτική σύνδεση δικτύου. Το Tailscale λειτουργεί καλά: εγκαταστήστε το σε ένα Pi, δηλώστε το οικιακό σας δίκτυο ως subnet route, εγκρίνετέ το, και εγκαταστήστε το Tailscale στο laptop ή στο τηλέφωνό σας. Ένα VPN WireGuard στον router σας κάνει το ίδιο. Τα Pi σε διαφορετικές τοποθεσίες χρειάζονται επίσης τέτοια σύνδεση μεταξύ τους, ώστε να βλέπουν και να παρακολουθούν το ένα το άλλο.</p>
+<p>Για να ανοίγετε τον πίνακα ως εφαρμογή: στο Safari σε Mac <b>Αρχείο</b>, <b>Προσθήκη στο Dock</b>, στο Chrome <b>Μετάδοση, αποθήκευση και κοινοποίηση</b>, <b>Δημιουργία συντόμευσης</b>, <b>Άνοιγμα ως παράθυρο</b>, στο Edge <b>Εφαρμογές</b>, <b>Εγκατάσταση αυτής της τοποθεσίας ως εφαρμογής</b>, και σε iPhone <b>Κοινοποίηση</b>, <b>Προσθήκη στην οθόνη Αφετηρίας</b>.</p>
+</section>
+<section class="sec" id="data"><h2><span class="n">24</span> Τα δεδομένα σας</h2>
+<ul><li>Όλα μένουν στα Pi σας, στο <code>/var/lib/dnspairwatch</code>. Τίποτα δεν στέλνεται στον δημιουργό ή σε άλλη υπηρεσία, εκτός από όσα ενεργοποιείτε εσείς: ειδοποιήσεις, αντίγραφα αλλού, syslog, MQTT, σήμα ζωής και Κεντρική προβολή.</li><li>Οι μετρήσεις κρατιούνται για περίπου 13 μήνες, κάτω από 20 MB ανά Pi.</li><li>Οι μετρήσεις ερωτημάτων διαβάζονται από τη βάση του ίδιου του Pi-hole χωρίς να αλλάζει. Η υπηρεσία web μπορεί να διαβάζει εκείνο το αρχείο, τις λίστες αποκλεισμού του Pi-hole για τις αναζητήσεις, και τίποτα άλλο του Pi-hole.</li><li>Η μόνη κίνηση που δημιουργούν τα Pi έξω από το δίκτυό σας είναι μια δοκιμαστική αναζήτηση κάθε 2 λεπτά και οι δοκιμές τριών δημόσιων υπηρεσιών DNS κάθε 5 λεπτά. Επικοινωνούν με το GitHub μόνο όταν ενημερώνετε τον πίνακα.</li><li>Ο browser σας ρωτά το GitHub μία φορά σε κάθε φόρτωση της σελίδας αν υπάρχει νεότερη έκδοση, χωρίς καμία πληροφορία για εσάς ή τα Pi σας.</li></ul>
+</section>
+<section class="sec" id="doctor"><h2><span class="n">25</span> Ο αυτοέλεγχος</h2>
+<p>Σε οποιοδήποτε Pi, τρέξτε:</p>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
+<p>Περνά από όλα όσα χρειάζεται το DNS Pair Watch και λέει για κάθε έλεγχο ok, WARN ή FAIL, με το τι να κάνετε. Ελέγχει τις ρυθμίσεις και αν αυτό το Pi περιλαμβάνεται σε αυτές, το Pi-hole και το τοπικό DNS, τις υπηρεσίες του πίνακα, ότι ο πίνακας απαντά σε IPv4 και IPv6, τις μετρήσεις και τις λεπτομέρειες, την πρόσβαση στη βάση ερωτημάτων, το ρολόι, το πιστοποιητικό, το κλειδί εκδόσεων, τους admin και το αρχείο ελέγχου, τον χώρο στον δίσκο, το DNS και την έκδοση κάθε άλλου Pi, το keepalived, το nebula-sync και τα αντίγραφα. Δεν αλλάζει τίποτα. Το <code>--json</code> δίνει το ίδιο για script, και ο κωδικός εξόδου είναι 1 όταν κάτι είναι χαλασμένο. Τρέξτε τον μετά την εγκατάσταση, μετά από ενημέρωση και όποτε κάτι φαίνεται λάθος.</p>
+</section>
+<section class="sec" id="trouble"><h2><span class="n">26</span> Αντιμετώπιση προβλημάτων</h2>
+<h3>Μια κάρτα λέει ότι δεν φτάνει ένα Pi</h3>
+<p>Ελέγξτε ότι το Pi είναι αναμμένο και η διεύθυνσή του στις Ρυθμίσεις είναι σωστή. Μέσω HTTPS, ανοίξτε τον σύνδεσμο στην κάρτα και αποδεχτείτε το πιστοποιητικό. Στο Pi, το <code>sudo dnspairwatch-doctor</code> δείχνει τι φταίει.</p>
+<h3>Μια εργασία λέει ότι κανένα άλλο Pi αυτής της τοποθεσίας δεν απαντά</h3>
+<p>Οι εργασίες που διακόπτουν το DNS χρειάζονται ένα άλλο Pi της ίδιας τοποθεσίας που απαντά DNS. Ελέγξτε ότι το άλλο Pi λειτουργεί και ότι και τα δύο έχουν την ίδια τοποθεσία στις Ρυθμίσεις.</p>
+<h3>Τα Pi δείχνουν διαφορετικές ρυθμίσεις ή εκδόσεις</h3>
+<p>Τρέξτε τον ίδιο εγκαταστάτη σε κάθε Pi, και μετά αποθηκεύστε τις ρυθμίσεις σε κάθε Pi από μία σελίδα.</p>
+<h3>Οι μετρήσεις είναι παλιές ή λείπουν</h3>
+<p>Το <code>sudo /usr/local/bin/dnspairwatch-collect</code> παίρνει μια μέτρηση με το χέρι και δείχνει τυχόν σφάλμα.</p>
+<h3>Οι κωδικοί δύο παραγόντων απορρίπτονται</h3>
+<p>Το ρολόι του Pi είναι μάλλον λάθος. Το <code>timedatectl</code> το δείχνει, και το <code>sudo timedatectl set-ntp true</code> ενεργοποιεί τον συγχρονισμό ώρας.</p>
+<h3>Το Chrome δεν ανοίγει τον πίνακα</h3>
+<p>Γράψτε ολόκληρη τη διεύθυνση με <code>https://</code>. Με ενεργό το HTTPS, τα Pi δεν απαντούν πια σε απλό HTTP.</p>
+<h3>Μια διεύθυνση IPv6 δεν ανοίγει</h3>
+<p>Γράψτε την σε αγκύλες στον browser, για παράδειγμα <code>http://[fd00::10]:8099</code>. Μια τοπική διεύθυνση σύνδεσης, που αρχίζει με fe80, δεν μπορεί να χρησιμοποιηθεί.</p>
+</section>
+<section class="sec" id="update"><h2><span class="n">27</span> Ενημέρωση και αφαίρεση</h2>
+<p>Για ενημέρωση, πατήστε <b>Ενημέρωση πίνακα</b> σε κάθε κάρτα όταν βγει νέα έκδοση, ή τρέξτε το νέο <code>install.sh</code> σε κάθε Pi, το ένα μετά το άλλο. Όλα όσα ρυθμίσατε μένουν. Για αφαίρεση, τρέξτε <code>sudo bash install.sh --uninstall</code>. Αφαιρεί τις υπηρεσίες και τα προγράμματα, και μια ρύθμιση keepalived που δημιούργησε. Το ιστορικό και τα αντίγραφά σας μένουν στο <code>/var/lib/dnspairwatch</code> μέχρι να σβήσετε εκείνο τον φάκελο.</p>
+<p>Όταν το DNS Pair Watch ήρθε από το αποθετήριο apt, το <b>Ενημέρωση πίνακα</b> το ενημερώνει μέσω apt, όπως και το συνηθισμένο σας <code>sudo apt upgrade</code>.</p>
+</section>
+<section class="sec" id="replace"><h2><span class="n">28</span> Αντικατάσταση ενός Pi</h2>
+<p>Όταν ένα Pi χαλάσει ή αποτύχει η κάρτα SD ή ο SSD του, τα άλλα Pi της τοποθεσίας του συνεχίζουν να απαντούν DNS και ο πίνακας το δείχνει εκτός λειτουργίας. Για να βάλετε αντικαταστάτη στη θέση του:</p>
+<ol><li>Εγκαταστήστε το Raspberry Pi OS στο νέο υλικό και δώστε του τη διεύθυνση του παλιού Pi, με κράτηση στον router ή σταθερή διεύθυνση. Αν πάρει νέα διεύθυνση, αλλάξτε την μετά στις <b>Ρυθμίσεις</b> στα άλλα Pi.</li><li>Εγκαταστήστε το Pi-hole. Αν τρέχει το nebula-sync στο κύριο Pi, φέρνει τις λίστες, τους κανόνες και τις ρυθμίσεις στην επόμενη εκτέλεσή του. Αλλιώς επαναφέρετε το τελευταίο αντίγραφο Teleporter, που βρίσκεται στο <code>/var/lib/dnspairwatch/backups</code> στα άλλα Pi και σε κάθε μέρος που αναφέρεται στα <b>Αντίγραφα ασφαλείας</b>.</li><li>Τρέξτε τον εγκαταστάτη με τις ίδιες απαντήσεις και τον ίδιο κωδικό admin όπως στα άλλα Pi. Μετά συνδεθείτε, ανοίξτε το <b>Χρήστες</b> και πατήστε <b>Αντιγραφή των χρηστών</b> σε κάθε άλλο Pi, ώστε το νέο Pi να πάρει τους χρήστες, τους κωδικούς και τη σύνδεση δύο παραγόντων των άλλων.</li><li>Αν είναι ενεργό το HTTPS, το νέο Pi έφτιαξε νέα αρχή πιστοποίησης. Εμπιστευτείτε την στις συσκευές σας, δείτε <a href="#https">HTTPS</a>, και σε κάθε άλλο Pi τρέξτε <code>sudo rm /var/lib/dnspairwatch/conf/peer_ca*.pem</code> ώστε να μάθουν τη νέα στην επόμενη μέτρησή τους.</li><li>Αν το DNS Pair Watch ρύθμισε το keepalived, τρέξτε τον εγκαταστάτη με <code>DPW_FAILOVER=1</code> ώστε το νέο Pi να πάρει την παλιά του θέση στη σειρά.</li><li>Τρέξτε <code>sudo dnspairwatch-doctor</code> σε κάθε Pi της τοποθεσίας και μετά την <b>Άσκηση εναλλαγής</b>.</li></ol>
+<p>Το ιστορικό του παλιού Pi χάνεται με την κάρτα του, εκτός αν κρατήσατε αντίγραφο του <code>/var/lib/dnspairwatch</code>. Το ίδιο και το αρχείο ελέγχου του, εκτός αν στελνόταν σε ένα SIEM μέσω syslog, που είναι καλός λόγος να ενεργοποιήσετε το syslog.</p>
+</section>
+<section class="sec" id="a11y"><h2><span class="n">29</span> Προσβασιμότητα</h2>
+<p>Ο πίνακας και αυτή η βοήθεια στοχεύουν στο επίπεδο AA των WCAG 2.1 και 2.2, το επίπεδο που ζητείται από τους ευρωπαϊκούς δημόσιους φορείς. Κάθε αλλαγή ελέγχεται αυτόματα με το axe-core, σε φωτεινό και σκοτεινό θέμα και σε κάθε γλώσσα, και ο έλεγχος αποτυγχάνει σε οποιοδήποτε εύρημα. Το κείμενο έχει αρκετή αντίθεση και στα δύο θέματα, κάθε πεδίο έχει ετικέτα, ένα ορατό περίγραμμα δείχνει πού βρίσκεται το πληκτρολόγιο, ένας σύνδεσμος στην κορυφή οδηγεί κατευθείαν στον πίνακα, οι ενότητες που διπλώνουν στο τηλέφωνο λειτουργούν με πληκτρολόγιο και αναγνώστη οθόνης, η γλώσσα της σελίδας ακολουθεί την επιλογή σας, και η κίνηση σταματά όταν το σύστημά σας ζητά μειωμένη κίνηση. Τα διαγράμματα έχουν σύντομη περιγραφή, και οι τιμές τους είναι γραμμένες στο υπόμνημα.</p>
+<p>Ένας αυτόματος έλεγχος δεν τα βρίσκει όλα. Αν κάτι σας εμποδίζει, ανοίξτε ένα issue στο GitHub και πείτε τι χρησιμοποιείτε, για παράδειγμα VoiceOver σε iPhone.</p>
+</section>
+<section class="sec" id="commands"><h2><span class="n">30</span> Αναφορά εντολών</h2>
+<table><tr><th>Εντολή</th><th>Τι κάνει</th></tr><tr><td><code>sudo dnspairwatch-doctor</code></td><td>Ο αυτοέλεγχος</td></tr><tr><td><code>sudo bash install.sh</code></td><td>Εγκαθιστά ή ενημερώνει</td></tr><tr><td><code>sudo bash install.sh --uninstall</code></td><td>Αφαιρεί το DNS Pair Watch</td></tr><tr><td><code>sudo /usr/local/bin/dnspairwatch-collect</code></td><td>Παίρνει μια μέτρηση τώρα</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</code></td><td>Δείχνει τι θα έκανε η ρύθμιση εναλλαγής</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py verify --full</code></td><td>Ελέγχει όλο το αρχείο ελέγχου, μαζί με τα σφραγισμένα αρχεία</td></tr><tr><td><code>sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock</code></td><td>Αίρει κάθε κλείδωμα σύνδεσης</td></tr><tr><td><code>systemctl status dnspairwatch-web</code></td><td>Δείχνει αν τρέχει ο πίνακας</td></tr></table>
+</section>
+<section class="sec" id="glossary"><h2><span class="n">31</span> Γλωσσάρι</h2>
+<table><tr><th>Λέξη</th><th>Σημασία</th></tr><tr><td>Τοποθεσία</td><td>Ένα μέρος του οποίου τα Pi εξυπηρετούν τις ίδιες συσκευές και καλύπτουν το ένα το άλλο.</td></tr><tr><td>Κοινή διεύθυνση</td><td>Η διεύθυνση που δίνει ο router ως διακομιστή DNS, την οποία κρατά ένα Pi της τοποθεσίας κάθε φορά.</td></tr><tr><td>keepalived</td><td>Το πρόγραμμα που μεταφέρει την κοινή διεύθυνση ανάμεσα στα Pi.</td></tr><tr><td>Εναλλαγή</td><td>Η μεταφορά της κοινής διεύθυνσης σε άλλο Pi όταν αυτό που την κρατά σταματήσει.</td></tr><tr><td>nebula-sync</td><td>Ένα ξεχωριστό εργαλείο που αντιγράφει τις ρυθμίσεις του Pi-hole από ένα Pi στα άλλα.</td></tr><tr><td>Gravity</td><td>Η βάση του Pi-hole με τα αποκλεισμένα domain, που ξαναχτίζεται από τις λίστες αποκλεισμού.</td></tr><tr><td>Teleporter</td><td>Το αντίγραφο ασφαλείας ρυθμίσεων του ίδιου του Pi-hole.</td></tr><tr><td>Αρχείο ελέγχου</td><td>Η καταγραφή όλων όσων έγιναν σε ένα Pi, με κάθε εγγραφή δεμένη με την προηγούμενη.</td></tr></table>
+</section>
+<section class="sec" id="licence"><h2><span class="n">32</span> Άδεια και υποστήριξη</h2>
+<p>Το DNS Pair Watch είναι © 2026 John Zeppos και διατίθεται με την άδεια MIT. Μπορείτε να το χρησιμοποιείτε, να το αντιγράφετε, να το αλλάζετε και να το μοιράζεστε, και εμπορικά, αρκεί να το συνοδεύουν η σημείωση πνευματικών δικαιωμάτων και η άδεια. Παρέχεται χωρίς καμία εγγύηση. Γράφτηκε με τη βοήθεια τεχνητής νοημοσύνης υπό τον σχεδιασμό και την καθοδήγηση του John Zeppos.</p>
+<p>Το Pi-hole είναι σήμα κατατεθέν της Pi-hole LLC. Αυτό το έργο δεν συνδέεται ούτε υποστηρίζεται από την Pi-hole LLC. Αν το DNS Pair Watch σας είναι χρήσιμο, σκεφτείτε να υποστηρίξετε και το ίδιο το Pi-hole.</p>
+<p>Ερωτήσεις, ιδέες και αναφορές σφαλμάτων είναι ευπρόσδεκτες στη <a href="https://github.com/JZep2025/DNS-Pair-Watch" target="_blank" rel="noopener">σελίδα του έργου στο GitHub</a>. Μπορείτε να υποστηρίξετε τη συνέχεια της δουλειάς στο <a href="https://buymeacoffee.com/jzeppos" target="_blank" rel="noopener">buymeacoffee.com/jzeppos</a>.</p>
+</section>
+<div class="empty" id="empty">Καμία ενότητα δεν ταιριάζει</div>
 <div class="foot">DNS Pair Watch for Pi-hole · © 2026 John Zeppos · MIT licence</div>
 </main>
 </div>
@@ -10873,7 +11441,7 @@ cat > "$D/www/help.js" <<'DPW_WWW'
   try { t = localStorage.getItem("dpw-theme") || "system"; lang = localStorage.getItem("dpw-lang"); } catch (e) {}
   if (t !== "system") document.documentElement.setAttribute("data-theme", t);
   // opened from the dashboard in another language: go to the help in that language
-  const page = { en: "help.html", de: "help.de.html", fr: "help.fr.html", it: "help.it.html", es: "help.es.html" };
+  const page = { en: "help.html", de: "help.de.html", fr: "help.fr.html", it: "help.it.html", es: "help.es.html", el: "help.el.html" };
   const here = location.pathname.split("/").pop() || "help.html";
   if (lang && page[lang] && page[lang] !== here && here === "help.html" && !/[?&]stay/.test(location.search) &&
       [...$("lang").options].some(o => o.value === page[lang])) {
@@ -10935,11 +11503,18 @@ const I18N_DATA = {
 ", with the metrics token as a Bearer token.": ", mit dem Metrik-Token als Bearer-Token.",
 "A Pi runs hotter than the alarm line": "Ein Pi ist heisser als die Alarmlinie",
 "A day": "Pro Tag",
+"A device shows suspicious traffic, such as random names or DNS tunnelling": "Ein Gerät zeigt verdächtigen Verkehr, etwa zufällige Namen oder DNS-Tunneling",
+"A problem opens an incident and its back to normal message resolves it.": "Ein Problem eröffnet einen Vorfall, und seine Entwarnung schliesst ihn.",
 "Access token, if your topic needs one": "Zugriffstoken, falls Ihr Thema eines braucht",
 "Add": "Hinzufügen",
 "Add a Pi": "Pi hinzufügen",
+"Add an installation": "Installation hinzufügen",
 "Add or change": "Hinzufügen oder ändern",
+"Address": "Adresse",
 "Address on your network": "Adresse in Ihrem Netzwerk",
+"Address that receives a JSON POST": "Adresse, die einen JSON-POST empfängt",
+"Address {0}, token {1}. Copy the token now, it is shown only once.": "Adresse {0}, Token {1}. Kopieren Sie das Token jetzt, es wird nur einmal gezeigt.",
+"Address, for example from healthchecks.io or an Uptime Kuma push monitor": "Adresse, zum Beispiel von healthchecks.io oder einem Push-Monitor in Uptime Kuma",
 "Administration": "Verwaltung",
 "Alarm line on the chart": "Alarmlinie im Diagramm",
 "Alerts": "Warnungen",
@@ -10947,13 +11522,17 @@ const I18N_DATA = {
 "Allow or block rule": "Erlaubnis- oder Sperrregel",
 "Allow {0} on every Pi? Pi-hole then answers it normally, even when a blocklist contains it.": "{0} auf jedem Pi erlauben? Pi-hole beantwortet ihn dann normal, auch wenn eine Blockliste ihn enthält.",
 "An HTTPS certificate runs out within three weeks": "Ein HTTPS-Zertifikat läuft innert drei Wochen ab",
+"An installation in the Central view cannot be reached or a Pi there stops answering DNS": "Eine Installation in der Zentralansicht ist nicht erreichbar oder ein Pi dort beantwortet kein DNS mehr",
 "Another Pi stops answering DNS": "Ein anderer Pi beantwortet DNS nicht mehr",
 "Another machine": "Anderer Rechner",
 "Answer": "Antwort",
 "Anyone on your network can read it until you make a token": "Jeder in Ihrem Netzwerk kann sie lesen, bis Sie ein Token erstellen",
 "Apple usage reporting": "Apple-Nutzungsberichte",
+"Application token": "Anwendungs-Token",
 "Apply": "Anwenden",
 "Apply the settings from {0} to every Pi? Each Pi keeps its current settings as a version first.": "Die Einstellungen aus {0} auf jeden Pi anwenden? Jeder Pi behält zuerst seine aktuellen Einstellungen als Version.",
+"Ask them now": "Jetzt abfragen",
+"Asking…": "Wird abgefragt…",
 "At each site the Pis go one after the other, the one serving the network last. Each starts only when the Pis before it finished in good health and answer DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.": "An jedem Standort sind die Pis nacheinander an der Reihe, der Pi, der das Netzwerk bedient, zuletzt. Jeder beginnt nur, wenn die Pis vor ihm gesund fertig sind und DNS beantworten, sonst überspringt er dieses Fenster und eine Warnung sagt warum. Jede Aufgabe behält die üblichen Sicherungen.",
 "At least {0} characters. It changes on every Pi, then you sign in again.": "Mindestens {0} Zeichen. Es ändert sich auf jedem Pi, danach melden Sie sich neu an.",
 "At most this many messages an hour": "Höchstens so viele Nachrichten pro Stunde",
@@ -10964,6 +11543,7 @@ const I18N_DATA = {
 "Backup destination test": "Test des Sicherungsziels",
 "Backup destinations": "Sicherungsziele",
 "Backups": "Sicherungen",
+"Bearer token, if it needs one": "Bearer-Token, falls nötig",
 "Block on every Pi": "Auf jedem Pi sperren",
 "Block {0} on every Pi? Pi-hole then blocks it for every device.": "{0} auf jedem Pi sperren? Pi-hole sperrt ihn dann für jedes Gerät.",
 "Blocked": "Gesperrt",
@@ -10973,23 +11553,30 @@ const I18N_DATA = {
 "Boot firmware": "Boot-Firmware",
 "Boot firmware update": "Boot-Firmware-Update",
 "Boot firmware, restarts the Pi when there is one": "Boot-Firmware, startet den Pi neu, falls vorhanden",
+"Bot token": "Bot-Token",
 "Bot token, from @BotFather": "Bot-Token, von @BotFather",
+"Broker, for example the Mosquitto add-on": "Broker, zum Beispiel das Mosquitto-Add-on",
 "Busiest devices": "Aktivste Geräte",
 "By": "Von",
+"Call an address every two minutes while DNS answers": "Alle zwei Minuten eine Adresse aufrufen, solange DNS antwortet",
 "CallMeBot API key": "CallMeBot-API-Schlüssel",
 "Cameras": "Kameras",
 "Cancel": "Abbrechen",
 "Cannot reach {0}.": "{0} ist nicht erreichbar.",
 "Cannot read the history.": "Verlauf nicht lesbar.",
 "Cannot read the users, sign in as admin.": "Benutzer nicht lesbar, melden Sie sich als admin an.",
+"Central view": "Zentralansicht",
 "Chain broken at entry {0}": "Kette unterbrochen bei Eintrag {0}",
 "Chain intact": "Kette intakt",
 "Change password": "Passwort ändern",
+"Channel webhook address": "Webhook-Adresse des Kanals",
+"Chart over time, with its latest values in the legend": "Verlaufsdiagramm, die neuesten Werte stehen in der Legende",
 "Chat id": "Chat-ID",
 "Check for system updates on {0}?": "Auf {0} nach Systemupdates suchen?",
 "Check for updates": "Nach Updates suchen",
 "Close": "Schliessen",
 "Cloud": "Cloud",
+"Cloudflare API token, allowed to edit DNS of that zone": "Cloudflare-API-Token, das DNS dieser Zone bearbeiten darf",
 "Code from your authenticator app": "Code aus Ihrer Authenticator-App",
 "Colour theme": "Farbschema",
 "Compare with now": "Mit jetzt vergleichen",
@@ -10997,6 +11584,8 @@ const I18N_DATA = {
 "Connection": "Verbindung",
 "Container update": "Container-Update",
 "Copies elsewhere": "Kopien anderswo",
+"Copy every user of {0}, with passwords, roles and two factor sign in, to {1}?": "Jeden Benutzer von {0} mit Passwörtern, Rollen und Zwei-Faktor-Anmeldung auf {1} kopieren?",
+"Copy the users of {0} to every other Pi": "Die Benutzer von {0} auf jeden anderen Pi kopieren",
 "Copy these now, they are shown only once:": "Kopieren Sie diese jetzt, sie werden nur einmal angezeigt:",
 "Could not read the alert settings.": "Warnungseinstellungen nicht lesbar.",
 "Counted": "Gezählt",
@@ -11008,6 +11597,7 @@ const I18N_DATA = {
 "DNS answering": "DNS-Antworten",
 "DNS availability": "DNS-Verfügbarkeit",
 "DNS availability of your Pis, per site when there are several, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Every Pi must be reachable for a complete report.": "DNS-Verfügbarkeit Ihrer Pis, bei mehreren Standorten je Standort, Ausfälle und Wiederherstellungszeit, Failovers, Failover-Übungen und jede Wartungsaufgabe, mit einem Fingerabdruck im Prüfprotokoll. Für einen vollständigen Bericht muss jeder Pi erreichbar sein.",
+"DNS name, only for a Let's Encrypt certificate": "DNS-Name, nur für ein Let's-Encrypt-Zertifikat",
 "DNS not answering": "DNS antwortet nicht",
 "DNS servers": "DNS-Server",
 "DNS stops answering on a Pi": "DNS antwortet auf einem Pi nicht mehr",
@@ -11019,7 +11609,10 @@ const I18N_DATA = {
 "Detail": "Detail",
 "Device": "Gerät",
 "Device {0}": "Gerät {0}",
+"Discord": "Discord",
+"Discovery prefix": "Discovery-Präfix",
 "Displays": "Bildschirme",
+"Do this only when you know what the device does there.": "Tun Sie das nur, wenn Sie wissen, was das Gerät dort tut.",
 "Docker containers": "Docker-Container",
 "Domains blocked": "Gesperrte Domains",
 "Download": "Herunterladen",
@@ -11028,12 +11621,15 @@ const I18N_DATA = {
 "Download the certificate authority of {0}": "Zertifizierungsstelle von {0} herunterladen",
 "Downtime": "Ausfallzeit",
 "Duration": "Dauer",
+"Each Pi appears as a device with DNS, shared address, problems, temperature, answer time, queries, blocked, updates, suspicious names and the last alert. Sensors go unavailable ten minutes after a Pi stops reporting.": "Jeder Pi erscheint als Gerät mit DNS, gemeinsamer Adresse, Problemen, Temperatur, Antwortzeit, Abfragen, Gesperrtem, Updates, verdächtigen Namen und der letzten Warnung. Sensoren werden zehn Minuten nach der letzten Meldung eines Pi unverfügbar.",
 "Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.": "Jeder Pi hat eine eigene Zertifizierungsstelle, die nur für Adressen in Ihrem Heimnetz bürgen darf. Laden Sie sie über den Link oben von jedem Pi herunter und vertrauen Sie ihr einmal auf jedem Mac, iPhone oder PC, dann warnt der Browser nie wieder, auch nach Erneuerungen nicht. Die Hilfe zeigt die Schritte. Ein neuer Port oder HTTPS startet das Dashboard auf den gespeicherten Pis neu, und diese Seite wechselt zur neuen Adresse.",
+"Each Pi installs certbot if needed, proves the name through Cloudflare and restarts its dashboard. Open it under that name afterwards.": "Jeder Pi installiert bei Bedarf certbot, beweist den Namen über Cloudflare und startet sein Dashboard neu. Öffnen Sie es danach unter diesem Namen.",
 "Each Pi watches itself and the others, so an alert still comes when one Pi is down, and only one Pi sends it. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.": "Jeder Pi überwacht sich und die anderen, so kommt auch eine Warnung, wenn ein Pi ausfällt, und nur ein Pi sendet sie. Jedes Problem erhält eine Entwarnung. Geheimnisse bleiben auf den Pis und erscheinen hier als Sterne.",
 "Each next Pi of a site starts this many minutes later": "Jeder nächste Pi eines Standorts beginnt so viele Minuten später",
 "Each one signs you in once in place of a code, if you lose your phone. They are shown only now.": "Jeder meldet Sie einmal statt eines Codes an, falls Sie Ihr Telefon verlieren. Sie werden nur jetzt angezeigt.",
 "Edit": "Bearbeiten",
 "Email": "E-Mail",
+"Email for expiry notices from Let's Encrypt, optional": "E-Mail für Ablaufhinweise von Let's Encrypt, freiwillig",
 "Encrypt before it leaves the Pi": "Verschlüsseln, bevor es den Pi verlässt",
 "Encrypted proxy": "Verschlüsselter Proxy",
 "Energy last {0} h": "Energie letzte {0} h",
@@ -11041,10 +11637,12 @@ const I18N_DATA = {
 "Enter the code from your authenticator app": "Geben Sie den Code aus Ihrer Authenticator-App ein",
 "Ethernet link": "Ethernet-Verbindung",
 "Event": "Ereignis",
+"Every Pi holds the same users.": "Jeder Pi hat dieselben Benutzer.",
 "Every configuration backup, the nightly one at {0} and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.": "Jede Konfigurationssicherung, die nächtliche um {0} und Jetzt sichern, wird an jedes eingeschaltete Ziel kopiert, und jede Kopie wird nach dem Eintreffen geprüft. Nutzen Sie mindestens ein Ziel, das nicht die eigene Platte dieses Pi ist.",
 "Every saved change keeps a version, the last {0} on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.": "Jede gespeicherte Änderung behält eine Version, die letzten {0} auf jedem Pi. Geheimnisse verlassen den Pi nie: Eine exportierte Datei enthält stattdessen Sterne, und Wiederherstellen oder Importieren behält die aktuell gesetzten Geheimnisse. Benutzer gehören nicht dazu.",
 "Everyone must sign in before seeing the dashboard": "Jeder muss sich anmelden, bevor er das Dashboard sieht",
 "Everything from that entry on cannot be trusted.": "Ab diesem Eintrag ist nichts mehr vertrauenswürdig.",
+"Examples": "Beispiele",
 "Export CSV": "CSV exportieren",
 "Export JSON lines": "JSON-Zeilen exportieren",
 "Export the settings": "Einstellungen exportieren",
@@ -11054,25 +11652,43 @@ const I18N_DATA = {
 "Failovers": "Failovers",
 "Fan": "Lüfter",
 "First Pi": "Erster Pi",
+"First day": "Erster Tag",
 "Folder in the cloud": "Ordner in der Cloud",
 "Folder in the share": "Ordner in der Freigabe",
 "Folder on that machine": "Ordner auf diesem Rechner",
 "Folder on this Pi": "Ordner auf diesem Pi",
 "Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups": "Ordner auf diesem Pi, unter /mnt, /media, /srv, /home oder /var/backups",
+"For a dashboard you reach under a name of your own, such as pihole.example.org, with a certificate every browser trusts. The name's zone must be on Cloudflare: the Pi proves it owns the name with a DNS record, so no port is opened to the internet. Give each Pi its DNS name above, switch on HTTPS and save first.": "Für ein Dashboard, das Sie unter einem eigenen Namen wie pihole.example.org erreichen, mit einem Zertifikat, dem jeder Browser vertraut. Die Zone des Namens muss bei Cloudflare liegen: Der Pi beweist mit einem DNS-Eintrag, dass ihm der Name gehört, so wird kein Port zum Internet geöffnet. Geben Sie jedem Pi oben seinen DNS-Namen, schalten Sie HTTPS ein und speichern Sie zuerst.",
 "For rsync, add this line to": "Für rsync fügen Sie diese Zeile hinzu zu",
+"Forget its certificate": "Sein Zertifikat vergessen",
 "Free for personal use. Send \"I allow callmebot to send me messages\" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.": "Kostenlos für den privaten Gebrauch. Senden Sie zuerst \"I allow callmebot to send me messages\" an die CallMeBot-Nummer auf WhatsApp, sie antwortet mit Ihrem API-Schlüssel. Die Hilfe zeigt die Schritte.",
 "Friday": "Freitag",
 "From": "Von",
+"Get Let's Encrypt certificates": "Let's-Encrypt-Zertifikate holen",
+"Get a Let's Encrypt certificate for {0}?": "Ein Let's-Encrypt-Zertifikat für {0} holen?",
+"Give the Pis a DNS name, switch on HTTPS and save first.": "Geben Sie den Pis zuerst einen DNS-Namen, schalten Sie HTTPS ein und speichern Sie.",
+"Gotify": "Gotify",
 "Gravity status": "Gravity-Status",
 "Gravity was updated less than 5 minutes ago": "Gravity wurde vor weniger als 5 Minuten aktualisiert",
 "HAT board": "HAT-Platine",
 "Handed over the shared address {0}": "Hat die gemeinsame Adresse {0} abgegeben",
 "Hardware": "Hardware",
+"Heartbeat": "Lebenszeichen",
 "Help": "Hilfe",
+"Home Assistant": "Home Assistant",
+"Home Assistant over MQTT": "Home Assistant über MQTT",
+"I accept the Let's Encrypt Subscriber Agreement": "Ich akzeptiere das Let's Encrypt Subscriber Agreement",
+"Ignore {0}": "{0} ignorieren",
+"Ignored: {0}": "Ignoriert: {0}",
 "Import a file": "Datei importieren",
+"In Teams, add the Workflows template \"Post to a channel when a webhook request is received\" and paste its address here.": "Fügen Sie in Teams die Workflows-Vorlage \"Post to a channel when a webhook request is received\" hinzu und fügen Sie ihre Adresse hier ein.",
+"Incoming webhook address": "Adresse des Incoming Webhook",
 "Input voltage": "Eingangsspannung",
 "Install all system updates on {0} now?": "Alle Systemupdates auf {0} jetzt installieren?",
 "Install system updates": "Systemupdates installieren",
+"Installation": "Installation",
+"Installations to watch": "Zu beobachtende Installationen",
+"Integration key, Events API v2": "Integrationsschlüssel, Events API v2",
 "Integrations": "Integrationen",
 "It is also copied to every backup destination that is on.": "Sie wird auch an jedes eingeschaltete Sicherungsziel kopiert.",
 "It is off the network for about a minute while {0} answers DNS. It only restarts if {1} is answering DNS. Restart the next Pi only after this one is back.": "Er ist etwa eine Minute offline, während {0} DNS beantwortet. Er startet nur neu, wenn {1} DNS beantwortet. Starten Sie den nächsten Pi erst neu, wenn dieser wieder da ist.",
@@ -11086,13 +11702,22 @@ const I18N_DATA = {
 "Keeps asking for": "Fragt immer wieder nach",
 "Key": "Schlüssel",
 "Language": "Sprache",
+"Last call: {0}": "Letzter Aufruf: {0}",
 "Last changed": "Zuletzt geändert",
 "Last configuration backup": "Letzte Konfigurationssicherung",
+"Last day": "Letzter Tag",
 "Last gravity update": "Letzte Gravity-Aktualisierung",
 "Last lookup time": "Letzte Abfragezeit",
 "Last sample": "Letzte Messung",
 "Last task": "Letzte Aufgabe",
+"Last try: {0}": "Letzter Versuch: {0}",
 "Let the encrypted proxy on {0} use only {1}?": "Den verschlüsselten Proxy auf {0} nur {1} nutzen lassen?",
+"Let's Encrypt certificate": "Let's-Encrypt-Zertifikat",
+"Let's Encrypt certificate for {0} installed": "Let's-Encrypt-Zertifikat für {0} installiert",
+"Let's Encrypt certificate, renewed by certbot": "Let's-Encrypt-Zertifikat, von certbot erneuert",
+"Let's Encrypt only issues certificates to those who accept its Subscriber Agreement": "Let's Encrypt stellt Zertifikate nur aus, wenn das Subscriber Agreement akzeptiert ist",
+"Let's Encrypt, for Pis with their own DNS name": "Let's Encrypt, für Pis mit eigenem DNS-Namen",
+"Lets a DNS Pair Watch elsewhere show this installation in its Central view, read only.": "Lässt ein DNS Pair Watch anderswo diese Installation in seiner Zentralansicht zeigen, nur lesend.",
 "Light": "Hell",
 "Lists and rules": "Listen und Regeln",
 "Lists on every Pi": "Listen auf jedem Pi",
@@ -11102,8 +11727,10 @@ const I18N_DATA = {
 "Look up": "Nachschlagen",
 "Look up a name": "Namen nachschlagen",
 "Looking…": "Suche…",
+"Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.": "Sucht nach Geräten, die viele zufällig wirkende Namen abfragen, wie Schadsoftware auf der Suche nach ihrem Steuerserver, und nach langen Strömen zufälliger Namen unter einer Domain, so verlassen Daten das Netz über DNS. Virenschutz, Mailfilter und CDNs, die das absichtlich tun, sind ausgenommen. Ein Fund ist einen Blick wert, kein Urteil.",
 "Lookup time for a new name, {0} (ms)": "Abfragezeit für einen neuen Namen, {0} (ms)",
 "Machine": "Rechner",
+"Machine generated names": "Maschinell erzeugte Namen",
 "Maintenance": "Wartung",
 "Maintenance and changes": "Wartung und Änderungen",
 "Maintenance window": "Wartungsfenster",
@@ -11111,11 +11738,14 @@ const I18N_DATA = {
 "Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.": "Ein neues Zertifikat auf den gewählten Pis erstellen? Tun Sie das nach einer Adressänderung. Ein selbst installiertes Zertifikat wird ersetzt, und Ihr Browser fragt erneut, ob er jedem Pi vertrauen soll.",
 "Make a new metrics token": "Neues Metrik-Token erstellen",
 "Make a new metrics token on every Pi? A token made earlier stops working.": "Auf jedem Pi ein neues Metrik-Token erstellen? Ein früheres Token funktioniert dann nicht mehr.",
+"Make a new token for a central view on {0}? A token made earlier stops working.": "Neues Token für eine Zentralansicht auf {0} erstellen? Ein früheres Token funktioniert dann nicht mehr.",
+"Make a token for a central view": "Token für eine Zentralansicht erstellen",
 "Make new certificates": "Neue Zertifikate erstellen",
 "Measured": "Gemessen",
 "Memory": "Arbeitsspeicher",
 "Memory type and speed": "Speichertyp und Takt",
 "Menu": "Menü",
+"Microsoft Teams": "Microsoft Teams",
 "Model": "Modell",
 "Monday": "Montag",
 "Month": "Monat",
@@ -11128,17 +11758,20 @@ const I18N_DATA = {
 "NOT answering": "antwortet NICHT",
 "Name": "Name",
 "Name it asks for": "Angefragter Name",
+"Needs a Viber bot of your own. Viber charges a monthly fee for bots made since February 2024. The Help page has the steps.": "Braucht einen eigenen Viber-Bot. Viber verlangt für Bots, die seit Februar 2024 erstellt wurden, eine monatliche Gebühr. Die Hilfe zeigt die Schritte.",
 "Network": "Netzwerk",
 "Network ports": "Netzwerkanschlüsse",
 "New password": "Neues Passwort",
 "New password again": "Neues Passwort wiederholen",
 "No answer from the Pis.": "Keine Antwort von den Pis.",
+"No answer.": "Keine Antwort.",
 "No channel is switched on and saved yet.": "Noch kein Kanal eingeschaltet und gespeichert.",
 "No data (off, restarting or unreachable)": "Keine Daten (aus, im Neustart oder nicht erreichbar)",
 "No data in this period.": "Keine Daten in diesem Zeitraum.",
 "No destinations yet. Add one below.": "Noch keine Ziele. Fügen Sie unten eines hinzu.",
 "No device keeps hammering a blocked name in this period.": "Kein Gerät fragt in diesem Zeitraum ständig nach einem gesperrten Namen.",
 "No differences.": "Keine Unterschiede.",
+"No installations yet.": "Noch keine Installationen.",
 "No other Pi at this site is set up to answer DNS meanwhile": "Kein anderer Pi an diesem Standort ist eingerichtet, um währenddessen DNS zu beantworten",
 "No outages or restarts in this period.": "Keine Ausfälle oder Neustarts in diesem Zeitraum.",
 "No query counts for this period.": "Keine Abfragezahlen für diesen Zeitraum.",
@@ -11146,11 +11779,15 @@ const I18N_DATA = {
 "No tests in this period yet.": "Noch keine Tests in diesem Zeitraum.",
 "Noisy devices in this period": "Laute Geräte in diesem Zeitraum",
 "Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.": "Nicht mit Pi-hole LLC verbunden oder von ihr unterstützt. Pi-hole ist eine eingetragene Marke von Pi-hole LLC.",
+"Not compared: {0}. Sign in there as admin too, for example with the password given when it was installed.": "Nicht verglichen: {0}. Melden Sie sich dort ebenfalls als Admin an, zum Beispiel mit dem Passwort aus der Installation.",
 "Not on any list or rule of this Pi.": "Auf keiner Liste und in keiner Regel dieses Pi.",
+"Not saved: {0}": "Nicht gespeichert: {0}",
+"Nothing suspicious in this period.": "Nichts Verdächtiges in diesem Zeitraum.",
 "OS": "Betriebssystem",
 "Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.": "Aus. Ergänzen Sie Ihr Passwort um einen Code aus Microsoft Authenticator oder einer anderen Authenticator-App.",
 "On": "Ein",
 "On.": "Ein.",
+"Open": "Öffnen",
 "Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.": "Öffnen Sie Microsoft Authenticator, wählen Sie Konto hinzufügen, Anderes Konto, und scannen Sie diesen Code. Oder wählen Sie Code manuell eingeben und tippen Sie den Schlüssel darunter ein.",
 "Opens the Pi-hole web interface of {0}": "Öffnet die Pi-hole-Weboberfläche von {0}",
 "Opens your computer's own terminal with ssh {0}": "Öffnet das Terminal Ihres Computers mit ssh {0}",
@@ -11158,10 +11795,12 @@ const I18N_DATA = {
 "Outages, restarts and failovers in this period": "Ausfälle, Neustarts und Failovers in diesem Zeitraum",
 "Outages, restarts and failovers in this period ({0}, DNS down {1} in total)": "Ausfälle, Neustarts und Failovers in diesem Zeitraum ({0}, DNS insgesamt {1} ausgefallen)",
 "PCIe devices": "PCIe-Geräte",
+"PagerDuty": "PagerDuty",
 "Passphrase, at least {0} characters, keep it somewhere safe": "Passphrase, mindestens {0} Zeichen, sicher aufbewahren",
 "Password": "Passwort",
 "Password, empty keeps the current one": "Passwort, leer lässt das aktuelle",
 "Password, to switch it off": "Passwort, zum Ausschalten",
+"Paste a Cloudflare API token that may edit DNS of that zone": "Fügen Sie ein Cloudflare-API-Token ein, das DNS dieser Zone bearbeiten darf",
 "Peripherals": "Peripheriegeräte",
 "Pi": "Pi",
 "Pi {0}": "Pi {0}",
@@ -11173,22 +11812,29 @@ const I18N_DATA = {
 "Pi-hole upgrade": "Pi-hole-Upgrade",
 "Pi-hole versions": "Pi-hole-Versionen",
 "Pi-hole's blocklists were not updated for over a week": "Die Blocklisten von Pi-hole wurden über eine Woche nicht aktualisiert",
+"Pis": "Pis",
 "Pis at the same site serve the same clients and cover for each other: a task that interrupts DNS on one Pi only starts while another Pi of its site answers. Give each place its own site, for example Home and Office.": "Pis am selben Standort bedienen dieselben Geräte und vertreten einander: Eine Aufgabe, die DNS auf einem Pi unterbricht, startet nur, während ein anderer Pi des Standorts antwortet. Geben Sie jedem Ort einen eigenen Standort, zum Beispiel Zuhause und Büro.",
 "Port": "Port",
+"Possible DNS tunnelling": "Mögliches DNS-Tunneling",
 "Power and cooling": "Strom und Kühlung",
 "Power draw now": "Leistung jetzt",
 "Power source": "Stromquelle",
+"Problems": "Probleme",
 "Processor": "Prozessor",
 "Protocol": "Protokoll",
 "Proxy servers": "Proxy-Server",
 "Proxy servers change": "Änderung der Proxy-Server",
 "Public DNS services seen from your line, encrypted (what the Pis use)": "Öffentliche DNS-Dienste von Ihrer Leitung aus, verschlüsselt (was die Pis nutzen)",
 "Public DNS services seen from your line, ordinary DNS on port {0} (for comparison)": "Öffentliche DNS-Dienste von Ihrer Leitung aus, normales DNS auf Port {0} (zum Vergleich)",
+"Publish every Pi to Home Assistant": "Jeden Pi an Home Assistant melden",
+"Pushover": "Pushover",
 "QR code for your authenticator app": "QR-Code für Ihre Authenticator-App",
 "Queries": "Abfragen",
+"Queries a day": "Abfragen pro Tag",
 "Queries over time": "Abfragen im Zeitverlauf",
 "Queries, {0}": "Abfragen, {0}",
 "Quiet period between alerts of the same kind, minutes": "Ruhezeit zwischen Warnungen gleicher Art, Minuten",
+"Read the Subscriber Agreement": "Das Subscriber Agreement lesen",
 "Reading the settings of every Pi…": "Lese die Einstellungen jedes Pi…",
 "Reading…": "Lese…",
 "Receiver, for example Wazuh, Splunk or Graylog": "Empfänger, zum Beispiel Wazuh, Splunk oder Graylog",
@@ -11231,11 +11877,13 @@ const I18N_DATA = {
 "SSH user, for the Terminal button": "SSH-Benutzer, für die Schaltfläche Terminal",
 "Saturday": "Samstag",
 "Save": "Speichern",
+"Save on this Pi": "Auf diesem Pi speichern",
 "Save settings": "Einstellungen speichern",
 "Save to": "Speichern auf",
 "Save to every Pi": "Auf jedem Pi speichern",
 "Saved": "Gespeichert",
 "Saved on every Pi, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.": "Auf jedem Pi gespeichert, damit dieselben Benutzer überall gelten. Betrachter sehen das Dashboard, Bediener führen zusätzlich Aufgaben aus, admins ändern zusätzlich Einstellungen und Benutzer und lesen das Prüfprotokoll. Fünf falsche Passwörter sperren einen Benutzer für 15 Minuten.",
+"Saved on {0}.": "Auf {0} gespeichert.",
 "Saving needs an admin. Save to every Pi so they all show the same dashboard.": "Speichern braucht einen admin. Speichern Sie auf jedem Pi, damit alle dasselbe Dashboard zeigen.",
 "Saving…": "Speichere…",
 "Scrape": "Abrufen",
@@ -11244,6 +11892,7 @@ const I18N_DATA = {
 "Send a summary every Monday morning, each Pi about itself": "Jeden Montagmorgen eine Zusammenfassung senden, jeder Pi über sich selbst",
 "Send a test": "Test senden",
 "Send alerts": "Warnungen senden",
+"Send alerts over MQTT too": "Warnungen auch über MQTT senden",
 "Send every audit entry by syslog (RFC {0})": "Jeden Protokolleintrag per Syslog senden (RFC {0})",
 "Sending a test from {0}…": "Sende einen Test von {0}…",
 "Server": "Server",
@@ -11266,6 +11915,7 @@ const I18N_DATA = {
 "Sign in as admin to make new certificates.": "Melden Sie sich als admin an, um neue Zertifikate zu erstellen.",
 "Sign in as admin to save the settings.": "Melden Sie sich als admin an, um die Einstellungen zu speichern.",
 "Sign in to continue on {0}.": "Melden Sie sich an, um auf {0} fortzufahren.",
+"Sign in to start {0} on {1}. It starts as soon as you are signed in.": "Melden Sie sich an, um {0} auf {1} zu starten. Es startet, sobald Sie angemeldet sind.",
 "Sign out": "Abmelden",
 "Sign out and in again so you are signed in on the new Pi too, then save once more.": "Melden Sie sich ab und wieder an, damit Sie auch auf dem neuen Pi angemeldet sind, und speichern Sie dann noch einmal.",
 "Signed in as": "Angemeldet als",
@@ -11276,13 +11926,18 @@ const I18N_DATA = {
 "Signs you in on every Pi for {0} hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.": "Meldet Sie für {0} Stunden auf jedem Pi an. Nach dem Update von der gemeinsamen PIN melden Sie sich als admin mit der alten PIN an und wählen ein Passwort.",
 "Site": "Standort",
 "Sites and failover": "Standorte und Failover",
+"Skip to the dashboard": "Zum Dashboard springen",
+"Slack": "Slack",
 "Start, local time of the Pis": "Beginn, Ortszeit der Pis",
 "Status": "Status",
+"Stop looking at names under {0} on every Pi?": "Namen unter {0} auf jedem Pi nicht mehr prüfen?",
 "Storage health": "Speicherzustand",
 "Sunday": "Sonntag",
+"Suspicious traffic in this period": "Verdächtiger Verkehr in diesem Zeitraum",
 "Switch off": "Ausschalten",
 "Switch off two factor sign in for {0} on every Pi? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.": "Zwei-Faktor-Anmeldung für {0} auf jedem Pi ausschalten? Tun Sie das, wenn Telefon und Wiederherstellungscodes verloren sind. Nach der Anmeldung lässt sie sich neu einrichten.",
 "Switch on": "Einschalten",
+"Switch on HTTPS in Settings first.": "Schalten Sie zuerst HTTPS in den Einstellungen ein.",
 "Sync now": "Jetzt synchronisieren",
 "Sync tool (nebula-sync)": "Synchronisierung (nebula-sync)",
 "Sync with nebula-sync": "Synchronisierung mit nebula-sync",
@@ -11299,21 +11954,26 @@ const I18N_DATA = {
 "Terminal": "Terminal",
 "Test from {0}": "Test von {0}",
 "Test the backup destination {0} from {1}?\n\nA small test file is copied there, checked and removed again.": "Das Sicherungsziel {0} von {1} aus testen?\n\nEine kleine Testdatei wird dorthin kopiert, geprüft und wieder entfernt.",
+"Test the broker": "Broker testen",
 "That code is not right, wait for the next one": "Dieser Code stimmt nicht, warten Sie auf den nächsten",
 "That file is not a settings file.": "Diese Datei ist keine Einstellungsdatei.",
 "That is not a name like example.com": "Das ist kein Name wie example.com",
 "That version compared with now": "Diese Version verglichen mit jetzt",
 "The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.": "Die Hilfe zeigt, wie man eine NAS-Freigabe, rsync und ein Cloud-Ziel wie SharePoint einrichtet.",
 "The Pi refused the request.": "Der Pi hat die Anfrage abgelehnt.",
+"The Pis do not hold the same users, passwords and two factor settings.": "Die Pis haben nicht dieselben Benutzer, Passwörter und Zwei-Faktor-Einstellungen.",
 "The Pis have different settings. These are the settings of the Pi this page came from. Saving to all of them makes them the same.": "Die Pis haben unterschiedliche Einstellungen. Dies sind die Einstellungen des Pi, von dem diese Seite stammt. Speichern auf allen gleicht sie an.",
 "The Pis have different users. Saving a user writes it to all of them.": "Die Pis haben unterschiedliche Benutzer. Ein gespeicherter Benutzer wird auf alle geschrieben.",
 "The SSD or SD card shows wear or errors": "Die SSD oder SD-Karte zeigt Verschleiss oder Fehler",
 "The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.": "Die Adresse, die Ihr Router als DNS-Server verteilt und die zum anderen Pi wechselt, wenn einer ausfällt. Das Dashboard zeigt, welcher Pi sie hält.",
 "The alarm temperature must be higher than the warning.": "Die Alarmtemperatur muss höher sein als die Warnung.",
+"The broker accepted {0}.": "Der Broker hat {0} angenommen.",
 "The current password is wrong": "Das aktuelle Passwort ist falsch",
 "The dashboard restarts with the new connection settings. This page moves to {0} in 10 seconds.": "Das Dashboard startet mit den neuen Verbindungseinstellungen neu. Diese Seite wechselt in 10 Sekunden zu {0}.",
 "The details are not available yet. They arrive with the next reading of every Pi, at most 5 minutes after the update.": "Die Details sind noch nicht da. Sie kommen mit der nächsten Messung jedes Pi, spätestens 5 Minuten nach dem Update.",
+"The email address does not look right": "Die E-Mail-Adresse sieht nicht richtig aus",
 "The maintenance window finished, failed or was skipped": "Das Wartungsfenster ist beendet, fehlgeschlagen oder übersprungen",
+"The service there warns you when the calls stop, which also covers a power cut or a dead line, where the Pis cannot send anything themselves.": "Der Dienst dort warnt Sie, wenn die Aufrufe ausbleiben. Das deckt auch einen Stromausfall oder eine tote Leitung ab, bei denen die Pis selbst nichts senden können.",
 "The shared address is the one your router hands out as DNS server and that moves to another Pi of the site when one fails. The dashboard shows which Pi holds it.": "Die gemeinsame Adresse verteilt Ihr Router als DNS-Server, und sie wechselt zu einem anderen Pi des Standorts, wenn einer ausfällt. Das Dashboard zeigt, welcher Pi sie hält.",
 "The shared address moves to another Pi": "Die gemeinsame Adresse wechselt zu einem anderen Pi",
 "The test uses the settings saved on {0}, so save first.": "Der Test nutzt die auf {0} gespeicherten Einstellungen, also zuerst speichern.",
@@ -11326,12 +11986,17 @@ const I18N_DATA = {
 "Throttling now": "Drosselung jetzt",
 "Thursday": "Donnerstag",
 "Tick at least one Pi that has an address.": "Wählen Sie mindestens einen Pi mit Adresse.",
+"Tick the Subscriber Agreement first.": "Haken Sie zuerst das Subscriber Agreement an.",
 "Time": "Zeit",
 "To, several separated by commas": "An, mehrere durch Kommas getrennt",
+"Token": "Token",
 "Too many wrong attempts, try again in 15 minutes": "Zu viele Fehlversuche, versuchen Sie es in 15 Minuten wieder",
 "Took over the shared address {0}": "Hat die gemeinsame Adresse {0} übernommen",
 "Top blocked domains": "Meistgesperrte Domains",
+"Topic for the Pis": "Topic für die Pis",
 "Topic, hard to guess": "Thema, schwer zu erraten",
+"Try the test service first, its certificates are not trusted by browsers": "Zuerst den Testdienst versuchen, seinen Zertifikaten vertrauen Browser nicht",
+"Trying the broker…": "Broker wird geprüft…",
 "Tuesday": "Dienstag",
 "Two factor": "Zwei Faktoren",
 "Two factor sign in": "Zwei-Faktor-Anmeldung",
@@ -11354,19 +12019,35 @@ const I18N_DATA = {
 "Updating…": "Aktualisiere…",
 "Upgrade Pi-hole": "Pi-hole aktualisieren",
 "Upgrade Pi-hole on {0} now?": "Pi-hole auf {0} jetzt aktualisieren?",
+"Use Discord": "Discord verwenden",
+"Use Gotify": "Gotify verwenden",
 "Use HTTPS (encrypted)": "HTTPS verwenden (verschlüsselt)",
+"Use PagerDuty": "PagerDuty verwenden",
+"Use Pushover": "Pushover verwenden",
+"Use Slack": "Slack verwenden",
+"Use TLS": "TLS verwenden",
+"Use Teams": "Teams verwenden",
 "Use Telegram": "Telegram verwenden",
+"Use Viber": "Viber verwenden",
 "Use WhatsApp": "WhatsApp verwenden",
+"Use a webhook": "Einen Webhook verwenden",
 "Use email": "E-Mail verwenden",
 "Use ntfy": "ntfy verwenden",
 "User": "Benutzer",
+"User key": "Benutzerschlüssel",
 "User name": "Benutzername",
 "Users": "Benutzer",
+"Users that only exist there are removed, and those users are signed out.": "Benutzer, die nur dort existieren, werden entfernt und abgemeldet.",
+"Uses the broker set under Integrations. Each alert arrives on dnspairwatch/<Pi>/alert for your automations and fills the Last alert sensor.": "Verwendet den Broker unter Integrationen. Jede Warnung kommt auf dnspairwatch/<Pi>/alert für Ihre Automationen an und füllt den Sensor Letzte Warnung.",
 "Version {0}, {1}": "Version {0}, {1}",
+"Viber": "Viber",
 "Warning, shown red and bold from": "Warnung, rot und fett ab",
+"Watch the homes of your family or the offices you look after from one place. On each of them, sign in as admin, open Integrations and make a token for a central view. Then add its address and that token here. This Pi asks each one every two minutes, so your browser never needs to reach them, and alerts you when one cannot be reached or a Pi there stops answering DNS. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, not over the open internet.": "Beobachten Sie die Wohnungen Ihrer Familie oder die Büros, die Sie betreuen, von einem Ort aus. Melden Sie sich bei jeder als Admin an, öffnen Sie Integrationen und erstellen Sie ein Token für eine Zentralansicht. Tragen Sie hier dann ihre Adresse und dieses Token ein. Dieser Pi fragt jede alle zwei Minuten ab, Ihr Browser muss sie also nie erreichen, und warnt Sie, wenn eine nicht erreichbar ist oder ein Pi dort kein DNS mehr beantwortet. Erreichen Sie Installationen anderswo über ein VPN wie WireGuard oder Tailscale, nicht über das offene Internet.",
+"Webhook, for anything else": "Webhook, für alles andere",
 "Wednesday": "Mittwoch",
 "What": "Was",
 "What differs between the Pis": "Was sich zwischen den Pis unterscheidet",
+"What it does": "Was es tut",
 "What to do": "Was tun",
 "What usually causes it": "Was es meist verursacht",
 "What, after a configuration backup": "Was, nach einer Konfigurationssicherung",
@@ -11374,9 +12055,12 @@ const I18N_DATA = {
 "When": "Wann",
 "When to send": "Wann senden",
 "Wi-Fi": "WLAN",
+"Workflows webhook address": "Webhook-Adresse aus Workflows",
 "Working it out…": "Wird berechnet…",
 "Wrong user name or password": "Falscher Benutzername oder falsches Passwort",
+"You signed in with the old shared PIN, choose a proper password under My account.": "Sie haben sich mit der alten gemeinsamen PIN angemeldet, wählen Sie unter Mein Konto ein richtiges Passwort.",
 "You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.": "Sie haben sich mit der alten gemeinsamen PIN angemeldet. Wählen Sie jetzt ein richtiges Passwort mit mindestens 8 Zeichen.",
+"Your Viber user id, from the bot": "Ihre Viber-Benutzer-ID, vom Bot",
 "Your browser will ask you once per Pi to accept its certificate.": "Ihr Browser fragt einmal pro Pi, ob er dessen Zertifikat akzeptieren soll.",
 "Your number with country code": "Ihre Nummer mit Ländervorwahl",
 "Your password changed. Sign in with the new one.": "Ihr Passwort wurde geändert. Melden Sie sich mit dem neuen an.",
@@ -11402,6 +12086,7 @@ const I18N_DATA = {
 "another machine (rsync over ssh)": "anderer Rechner (rsync über ssh)",
 "answering": "antwortet",
 "applied {0}": "angewendet {0}",
+"apt could not update the package, see {0}": "apt konnte das Paket nicht aktualisieren, siehe {0}",
 "backup destinations": "Sicherungsziele",
 "block list": "Blockliste",
 "block regex": "Sperr-Regex",
@@ -11409,10 +12094,13 @@ const I18N_DATA = {
 "blocked": "gesperrt",
 "blocklist sizes differ until the next gravity run": "Grösse der Blocklisten unterscheidet sich bis zum nächsten Gravity-Lauf",
 "blocklists": "Blocklisten",
+"cannot be reached: {0}": "nicht erreichbar: {0}",
 "cannot reach": "nicht erreichbar",
+"certbot could not get a certificate for {0}, see {1}": "certbot konnte kein Zertifikat für {0} holen, siehe {1}",
 "certificate from its own CA": "Zertifikat der eigenen Zertifizierungsstelle",
 "changed": "geändert",
 "cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)": "Cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)",
+"copied": "kopiert",
 "copied {0}": "kopiert {0}",
 "counting…": "zähle…",
 "crash reports retried after the block, often Home Assistant diagnostics or an app's crash reporting": "nach der Sperre wiederholte Absturzberichte, oft die Diagnose von Home Assistant oder die Absturzmeldung einer App",
@@ -11565,6 +12253,7 @@ const I18N_DATA = {
 "ssh port": "ssh-Port",
 "ssh user on that machine": "ssh-Benutzer auf diesem Rechner",
 "standing by": "in Bereitschaft",
+"started, follow it on its card": "gestartet, verfolgen Sie es auf seiner Karte",
 "still the old PIN": "noch die alte PIN",
 "switch off Private Relay for this Wi-Fi on the iPhone or Mac, or ignore it": "Privat-Relay für dieses WLAN auf iPhone oder Mac ausschalten, oder ignorieren",
 "synced {0}": "synchronisiert {0}",
@@ -11578,6 +12267,7 @@ const I18N_DATA = {
 "the code does not match, check the time on your phone and try the next code": "der Code passt nicht, prüfen Sie die Uhrzeit Ihres Telefons und versuchen Sie den nächsten Code",
 "the device looking for an encrypted DNS server on your network (DDR), blocked on purpose": "das Gerät sucht einen verschlüsselten DNS-Server im Netzwerk (DDR), absichtlich gesperrt",
 "the line was changed, removed or put in": "die Zeile wurde geändert, entfernt oder eingefügt",
+"the list has no admin": "die Liste hat keinen Admin",
 "the port, not the drive, sets this limit": "der Anschluss, nicht das Laufwerk, setzt diese Grenze",
 "this Pi cannot read the query database yet, run the installer once more": "dieser Pi kann die Abfragedatenbank noch nicht lesen, führen Sie das Installationsprogramm noch einmal aus",
 "this page is version {0}, update this Pi": "diese Seite ist Version {0}, aktualisieren Sie diesen Pi",
@@ -11593,6 +12283,7 @@ const I18N_DATA = {
 "up {0}": "läuft seit {0}",
 "update available": "Update verfügbar",
 "update available, dated {0}": "Update verfügbar, vom {0}",
+"updated through apt from version {0} to {1}": "über apt von Version {0} auf {1} aktualisiert",
 "updating since {0}": "aktualisiert seit {0}",
 "upgrade available": "Upgrade verfügbar",
 "valid until {0}": "gültig bis {0}",
@@ -11601,9 +12292,11 @@ const I18N_DATA = {
 "viewer": "Betrachter",
 "waiting for another Pi at this site to finish": "warte, bis ein anderer Pi an diesem Standort fertig ist",
 "waiting for every Pi": "warte auf jeden Pi",
+"watch again": "wieder beobachten",
 "what is new": "was ist neu",
 "with the metrics token as a Bearer token": "mit dem Metrik-Token als Bearer-Token",
 "you are a viewer, an operator or admin can run these": "Sie sind Betrachter, ein Bediener oder admin kann diese ausführen",
+"you would lose your own admin access on this Pi": "Sie würden Ihren eigenen Admin-Zugang auf diesem Pi verlieren",
 "your own certificate": "Ihr eigenes Zertifikat",
 "your own setup": "Ihre eigene Einrichtung",
 "{0} ({1} ago)": "{0} (vor {1})",
@@ -11617,20 +12310,28 @@ const I18N_DATA = {
 "{0} average {1} ms,": "{0} Mittel {1} ms,",
 "{0} days powered on": "{0} Tage eingeschaltet",
 "{0} differ": "{0} unterscheiden sich",
+"{0} different names under {1}, {2} characters on average": "{0} verschiedene Namen unter {1}, im Schnitt {2} Zeichen",
+"{0} different names under {1}, {2} characters on average, {3}% asking for TXT records": "{0} verschiedene Namen unter {1}, im Schnitt {2} Zeichen, {3}% fragen nach TXT-Einträgen",
 "{0} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pis afterwards too.": "{0} lädt die neueste Version von GitHub und installiert sie, Einstellungen, Benutzer, Prüfprotokoll und Verlauf bleiben erhalten. Es installiert nur eine mit dem DNS Pair Watch-Schlüssel signierte Version. DNS ist nicht betroffen. Aktualisieren Sie danach auch die anderen Pis.",
 "{0} entries, none changed, removed or put in. Last hash {1}": "{0} Einträge, keiner geändert, entfernt oder eingefügt. Letzter Hash {1}",
+"{0} has no DNS name yet. Give it one under Settings and save first.": "{0} hat noch keinen DNS-Namen. Geben Sie ihm zuerst einen unter Einstellungen und speichern Sie.",
 "{0} holds {1}": "{0} hält {1}",
 "{0} in {1} outages, longest {2}, mean time to recover {3}": "{0} in {1} Ausfällen, längster {2}, mittlere Wiederherstellungszeit {3}",
 "{0} is not an IP address like 192.168.1.10 or fd00::10.": "{0} ist keine IP-Adresse wie 192.168.1.10 oder fd00::10.",
 "{0} latest {1}, average {2}, highest {3}": "{0} zuletzt {1}, Mittel {2}, höchstens {3}",
 "{0} match": "{0} stimmen überein",
 "{0} media errors": "{0} Medienfehler",
+"{0} on {1} was not started.": "{0} auf {1} wurde nicht gestartet.",
 "{0} power cuts while running": "{0} Stromunterbrüche im Betrieb",
 "{0} queries, {1} blocked": "{0} Abfragen, {1} gesperrt",
 "{0} queries, {1} blocked ({2}%)": "{0} Abfragen, {1} gesperrt ({2} %)",
 "{0} queries, {1} blocked ({2}%), per day, all Pis together": "{0} Abfragen, {1} gesperrt ({2} %), pro Tag, alle Pis zusammen",
 "{0} queries, {1} blocked ({2}%), per hour, all Pis together": "{0} Abfragen, {1} gesperrt ({2} %), pro Stunde, alle Pis zusammen",
+"{0} random looking names, {1} of which do not exist": "{0} zufällig wirkende Namen, {1} davon existieren nicht",
 "{0} recovery codes left.": "{0} Wiederherstellungscodes übrig.",
+"{0} started on {1}. Follow it on its card.": "{0} auf {1} gestartet. Verfolgen Sie es auf seiner Karte.",
+"{0} started on {1}. Follow it on its card. {2}": "{0} auf {1} gestartet. Verfolgen Sie es auf seiner Karte. {2}",
+"{0} suspicious": "{0} verdächtig",
 "{0} to {1}": "{0} bis {1}",
 "{0} waiting": "{0} ausstehend",
 "{0} warning": "{0} Warnung",
@@ -11653,15 +12354,877 @@ const I18N_DATA = {
 "{0}: {1}": "{0}: {1}",
 "© {0} John Zeppos, released under the MIT licence": "© {0} John Zeppos, veröffentlicht unter der MIT-Lizenz"
 },
+"el": {
+", with the metrics token as a Bearer token.": ", με το token μετρήσεων ως Bearer token.",
+"A Pi runs hotter than the alarm line": "Ένα Pi ζεσταίνεται πάνω από τη γραμμή συναγερμού",
+"A day": "Την ημέρα",
+"A device shows suspicious traffic, such as random names or DNS tunnelling": "Μια συσκευή δείχνει ύποπτη κίνηση, όπως τυχαία ονόματα ή tunneling μέσω DNS",
+"A problem opens an incident and its back to normal message resolves it.": "Ένα πρόβλημα ανοίγει περιστατικό και το μήνυμα επιστροφής στην κανονικότητα το κλείνει.",
+"Access token, if your topic needs one": "Token πρόσβασης, αν το χρειάζεται το θέμα σας",
+"Add": "Προσθήκη",
+"Add a Pi": "Προσθήκη Pi",
+"Add an installation": "Προσθήκη εγκατάστασης",
+"Add or change": "Προσθήκη ή αλλαγή",
+"Address": "Διεύθυνση",
+"Address on your network": "Διεύθυνση στο δίκτυό σας",
+"Address that receives a JSON POST": "Διεύθυνση που δέχεται JSON POST",
+"Address {0}, token {1}. Copy the token now, it is shown only once.": "Διεύθυνση {0}, token {1}. Αντιγράψτε το token τώρα, εμφανίζεται μόνο μία φορά.",
+"Address, for example from healthchecks.io or an Uptime Kuma push monitor": "Διεύθυνση, για παράδειγμα από το healthchecks.io ή από push monitor του Uptime Kuma",
+"Administration": "Διαχείριση",
+"Alarm line on the chart": "Γραμμή συναγερμού στο διάγραμμα",
+"Alerts": "Ειδοποιήσεις",
+"Allow on every Pi": "Άδεια σε κάθε Pi",
+"Allow or block rule": "Κανόνας άδειας ή αποκλεισμού",
+"Allow {0} on every Pi? Pi-hole then answers it normally, even when a blocklist contains it.": "Να επιτραπεί το {0} σε κάθε Pi; Το Pi-hole θα το απαντά κανονικά, ακόμη κι αν το περιέχει μια λίστα αποκλεισμού.",
+"An HTTPS certificate runs out within three weeks": "Ένα πιστοποιητικό HTTPS λήγει μέσα σε τρεις εβδομάδες",
+"An installation in the Central view cannot be reached or a Pi there stops answering DNS": "Μια εγκατάσταση της κεντρικής προβολής δεν απαντά ή ένα Pi εκεί σταματά να απαντά DNS",
+"Another Pi stops answering DNS": "Ένα άλλο Pi σταματά να απαντά DNS",
+"Another machine": "Άλλο μηχάνημα",
+"Answer": "Απάντηση",
+"Anyone on your network can read it until you make a token": "Οποιοσδήποτε στο δίκτυό σας μπορεί να το διαβάσει μέχρι να φτιάξετε token",
+"Apple usage reporting": "αναφορές χρήσης της Apple",
+"Application token": "Token εφαρμογής",
+"Apply": "Εφαρμογή",
+"Apply the settings from {0} to every Pi? Each Pi keeps its current settings as a version first.": "Εφαρμογή των ρυθμίσεων από το {0} σε κάθε Pi; Κάθε Pi κρατά πρώτα τις τρέχουσες ρυθμίσεις του ως έκδοση.",
+"Ask them now": "Ρώτα τες τώρα",
+"Asking…": "Ερώτηση…",
+"At each site the Pis go one after the other, the one serving the network last. Each starts only when the Pis before it finished in good health and answer DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.": "Σε κάθε τοποθεσία τα Pi πηγαίνουν το ένα μετά το άλλο, τελευταίο αυτό που εξυπηρετεί το δίκτυο. Το καθένα ξεκινά μόνο όταν τα προηγούμενα τελείωσαν σε καλή κατάσταση και απαντούν DNS, αλλιώς παραλείπει αυτό το παράθυρο και μια ειδοποίηση λέει γιατί. Κάθε εργασία κρατά τις συνηθισμένες δικλίδες ασφαλείας.",
+"At least {0} characters. It changes on every Pi, then you sign in again.": "Τουλάχιστον {0} χαρακτήρες. Αλλάζει σε κάθε Pi και μετά συνδέεστε ξανά.",
+"At most this many messages an hour": "Το πολύ τόσα μηνύματα την ώρα",
+"Audit trail": "Αρχείο ελέγχου",
+"Audit trails": "Αρχεία ελέγχου",
+"Availability report": "Αναφορά διαθεσιμότητας",
+"Back up now": "Αντίγραφο τώρα",
+"Backup destination test": "Δοκιμή προορισμού αντιγράφων",
+"Backup destinations": "Προορισμοί αντιγράφων",
+"Backups": "Αντίγραφα ασφαλείας",
+"Bearer token, if it needs one": "Bearer token, αν χρειάζεται",
+"Block on every Pi": "Αποκλεισμός σε κάθε Pi",
+"Block {0} on every Pi? Pi-hole then blocks it for every device.": "Αποκλεισμός του {0} σε κάθε Pi; Το Pi-hole θα το αποκλείει για κάθε συσκευή.",
+"Blocked": "Αποκλεισμένα",
+"Blocklists": "Λίστες αποκλεισμού",
+"Bluetooth": "Bluetooth",
+"Board": "Πλακέτα",
+"Boot firmware": "Firmware εκκίνησης",
+"Boot firmware update": "Ενημέρωση firmware εκκίνησης",
+"Boot firmware, restarts the Pi when there is one": "Firmware εκκίνησης, επανεκκινεί το Pi όταν υπάρχει",
+"Bot token": "Token του bot",
+"Bot token, from @BotFather": "Token του bot, από το @BotFather",
+"Broker, for example the Mosquitto add-on": "Broker, για παράδειγμα το πρόσθετο Mosquitto",
+"Busiest devices": "Πιο πολυάσχολες συσκευές",
+"By": "Από",
+"Call an address every two minutes while DNS answers": "Κλήση μιας διεύθυνσης κάθε δύο λεπτά όσο απαντά το DNS",
+"CallMeBot API key": "Κλειδί API του CallMeBot",
+"Cameras": "Κάμερες",
+"Cancel": "Ακύρωση",
+"Cannot reach {0}.": "Δεν απαντά το {0}.",
+"Cannot read the history.": "Δεν διαβάζεται το ιστορικό.",
+"Cannot read the users, sign in as admin.": "Δεν διαβάζονται οι χρήστες, συνδεθείτε ως admin.",
+"Central view": "Κεντρική προβολή",
+"Chain broken at entry {0}": "Η αλυσίδα σπάει στην εγγραφή {0}",
+"Chain intact": "Η αλυσίδα είναι ακέραιη",
+"Change password": "Αλλαγή κωδικού",
+"Channel webhook address": "Διεύθυνση webhook του καναλιού",
+"Chart over time, with its latest values in the legend": "Διάγραμμα στον χρόνο, με τις τελευταίες τιμές στο υπόμνημα",
+"Chat id": "Chat id",
+"Check for system updates on {0}?": "Έλεγχος για ενημερώσεις συστήματος στο {0};",
+"Check for updates": "Έλεγχος για ενημερώσεις",
+"Close": "Κλείσιμο",
+"Cloud": "Cloud",
+"Cloudflare API token, allowed to edit DNS of that zone": "Token API του Cloudflare, με άδεια να αλλάζει το DNS εκείνης της ζώνης",
+"Code from your authenticator app": "Κωδικός από την εφαρμογή ταυτοποίησης",
+"Colour theme": "Χρωματικό θέμα",
+"Compare with now": "Σύγκριση με τώρα",
+"Configuration backup": "Αντίγραφο ρυθμίσεων",
+"Connection": "Σύνδεση δικτύου",
+"Container update": "Ενημέρωση container",
+"Copies elsewhere": "Αντίγραφα αλλού",
+"Copy every user of {0}, with passwords, roles and two factor sign in, to {1}?": "Αντιγραφή κάθε χρήστη του {0}, με κωδικούς, ρόλους και σύνδεση δύο παραγόντων, στο {1};",
+"Copy the users of {0} to every other Pi": "Αντιγραφή των χρηστών του {0} σε κάθε άλλο Pi",
+"Copy these now, they are shown only once:": "Αντιγράψτε τα τώρα, εμφανίζονται μόνο μία φορά:",
+"Could not read the alert settings.": "Δεν διαβάστηκαν οι ρυθμίσεις ειδοποιήσεων.",
+"Counted": "Μετρήθηκαν",
+"Current password": "Τρέχων κωδικός",
+"DNS": "DNS",
+"DNS Pair Watch for Pi-hole, version {0}, released {1}": "DNS Pair Watch για Pi-hole, έκδοση {0}, κυκλοφόρησε {1}",
+"DNS Pair Watch itself, signed releases only": "Το ίδιο το DNS Pair Watch, μόνο υπογεγραμμένες εκδόσεις",
+"DNS answered": "Το DNS απάντησε",
+"DNS answering": "Το DNS απαντά",
+"DNS availability": "Διαθεσιμότητα DNS",
+"DNS availability of your Pis, per site when there are several, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Every Pi must be reachable for a complete report.": "Διαθεσιμότητα DNS των Pi σας, ανά τοποθεσία όταν υπάρχουν πολλές, διακοπές και χρόνος αποκατάστασης, εναλλαγές, ασκήσεις εναλλαγής και κάθε εργασία συντήρησης, με αποτύπωμα γραμμένο στο αρχείο ελέγχου. Κάθε Pi πρέπει να είναι προσβάσιμο για πλήρη αναφορά.",
+"DNS name, only for a Let's Encrypt certificate": "Όνομα DNS, μόνο για πιστοποιητικό Let's Encrypt",
+"DNS not answering": "Το DNS δεν απαντά",
+"DNS servers": "διακομιστές DNS",
+"DNS stops answering on a Pi": "Το DNS σταματά να απαντά σε ένα Pi",
+"Dark": "Σκοτεινό",
+"Dashboard": "Πίνακας ελέγχου",
+"Dashboard update": "Ενημέρωση πίνακα",
+"Dashboard version": "Έκδοση πίνακα",
+"Day": "Ημέρα",
+"Detail": "Λεπτομέρεια",
+"Device": "Συσκευή",
+"Device {0}": "Συσκευή {0}",
+"Discord": "Discord",
+"Discovery prefix": "Πρόθεμα discovery",
+"Displays": "Οθόνες",
+"Do this only when you know what the device does there.": "Κάντε το μόνο όταν ξέρετε τι κάνει εκεί η συσκευή.",
+"Docker containers": "Containers Docker",
+"Domains blocked": "Αποκλεισμένα domain",
+"Download": "Λήψη",
+"Download PDF": "Λήψη PDF",
+"Download refused.": "Η λήψη απορρίφθηκε.",
+"Download the certificate authority of {0}": "Λήψη της αρχής πιστοποίησης του {0}",
+"Downtime": "Χρόνος εκτός λειτουργίας",
+"Duration": "Διάρκεια",
+"Each Pi appears as a device with DNS, shared address, problems, temperature, answer time, queries, blocked, updates, suspicious names and the last alert. Sensors go unavailable ten minutes after a Pi stops reporting.": "Κάθε Pi εμφανίζεται ως συσκευή με DNS, κοινή διεύθυνση, προβλήματα, θερμοκρασία, χρόνο απάντησης, ερωτήματα, αποκλεισμένα, ενημερώσεις, ύποπτα ονόματα και την τελευταία ειδοποίηση. Οι αισθητήρες γίνονται μη διαθέσιμοι δέκα λεπτά αφού ένα Pi σταματήσει να αναφέρει.",
+"Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.": "Κάθε Pi έχει τη δική του αρχή πιστοποίησης, που μπορεί να εγγυάται μόνο για διευθύνσεις του οικιακού σας δικτύου. Κατεβάστε την από κάθε Pi με τον σύνδεσμο παραπάνω και εμπιστευτείτε την μία φορά σε κάθε Mac, iPhone ή PC, και ο browser δεν θα προειδοποιεί ξανά, ούτε στις ανανεώσεις. Η Βοήθεια δείχνει τα βήματα. Η αλλαγή θύρας ή HTTPS επανεκκινεί τον πίνακα στα Pi όπου αποθηκεύετε, και αυτή η σελίδα μεταφέρεται στη νέα διεύθυνση.",
+"Each Pi installs certbot if needed, proves the name through Cloudflare and restarts its dashboard. Open it under that name afterwards.": "Κάθε Pi εγκαθιστά το certbot αν χρειάζεται, αποδεικνύει το όνομα μέσω Cloudflare και επανεκκινεί τον πίνακά του. Ανοίξτε τον μετά με εκείνο το όνομα.",
+"Each Pi watches itself and the others, so an alert still comes when one Pi is down, and only one Pi sends it. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.": "Κάθε Pi παρακολουθεί τον εαυτό του και τα άλλα, οπότε μια ειδοποίηση έρχεται ακόμη κι όταν ένα Pi έχει πέσει, και τη στέλνει μόνο ένα Pi. Κάθε πρόβλημα παίρνει μήνυμα επιστροφής στην κανονικότητα. Τα μυστικά μένουν στα Pi και εδώ φαίνονται ως αστεράκια.",
+"Each next Pi of a site starts this many minutes later": "Κάθε επόμενο Pi μιας τοποθεσίας ξεκινά τόσα λεπτά αργότερα",
+"Each one signs you in once in place of a code, if you lose your phone. They are shown only now.": "Ο καθένας σας συνδέει μία φορά στη θέση ενός κωδικού, αν χάσετε το τηλέφωνό σας. Εμφανίζονται μόνο τώρα.",
+"Edit": "Επεξεργασία",
+"Email": "Email",
+"Email for expiry notices from Let's Encrypt, optional": "Email για ειδοποιήσεις λήξης από το Let's Encrypt, προαιρετικό",
+"Encrypt before it leaves the Pi": "Κρυπτογράφηση πριν φύγει από το Pi",
+"Encrypted proxy": "Κρυπτογραφημένος proxy",
+"Energy last {0} h": "Ενέργεια τελευταίων {0} ωρών",
+"Energy today": "Ενέργεια σήμερα",
+"Enter the code from your authenticator app": "Εισαγάγετε τον κωδικό από την εφαρμογή ταυτοποίησης",
+"Ethernet link": "Σύνδεση Ethernet",
+"Event": "Συμβάν",
+"Every Pi holds the same users.": "Κάθε Pi έχει τους ίδιους χρήστες.",
+"Every configuration backup, the nightly one at {0} and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.": "Κάθε αντίγραφο ρυθμίσεων, το νυχτερινό στις {0} και το Αντίγραφο τώρα, αντιγράφεται σε κάθε ενεργό προορισμό, και κάθε αντίγραφο ελέγχεται όταν φτάσει. Χρησιμοποιήστε τουλάχιστον έναν προορισμό που δεν είναι ο δίσκος αυτού του Pi.",
+"Every saved change keeps a version, the last {0} on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.": "Κάθε αποθηκευμένη αλλαγή κρατά μια έκδοση, τις τελευταίες {0} σε κάθε Pi. Τα μυστικά δεν φεύγουν ποτέ από το Pi: ένα αρχείο εξαγωγής έχει αστεράκια στη θέση τους, και μια επαναφορά ή εισαγωγή κρατά τα μυστικά που ισχύουν τώρα. Οι χρήστες δεν περιλαμβάνονται.",
+"Everyone must sign in before seeing the dashboard": "Όλοι πρέπει να συνδεθούν πριν δουν τον πίνακα",
+"Everything from that entry on cannot be trusted.": "Τίποτα από εκείνη την εγγραφή και μετά δεν είναι αξιόπιστο.",
+"Examples": "Παραδείγματα",
+"Export CSV": "Εξαγωγή CSV",
+"Export JSON lines": "Εξαγωγή γραμμών JSON",
+"Export the settings": "Εξαγωγή ρυθμίσεων",
+"Failover": "Εναλλαγή",
+"Failover drill": "Άσκηση εναλλαγής",
+"Failover drills": "Ασκήσεις εναλλαγής",
+"Failovers": "Εναλλαγές",
+"Fan": "Ανεμιστήρας",
+"First Pi": "Πρώτο Pi",
+"First day": "Πρώτη ημέρα",
+"Folder in the cloud": "Φάκελος στο cloud",
+"Folder in the share": "Φάκελος μέσα στον κοινόχρηστο",
+"Folder on that machine": "Φάκελος σε εκείνο το μηχάνημα",
+"Folder on this Pi": "Φάκελος σε αυτό το Pi",
+"Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups": "Φάκελος σε αυτό το Pi, κάτω από /mnt, /media, /srv, /home ή /var/backups",
+"For a dashboard you reach under a name of your own, such as pihole.example.org, with a certificate every browser trusts. The name's zone must be on Cloudflare: the Pi proves it owns the name with a DNS record, so no port is opened to the internet. Give each Pi its DNS name above, switch on HTTPS and save first.": "Για πίνακα που φτάνετε με δικό σας όνομα, όπως pihole.example.org, με πιστοποιητικό που εμπιστεύεται κάθε browser. Η ζώνη του ονόματος πρέπει να βρίσκεται στο Cloudflare: το Pi αποδεικνύει ότι του ανήκει το όνομα με μια εγγραφή DNS, οπότε δεν ανοίγει καμία θύρα προς το internet. Δώστε πρώτα σε κάθε Pi το όνομα DNS του παραπάνω, ενεργοποιήστε το HTTPS και αποθηκεύστε.",
+"For rsync, add this line to": "Για το rsync, προσθέστε αυτή τη γραμμή στο",
+"Forget its certificate": "Ξέχνα το πιστοποιητικό του",
+"Free for personal use. Send \"I allow callmebot to send me messages\" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.": "Δωρεάν για προσωπική χρήση. Στείλτε πρώτα \"I allow callmebot to send me messages\" στον αριθμό του CallMeBot στο WhatsApp, απαντά με το κλειδί API σας. Η Βοήθεια έχει τα βήματα.",
+"Friday": "Παρασκευή",
+"From": "Από",
+"Get Let's Encrypt certificates": "Λήψη πιστοποιητικών Let's Encrypt",
+"Get a Let's Encrypt certificate for {0}?": "Λήψη πιστοποιητικού Let's Encrypt για το {0};",
+"Give the Pis a DNS name, switch on HTTPS and save first.": "Δώστε πρώτα στα Pi όνομα DNS, ενεργοποιήστε το HTTPS και αποθηκεύστε.",
+"Gotify": "Gotify",
+"Gravity status": "Κατάσταση gravity",
+"Gravity was updated less than 5 minutes ago": "Το gravity ενημερώθηκε πριν από λιγότερο από 5 λεπτά",
+"HAT board": "Πλακέτα HAT",
+"Handed over the shared address {0}": "Παρέδωσε την κοινή διεύθυνση {0}",
+"Hardware": "Υλικό",
+"Heartbeat": "Σήμα ζωής",
+"Help": "Βοήθεια",
+"Home Assistant": "Home Assistant",
+"Home Assistant over MQTT": "Home Assistant μέσω MQTT",
+"I accept the Let's Encrypt Subscriber Agreement": "Αποδέχομαι το Subscriber Agreement του Let's Encrypt",
+"Ignore {0}": "Αγνόησε το {0}",
+"Ignored: {0}": "Αγνοούνται: {0}",
+"Import a file": "Εισαγωγή αρχείου",
+"In Teams, add the Workflows template \"Post to a channel when a webhook request is received\" and paste its address here.": "Στο Teams, προσθέστε το πρότυπο των Workflows \"Post to a channel when a webhook request is received\" και επικολλήστε εδώ τη διεύθυνσή του.",
+"Incoming webhook address": "Διεύθυνση του incoming webhook",
+"Input voltage": "Τάση εισόδου",
+"Install all system updates on {0} now?": "Εγκατάσταση όλων των ενημερώσεων συστήματος στο {0} τώρα;",
+"Install system updates": "Εγκατάσταση ενημερώσεων συστήματος",
+"Installation": "Εγκατάσταση",
+"Installations to watch": "Εγκαταστάσεις προς παρακολούθηση",
+"Integration key, Events API v2": "Κλειδί ενοποίησης, Events API v2",
+"Integrations": "Ενοποιήσεις",
+"It is also copied to every backup destination that is on.": "Αντιγράφεται επίσης σε κάθε ενεργό προορισμό αντιγράφων.",
+"It is off the network for about a minute while {0} answers DNS. It only restarts if {1} is answering DNS. Restart the next Pi only after this one is back.": "Βγαίνει από το δίκτυο για περίπου ένα λεπτό ενώ το {0} απαντά DNS. Επανεκκινεί μόνο αν το {1} απαντά DNS. Επανεκκινήστε το επόμενο Pi μόνο αφού επιστρέψει αυτό.",
+"It pulls newer images for every container managed by Docker Compose and restarts the ones that changed. If Pi-hole runs in a container, its DNS stops for a moment while {0} answers. It only starts if {1} is answering DNS.": "Κατεβάζει νεότερες εικόνες για κάθε container που διαχειρίζεται το Docker Compose και επανεκκινεί όσα άλλαξαν. Αν το Pi-hole τρέχει σε container, το DNS του σταματά για λίγο ενώ απαντά το {0}. Ξεκινά μόνο αν το {1} απαντά DNS.",
+"It restarts the nebula-sync container, which copies the settings, lists and local DNS records from {0} to {1} at once instead of waiting for its schedule. Pi-hole on {2} may pause for a few seconds while the copy is applied. It only starts if {3} is answering DNS.": "Επανεκκινεί το container του nebula-sync, που αντιγράφει ρυθμίσεις, λίστες και τοπικές εγγραφές DNS από το {0} στο {1} αμέσως αντί να περιμένει το πρόγραμμά του. Το Pi-hole στο {2} μπορεί να σταματήσει για λίγα δευτερόλεπτα ενώ εφαρμόζεται το αντίγραφο. Ξεκινά μόνο αν το {3} απαντά DNS.",
+"It restarts the proxy, which takes a few seconds, and checks that DNS answers. If it does not, the previous servers are put back. It only starts if {0} is answering DNS.": "Επανεκκινεί τον proxy, κάτι που διαρκεί λίγα δευτερόλεπτα, και ελέγχει ότι απαντά το DNS. Αν δεν απαντά, επανέρχονται οι προηγούμενοι διακομιστές. Ξεκινά μόνο αν το {0} απαντά DNS.",
+"It writes the new firmware during a restart, so {0} is off the network for about a minute while {1} answers DNS. Do not cut its power during that restart. It only starts if {2} is answering DNS.": "Γράφει το νέο firmware κατά την επανεκκίνηση, οπότε το {0} βγαίνει από το δίκτυο για περίπου ένα λεπτό ενώ το {1} απαντά DNS. Μην κόψετε το ρεύμα κατά την επανεκκίνηση. Ξεκινά μόνο αν το {2} απαντά DNS.",
+"Its DNS stops for a minute or two while {0} answers. It only starts if {1} is answering DNS. Upgrade the next Pi only after this one shows done.": "Το DNS του σταματά για ένα με δύο λεπτά ενώ απαντά το {0}. Ξεκινά μόνο αν το {1} απαντά DNS. Αναβαθμίστε το επόμενο Pi μόνο αφού αυτό δείξει ολοκληρώθηκε.",
+"Keep the newest, per Pi": "Κράτα τα νεότερα, ανά Pi",
+"Keep these recovery codes somewhere safe.": "Φυλάξτε αυτούς τους κωδικούς ανάκτησης σε ασφαλές μέρος.",
+"Keeps asking for": "Ζητά συνεχώς",
+"Key": "Κλειδί",
+"Language": "Γλώσσα",
+"Last call: {0}": "Τελευταία κλήση: {0}",
+"Last changed": "Τελευταία αλλαγή",
+"Last configuration backup": "Τελευταίο αντίγραφο ρυθμίσεων",
+"Last day": "Τελευταία ημέρα",
+"Last gravity update": "Τελευταία ενημέρωση gravity",
+"Last lookup time": "Τελευταίος χρόνος αναζήτησης",
+"Last sample": "Τελευταία μέτρηση",
+"Last task": "Τελευταία εργασία",
+"Last try: {0}": "Τελευταία προσπάθεια: {0}",
+"Let the encrypted proxy on {0} use only {1}?": "Να χρησιμοποιεί ο κρυπτογραφημένος proxy στο {0} μόνο τους {1};",
+"Let's Encrypt certificate": "Πιστοποιητικό Let's Encrypt",
+"Let's Encrypt certificate for {0} installed": "εγκαταστάθηκε πιστοποιητικό Let's Encrypt για το {0}",
+"Let's Encrypt certificate, renewed by certbot": "πιστοποιητικό Let's Encrypt, το ανανεώνει το certbot",
+"Let's Encrypt only issues certificates to those who accept its Subscriber Agreement": "Το Let's Encrypt εκδίδει πιστοποιητικά μόνο σε όσους αποδέχονται το Subscriber Agreement του",
+"Let's Encrypt, for Pis with their own DNS name": "Let's Encrypt, για Pi με δικό τους όνομα DNS",
+"Lets a DNS Pair Watch elsewhere show this installation in its Central view, read only.": "Επιτρέπει σε ένα DNS Pair Watch αλλού να δείχνει αυτή την εγκατάσταση στην Κεντρική προβολή του, μόνο για ανάγνωση.",
+"Light": "Φωτεινό",
+"Lists and rules": "Λίστες και κανόνες",
+"Lists on every Pi": "Λίστες σε κάθε Pi",
+"Loading…": "Φόρτωση…",
+"Locked after wrong passwords:": "Κλειδωμένοι μετά από λάθος κωδικούς:",
+"Long periods show hourly averages. The highest value in the legend is the true peak.": "Οι μεγάλες περίοδοι δείχνουν ωριαίους μέσους όρους. Η μεγαλύτερη τιμή στο υπόμνημα είναι η πραγματική κορυφή.",
+"Look up": "Αναζήτηση",
+"Look up a name": "Αναζήτηση ονόματος",
+"Looking…": "Αναζήτηση…",
+"Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.": "Ψάχνει συσκευές που ζητούν πολλά ονόματα με τυχαία όψη, όπως κάνει το κακόβουλο λογισμικό όταν ψάχνει τον διακομιστή ελέγχου του, και μεγάλες σειρές τυχαίων ονομάτων κάτω από ένα domain, που είναι ο τρόπος που φεύγουν δεδομένα μέσω DNS. Antivirus, φίλτρα αλληλογραφίας και CDN που το κάνουν σκόπιμα εξαιρούνται. Ένα εύρημα αξίζει μια ματιά, δεν είναι ετυμηγορία.",
+"Lookup time for a new name, {0} (ms)": "Χρόνος αναζήτησης για νέο όνομα, {0} (ms)",
+"Machine": "Μηχάνημα",
+"Machine generated names": "Ονόματα από μηχανή",
+"Maintenance": "Συντήρηση",
+"Maintenance and changes": "Συντήρηση και αλλαγές",
+"Maintenance window": "Παράθυρο συντήρησης",
+"Make a configuration backup of {0} now?": "Αντίγραφο ρυθμίσεων του {0} τώρα;",
+"Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.": "Νέο πιστοποιητικό στα επιλεγμένα Pi; Κάντε το αφού αλλάξουν οι διευθύνσεις τους. Ένα πιστοποιητικό που εγκαταστήσατε μόνοι σας αντικαθίσταται, και ο browser θα σας ζητήσει ξανά μία φορά να αποδεχτείτε κάθε Pi.",
+"Make a new metrics token": "Νέο token μετρήσεων",
+"Make a new metrics token on every Pi? A token made earlier stops working.": "Νέο token μετρήσεων σε κάθε Pi; Ένα token που φτιάχτηκε πριν σταματά να λειτουργεί.",
+"Make a new token for a central view on {0}? A token made earlier stops working.": "Νέο token για κεντρική προβολή στο {0}; Ένα token που φτιάχτηκε πριν σταματά να λειτουργεί.",
+"Make a token for a central view": "Token για κεντρική προβολή",
+"Make new certificates": "Νέα πιστοποιητικά",
+"Measured": "Μετρήθηκε",
+"Memory": "Μνήμη",
+"Memory type and speed": "Τύπος και ταχύτητα μνήμης",
+"Menu": "Μενού",
+"Microsoft Teams": "Microsoft Teams",
+"Model": "Μοντέλο",
+"Monday": "Δευτέρα",
+"Month": "Μήνας",
+"My account": "Ο λογαριασμός μου",
+"NAS address": "Διεύθυνση NAS",
+"NAS password": "Κωδικός NAS",
+"NAS share": "Κοινόχρηστος φάκελος NAS",
+"NAS share (SMB)": "κοινόχρηστος φάκελος NAS (SMB)",
+"NAS user": "Χρήστης NAS",
+"NOT answering": "ΔΕΝ απαντά",
+"Name": "Όνομα",
+"Name it asks for": "Όνομα που ζητά",
+"Needs a Viber bot of your own. Viber charges a monthly fee for bots made since February 2024. The Help page has the steps.": "Χρειάζεται δικό σας bot στο Viber. Το Viber χρεώνει μηνιαίο τέλος για bots που φτιάχτηκαν από τον Φεβρουάριο 2024. Η Βοήθεια έχει τα βήματα.",
+"Network": "Δίκτυο",
+"Network ports": "Θύρες δικτύου",
+"New password": "Νέος κωδικός",
+"New password again": "Νέος κωδικός ξανά",
+"No answer from the Pis.": "Καμία απάντηση από τα Pi.",
+"No answer.": "Καμία απάντηση.",
+"No channel is switched on and saved yet.": "Κανένα κανάλι δεν είναι ενεργό και αποθηκευμένο ακόμη.",
+"No data (off, restarting or unreachable)": "Χωρίς στοιχεία (σβηστό, σε επανεκκίνηση ή απρόσιτο)",
+"No data in this period.": "Κανένα στοιχείο σε αυτή την περίοδο.",
+"No destinations yet. Add one below.": "Κανένας προορισμός ακόμη. Προσθέστε έναν παρακάτω.",
+"No device keeps hammering a blocked name in this period.": "Καμία συσκευή δεν βομβαρδίζει ένα αποκλεισμένο όνομα σε αυτή την περίοδο.",
+"No differences.": "Καμία διαφορά.",
+"No installations yet.": "Καμία εγκατάσταση ακόμη.",
+"No other Pi at this site is set up to answer DNS meanwhile": "Κανένα άλλο Pi σε αυτή την τοποθεσία δεν είναι ρυθμισμένο να απαντά DNS στο μεταξύ",
+"No outages or restarts in this period.": "Καμία διακοπή ή επανεκκίνηση σε αυτή την περίοδο.",
+"No query counts for this period.": "Καμία μέτρηση ερωτημάτων για αυτή την περίοδο.",
+"No saved versions yet. The next change in Settings, Alerts, Backups, Maintenance or Integrations makes the first.": "Καμία αποθηκευμένη έκδοση ακόμη. Η επόμενη αλλαγή σε Ρυθμίσεις, Ειδοποιήσεις, Αντίγραφα, Συντήρηση ή Ενοποιήσεις φτιάχνει την πρώτη.",
+"No tests in this period yet.": "Καμία δοκιμή ακόμη σε αυτή την περίοδο.",
+"Noisy devices in this period": "Θορυβώδεις συσκευές σε αυτή την περίοδο",
+"Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.": "Δεν συνδέεται ούτε υποστηρίζεται από την Pi-hole LLC. Το Pi-hole είναι σήμα κατατεθέν της Pi-hole LLC.",
+"Not compared: {0}. Sign in there as admin too, for example with the password given when it was installed.": "Δεν συγκρίθηκε: {0}. Συνδεθείτε κι εκεί ως admin, για παράδειγμα με τον κωδικό που δόθηκε στην εγκατάσταση.",
+"Not on any list or rule of this Pi.": "Δεν βρίσκεται σε καμία λίστα ή κανόνα αυτού του Pi.",
+"Not saved: {0}": "Δεν αποθηκεύτηκε: {0}",
+"Nothing suspicious in this period.": "Τίποτα ύποπτο σε αυτή την περίοδο.",
+"OS": "Λειτουργικό",
+"Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.": "Ανενεργή. Προσθέστε στον κωδικό σας έναν κωδικό από το Microsoft Authenticator ή οποιαδήποτε εφαρμογή ταυτοποίησης.",
+"On": "Ενεργό",
+"On.": "Ενεργή.",
+"Open": "Άνοιγμα",
+"Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.": "Ανοίξτε το Microsoft Authenticator, επιλέξτε Προσθήκη λογαριασμού, Άλλος λογαριασμός, και σαρώστε αυτόν τον κωδικό. Ή επιλέξτε Χειροκίνητη εισαγωγή κωδικού και πληκτρολογήστε το κλειδί από κάτω.",
+"Opens the Pi-hole web interface of {0}": "Ανοίγει τη διεπαφή web του Pi-hole στο {0}",
+"Opens your computer's own terminal with ssh {0}": "Ανοίγει το τερματικό του υπολογιστή σας με ssh {0}",
+"Outages and restarts in this period": "Διακοπές και επανεκκινήσεις σε αυτή την περίοδο",
+"Outages, restarts and failovers in this period": "Διακοπές, επανεκκινήσεις και εναλλαγές σε αυτή την περίοδο",
+"Outages, restarts and failovers in this period ({0}, DNS down {1} in total)": "Διακοπές, επανεκκινήσεις και εναλλαγές σε αυτή την περίοδο ({0}, DNS εκτός συνολικά {1})",
+"PCIe devices": "Συσκευές PCIe",
+"PagerDuty": "PagerDuty",
+"Passphrase, at least {0} characters, keep it somewhere safe": "Φράση πρόσβασης, τουλάχιστον {0} χαρακτήρες, φυλάξτε την σε ασφαλές μέρος",
+"Password": "Κωδικός πρόσβασης",
+"Password, empty keeps the current one": "Κωδικός, κενό κρατά τον τρέχοντα",
+"Password, to switch it off": "Κωδικός, για να την απενεργοποιήσετε",
+"Paste a Cloudflare API token that may edit DNS of that zone": "Επικολλήστε ένα token API του Cloudflare που μπορεί να αλλάζει το DNS εκείνης της ζώνης",
+"Peripherals": "Περιφερειακά",
+"Pi": "Pi",
+"Pi {0}": "Pi {0}",
+"Pi-hole": "Pi-hole",
+"Pi-hole forwards to": "Το Pi-hole προωθεί στο",
+"Pi-hole keeps queries since {0}, so the count starts there": "Το Pi-hole κρατά ερωτήματα από {0}, οπότε η μέτρηση ξεκινά από εκεί",
+"Pi-hole runs in Docker, update it by pulling a new image": "Το Pi-hole τρέχει σε Docker, ενημερώστε το κατεβάζοντας νέα εικόνα",
+"Pi-hole sync": "Συγχρονισμός Pi-hole",
+"Pi-hole upgrade": "Αναβάθμιση Pi-hole",
+"Pi-hole versions": "Εκδόσεις Pi-hole",
+"Pi-hole's blocklists were not updated for over a week": "Οι λίστες αποκλεισμού του Pi-hole δεν ενημερώθηκαν για πάνω από μία εβδομάδα",
+"Pis": "Pi",
+"Pis at the same site serve the same clients and cover for each other: a task that interrupts DNS on one Pi only starts while another Pi of its site answers. Give each place its own site, for example Home and Office.": "Τα Pi της ίδιας τοποθεσίας εξυπηρετούν τους ίδιους πελάτες και καλύπτουν το ένα το άλλο: μια εργασία που διακόπτει το DNS σε ένα Pi ξεκινά μόνο ενώ απαντά άλλο Pi της τοποθεσίας του. Δώστε σε κάθε χώρο τη δική του τοποθεσία, για παράδειγμα Σπίτι και Γραφείο.",
+"Port": "Θύρα",
+"Possible DNS tunnelling": "Πιθανό tunneling μέσω DNS",
+"Power and cooling": "Τροφοδοσία και ψύξη",
+"Power draw now": "Κατανάλωση τώρα",
+"Power source": "Πηγή τροφοδοσίας",
+"Problems": "Προβλήματα",
+"Processor": "Επεξεργαστής",
+"Protocol": "Πρωτόκολλο",
+"Proxy servers": "Διακομιστές proxy",
+"Proxy servers change": "Αλλαγή διακομιστών proxy",
+"Public DNS services seen from your line, encrypted (what the Pis use)": "Δημόσιες υπηρεσίες DNS όπως φαίνονται από τη γραμμή σας, κρυπτογραφημένα (αυτό που χρησιμοποιούν τα Pi)",
+"Public DNS services seen from your line, ordinary DNS on port {0} (for comparison)": "Δημόσιες υπηρεσίες DNS όπως φαίνονται από τη γραμμή σας, κανονικό DNS στη θύρα {0} (για σύγκριση)",
+"Publish every Pi to Home Assistant": "Δημοσίευση κάθε Pi στο Home Assistant",
+"Pushover": "Pushover",
+"QR code for your authenticator app": "Κωδικός QR για την εφαρμογή ταυτοποίησης",
+"Queries": "Ερωτήματα",
+"Queries a day": "Ερωτήματα την ημέρα",
+"Queries over time": "Ερωτήματα στον χρόνο",
+"Queries, {0}": "Ερωτήματα, {0}",
+"Quiet period between alerts of the same kind, minutes": "Περίοδος ησυχίας ανάμεσα σε ειδοποιήσεις του ίδιου είδους, λεπτά",
+"Read the Subscriber Agreement": "Ανάγνωση του Subscriber Agreement",
+"Reading the settings of every Pi…": "Ανάγνωση των ρυθμίσεων κάθε Pi…",
+"Reading…": "Ανάγνωση…",
+"Receiver, for example Wazuh, Splunk or Graylog": "Παραλήπτης, για παράδειγμα Wazuh, Splunk ή Graylog",
+"Red marks along the bottom are tests that got no answer. Encrypted answering while ordinary DNS fails means something on the line is blocking DNS, not that the service is down.": "Τα κόκκινα σημάδια στο κάτω μέρος είναι δοκιμές που δεν πήραν απάντηση. Αν το κρυπτογραφημένο απαντά ενώ το κανονικό DNS αποτυγχάνει, κάτι στη γραμμή μπλοκάρει το DNS, η υπηρεσία δεν έχει πέσει.",
+"Refresh": "Ανανέωση",
+"Refreshing…": "Ανανέωση…",
+"Refused.": "Απορρίφθηκε.",
+"Remind about a problem that lasts, every so many hours": "Υπενθύμιση για πρόβλημα που διαρκεί, κάθε τόσες ώρες",
+"Remove": "Αφαίρεση",
+"Remove the allow rule for {0} on every Pi?": "Αφαίρεση του κανόνα άδειας για το {0} σε κάθε Pi;",
+"Remove the allow rule on every Pi": "Αφαίρεση του κανόνα άδειας σε κάθε Pi",
+"Remove the block rule for {0} on every Pi?": "Αφαίρεση του κανόνα αποκλεισμού για το {0} σε κάθε Pi;",
+"Remove the block rule on every Pi": "Αφαίρεση του κανόνα αποκλεισμού σε κάθε Pi",
+"Remove the user {0} from every Pi?": "Αφαίρεση του χρήστη {0} από κάθε Pi;",
+"Remove this Pi": "Αφαίρεση αυτού του Pi",
+"Report": "Αναφορά",
+"Reset": "Επαναφορά",
+"Restart": "Επανεκκίνηση",
+"Restart when the updates need it": "Επανεκκίνηση όταν το χρειάζονται οι ενημερώσεις",
+"Restart {0} now?": "Επανεκκίνηση του {0} τώρα;",
+"Restarted": "Επανεκκινήθηκε",
+"Restore": "Επαναφορά",
+"Restore the same on the other Pis, or import an exported file there, so they all stay alike.": "Κάντε την ίδια επαναφορά στα άλλα Pi, ή εισαγάγετε εκεί ένα αρχείο εξαγωγής, ώστε να μείνουν όλα ίδια.",
+"Restore the settings saved then on {0}? The current settings are kept as a version first, so you can go back.": "Επαναφορά των ρυθμίσεων που αποθηκεύτηκαν τότε στο {0}; Οι τρέχουσες ρυθμίσεις κρατιούνται πρώτα ως έκδοση, ώστε να μπορείτε να γυρίσετε πίσω.",
+"Restored {0} on {1}.": "Επαναφέρθηκε {0} στο {1}.",
+"Result": "Αποτέλεσμα",
+"Role": "Ρόλος",
+"Role, shown in short labels": "Ρόλος, φαίνεται στις σύντομες ετικέτες",
+"Run a failover drill on {0} now?": "Άσκηση εναλλαγής στο {0} τώρα;",
+"SD card": "Κάρτα SD",
+"SD card condition": "Κατάσταση κάρτας SD",
+"SD card details": "Στοιχεία κάρτας SD",
+"SD card writes": "Εγγραφές κάρτας SD",
+"SMTP server": "Διακομιστής SMTP",
+"SSD": "SSD",
+"SSD details": "Στοιχεία SSD",
+"SSD errors": "Σφάλματα SSD",
+"SSD wear": "Φθορά SSD",
+"SSD writes": "Εγγραφές SSD",
+"SSH user, for the Terminal button": "Χρήστης SSH, για το κουμπί Τερματικό",
+"Saturday": "Σάββατο",
+"Save": "Αποθήκευση",
+"Save on this Pi": "Αποθήκευση σε αυτό το Pi",
+"Save settings": "Αποθήκευση ρυθμίσεων",
+"Save to": "Αποθήκευση σε",
+"Save to every Pi": "Αποθήκευση σε κάθε Pi",
+"Saved": "Αποθηκεύτηκε",
+"Saved on every Pi, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.": "Αποθηκεύεται σε κάθε Pi, ώστε οι ίδιοι χρήστες να λειτουργούν παντού. Οι θεατές βλέπουν τον πίνακα, οι χειριστές εκτελούν και εργασίες, οι admin αλλάζουν επίσης ρυθμίσεις και χρήστες και διαβάζουν το αρχείο ελέγχου. Πέντε λάθος κωδικοί κλειδώνουν έναν χρήστη για 15 λεπτά.",
+"Saved on {0}.": "Αποθηκεύτηκε στο {0}.",
+"Saving needs an admin. Save to every Pi so they all show the same dashboard.": "Η αποθήκευση χρειάζεται admin. Αποθηκεύστε σε κάθε Pi ώστε όλα να δείχνουν τον ίδιο πίνακα.",
+"Saving…": "Αποθήκευση…",
+"Scrape": "Ανάγνωση",
+"Second Pi": "Δεύτερο Pi",
+"Security": "Ασφάλεια",
+"Send a summary every Monday morning, each Pi about itself": "Αποστολή σύνοψης κάθε Δευτέρα πρωί, κάθε Pi για τον εαυτό του",
+"Send a test": "Αποστολή δοκιμής",
+"Send alerts": "Αποστολή ειδοποιήσεων",
+"Send alerts over MQTT too": "Αποστολή ειδοποιήσεων και μέσω MQTT",
+"Send every audit entry by syslog (RFC {0})": "Αποστολή κάθε εγγραφής ελέγχου μέσω syslog (RFC {0})",
+"Sending a test from {0}…": "Αποστολή δοκιμής από το {0}…",
+"Server": "Διακομιστής",
+"Serving the network": "Εξυπηρετεί το δίκτυο",
+"Set up two factor sign in": "Ρύθμιση σύνδεσης δύο παραγόντων",
+"Setting": "Ρύθμιση",
+"Settings": "Ρυθμίσεις",
+"Settings history": "Ιστορικό ρυθμίσεων",
+"Settings on every Pi": "Ρυθμίσεις σε κάθε Pi",
+"Share": "Κοινόχρηστος φάκελος",
+"Shared address (keepalived), leave empty if you do not use one": "Κοινή διεύθυνση (keepalived), αφήστε κενό αν δεν χρησιμοποιείτε",
+"Shared address of {0} (keepalived), leave empty if you do not use one": "Κοινή διεύθυνση της τοποθεσίας {0} (keepalived), αφήστε κενό αν δεν χρησιμοποιείτε",
+"Show": "Εμφάνιση",
+"Show all {0}": "Όλες οι {0}",
+"Show only the latest 25": "Μόνο οι 25 τελευταίες",
+"Showing {0} · Updated {1} · cannot reach {2} · refreshes every minute": "Εμφάνιση {0} · Ενημερώθηκε {1} · δεν απαντά το {2} · ανανεώνεται κάθε λεπτό",
+"Showing {0} · Updated {1} · refreshes every minute": "Εμφάνιση {0} · Ενημερώθηκε {1} · ανανεώνεται κάθε λεπτό",
+"Sign in": "Σύνδεση",
+"Sign in as admin first.": "Συνδεθείτε πρώτα ως admin.",
+"Sign in as admin to make new certificates.": "Συνδεθείτε ως admin για να φτιάξετε νέα πιστοποιητικά.",
+"Sign in as admin to save the settings.": "Συνδεθείτε ως admin για να αποθηκεύσετε τις ρυθμίσεις.",
+"Sign in to continue on {0}.": "Συνδεθείτε για να συνεχίσετε στο {0}.",
+"Sign in to start {0} on {1}. It starts as soon as you are signed in.": "Συνδεθείτε για να ξεκινήσει {0} στο {1}. Ξεκινά μόλις συνδεθείτε.",
+"Sign out": "Αποσύνδεση",
+"Sign out and in again so you are signed in on the new Pi too, then save once more.": "Αποσυνδεθείτε και συνδεθείτε ξανά ώστε να είστε συνδεδεμένος και στο νέο Pi, και αποθηκεύστε άλλη μία φορά.",
+"Signed in as": "Συνδεδεμένος ως",
+"Signing in asks for the code from your authenticator app.": "Η σύνδεση ζητά τον κωδικό από την εφαρμογή ταυτοποίησης.",
+"Signing in…": "Σύνδεση σε εξέλιξη…",
+"Signs you in on every Pi for 12 hours.": "Σας συνδέει σε κάθε Pi για 12 ώρες.",
+"Signs you in on every Pi for {0} hours.": "Σας συνδέει σε κάθε Pi για {0} ώρες.",
+"Signs you in on every Pi for {0} hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.": "Σας συνδέει σε κάθε Pi για {0} ώρες. Μετά την ενημέρωση από το κοινό PIN, συνδεθείτε ως admin με το παλιό PIN και επιλέξτε κωδικό.",
+"Site": "Τοποθεσία",
+"Sites and failover": "Τοποθεσίες και εναλλαγή",
+"Skip to the dashboard": "Μετάβαση στον πίνακα",
+"Slack": "Slack",
+"Start, local time of the Pis": "Έναρξη, τοπική ώρα των Pi",
+"Status": "Κατάσταση",
+"Stop looking at names under {0} on every Pi?": "Να σταματήσει ο έλεγχος ονομάτων κάτω από το {0} σε κάθε Pi;",
+"Storage health": "Υγεία αποθήκευσης",
+"Sunday": "Κυριακή",
+"Suspicious traffic in this period": "Ύποπτη κίνηση σε αυτή την περίοδο",
+"Switch off": "Απενεργοποίηση",
+"Switch off two factor sign in for {0} on every Pi? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.": "Απενεργοποίηση της σύνδεσης δύο παραγόντων για τον {0} σε κάθε Pi; Κάντε το όταν έχει χάσει το τηλέφωνο και τους κωδικούς ανάκτησης. Μπορεί να τη ρυθμίσει ξανά αφού συνδεθεί.",
+"Switch on": "Ενεργοποίηση",
+"Switch on HTTPS in Settings first.": "Ενεργοποιήστε πρώτα το HTTPS στις Ρυθμίσεις.",
+"Sync now": "Συγχρονισμός τώρα",
+"Sync tool (nebula-sync)": "Εργαλείο συγχρονισμού (nebula-sync)",
+"Sync with nebula-sync": "Συγχρονισμός με nebula-sync",
+"Sync {0} to its replicas with nebula-sync now?": "Συγχρονισμός του {0} με τα αντίγραφά του μέσω nebula-sync τώρα;",
+"Syslog to a SIEM": "Syslog προς ένα SIEM",
+"System": "Σύστημα",
+"System disk used": "Χρήση δίσκου συστήματος",
+"System packages": "Πακέτα συστήματος",
+"System update": "Ενημέρωση συστήματος",
+"System updates": "Ενημερώσεις συστήματος",
+"Temperature": "Θερμοκρασία",
+"Temperatures": "Θερμοκρασίες",
+"Temperatures (°C)": "Θερμοκρασίες (°C)",
+"Terminal": "Τερματικό",
+"Test from {0}": "Δοκιμή από το {0}",
+"Test the backup destination {0} from {1}?\n\nA small test file is copied there, checked and removed again.": "Δοκιμή του προορισμού {0} από το {1};\n\nΈνα μικρό αρχείο δοκιμής αντιγράφεται εκεί, ελέγχεται και σβήνεται ξανά.",
+"Test the broker": "Δοκιμή του broker",
+"That code is not right, wait for the next one": "Ο κωδικός δεν είναι σωστός, περιμένετε τον επόμενο",
+"That file is not a settings file.": "Αυτό το αρχείο δεν είναι αρχείο ρυθμίσεων.",
+"That is not a name like example.com": "Αυτό δεν είναι όνομα όπως example.com",
+"That version compared with now": "Εκείνη η έκδοση σε σύγκριση με τώρα",
+"The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.": "Η Βοήθεια δείχνει πώς ρυθμίζεται κοινόχρηστος φάκελος NAS, rsync και remote στο cloud όπως το SharePoint.",
+"The Pi refused the request.": "Το Pi αρνήθηκε το αίτημα.",
+"The Pis do not hold the same users, passwords and two factor settings.": "Τα Pi δεν έχουν τους ίδιους χρήστες, κωδικούς και ρυθμίσεις δύο παραγόντων.",
+"The Pis have different settings. These are the settings of the Pi this page came from. Saving to all of them makes them the same.": "Τα Pi έχουν διαφορετικές ρυθμίσεις. Αυτές είναι οι ρυθμίσεις του Pi από το οποίο ήρθε η σελίδα. Η αποθήκευση σε όλα τα κάνει ίδια.",
+"The Pis have different users. Saving a user writes it to all of them.": "Τα Pi έχουν διαφορετικούς χρήστες. Η αποθήκευση ενός χρήστη τον γράφει σε όλα.",
+"The SSD or SD card shows wear or errors": "Ο SSD ή η κάρτα SD δείχνει φθορά ή σφάλματα",
+"The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.": "Η διεύθυνση που δίνει ο router σας ως διακομιστή DNS και που περνά στο άλλο Pi όταν το ένα σταματήσει. Ο πίνακας δείχνει ποιο Pi την κρατά.",
+"The alarm temperature must be higher than the warning.": "Η θερμοκρασία συναγερμού πρέπει να είναι μεγαλύτερη από την προειδοποίηση.",
+"The broker accepted {0}.": "Ο broker δέχτηκε το {0}.",
+"The current password is wrong": "Ο τρέχων κωδικός είναι λάθος",
+"The dashboard restarts with the new connection settings. This page moves to {0} in 10 seconds.": "Ο πίνακας επανεκκινεί με τις νέες ρυθμίσεις σύνδεσης. Αυτή η σελίδα μεταφέρεται στο {0} σε 10 δευτερόλεπτα.",
+"The details are not available yet. They arrive with the next reading of every Pi, at most 5 minutes after the update.": "Οι λεπτομέρειες δεν είναι ακόμη διαθέσιμες. Έρχονται με την επόμενη μέτρηση κάθε Pi, το πολύ 5 λεπτά μετά την ενημέρωση.",
+"The email address does not look right": "Η διεύθυνση email δεν φαίνεται σωστή",
+"The maintenance window finished, failed or was skipped": "Το παράθυρο συντήρησης τελείωσε, απέτυχε ή παραλείφθηκε",
+"The service there warns you when the calls stop, which also covers a power cut or a dead line, where the Pis cannot send anything themselves.": "Η υπηρεσία εκεί σας ειδοποιεί όταν σταματήσουν οι κλήσεις, κάτι που καλύπτει και διακοπή ρεύματος ή νεκρή γραμμή, όταν τα Pi δεν μπορούν να στείλουν τίποτα μόνα τους.",
+"The shared address is the one your router hands out as DNS server and that moves to another Pi of the site when one fails. The dashboard shows which Pi holds it.": "Η κοινή διεύθυνση είναι αυτή που δίνει ο router σας ως διακομιστή DNS και που περνά σε άλλο Pi της τοποθεσίας όταν ένα σταματήσει. Ο πίνακας δείχνει ποιο Pi την κρατά.",
+"The shared address moves to another Pi": "Η κοινή διεύθυνση περνά σε άλλο Pi",
+"The test uses the settings saved on {0}, so save first.": "Η δοκιμή χρησιμοποιεί τις ρυθμίσεις που είναι αποθηκευμένες στο {0}, οπότε αποθηκεύστε πρώτα.",
+"The two new passwords do not match.": "Οι δύο νέοι κωδικοί δεν ταιριάζουν.",
+"The {0} digit code the app now shows": "Ο {0}ψήφιος κωδικός που δείχνει τώρα η εφαρμογή",
+"This Pi is busy with another task right now": "Αυτό το Pi είναι απασχολημένο με άλλη εργασία αυτή τη στιγμή",
+"This dashboard asks everyone to sign in first.": "Αυτός ο πίνακας ζητά από όλους να συνδεθούν πρώτα.",
+"This only refreshes the package lists, nothing is installed.": "Αυτό ανανεώνει μόνο τις λίστες πακέτων, δεν εγκαθίσταται τίποτα.",
+"This runs apt full-upgrade and can take several minutes. It only starts if {0} is answering DNS. Some updates need a restart afterwards, the card will say so.": "Εκτελεί apt full-upgrade και μπορεί να διαρκέσει αρκετά λεπτά. Ξεκινά μόνο αν το {0} απαντά DNS. Κάποιες ενημερώσεις χρειάζονται επανεκκίνηση μετά, η κάρτα θα το γράψει.",
+"Throttling now": "Περιορισμός επιδόσεων τώρα",
+"Thursday": "Πέμπτη",
+"Tick at least one Pi that has an address.": "Επιλέξτε τουλάχιστον ένα Pi που έχει διεύθυνση.",
+"Tick the Subscriber Agreement first.": "Επιλέξτε πρώτα το Subscriber Agreement.",
+"Time": "Ώρα",
+"To, several separated by commas": "Προς, πολλοί χωρισμένοι με κόμμα",
+"Token": "Token",
+"Too many wrong attempts, try again in 15 minutes": "Πάρα πολλές λάθος προσπάθειες, δοκιμάστε ξανά σε 15 λεπτά",
+"Took over the shared address {0}": "Ανέλαβε την κοινή διεύθυνση {0}",
+"Top blocked domains": "Κορυφαία αποκλεισμένα domain",
+"Topic for the Pis": "Θέμα για τα Pi",
+"Topic, hard to guess": "Θέμα, δύσκολο να μαντευτεί",
+"Try the test service first, its certificates are not trusted by browsers": "Δοκιμή πρώτα με την υπηρεσία δοκιμών, τα πιστοποιητικά της δεν τα εμπιστεύονται οι browsers",
+"Trying the broker…": "Δοκιμή του broker…",
+"Tuesday": "Τρίτη",
+"Two factor": "Δύο παράγοντες",
+"Two factor sign in": "Σύνδεση δύο παραγόντων",
+"USB devices": "Συσκευές USB",
+"Unlock now": "Ξεκλείδωμα τώρα",
+"Until": "Έως",
+"Up for": "Σε λειτουργία για",
+"Update DNS Pair Watch on {0} to version {1}?": "Ενημέρωση του DNS Pair Watch στο {0} στην έκδοση {1};",
+"Update automatically in this window": "Αυτόματη ενημέρωση σε αυτό το παράθυρο",
+"Update boot firmware": "Ενημέρωση firmware εκκίνησης",
+"Update containers": "Ενημέρωση containers",
+"Update dashboard": "Ενημέρωση πίνακα",
+"Update gravity now": "Ενημέρωση gravity τώρα",
+"Update gravity on {0} now? It takes a few minutes and DNS keeps working meanwhile.": "Ενημέρωση gravity στο {0} τώρα; Διαρκεί λίγα λεπτά και το DNS συνεχίζει να λειτουργεί στο μεταξύ.",
+"Update the Docker containers on {0} now?": "Ενημέρωση των containers Docker στο {0} τώρα;",
+"Update the boot firmware of {0} now?": "Ενημέρωση του firmware εκκίνησης του {0} τώρα;",
+"Updated {0} · cannot reach {1} · refreshes every minute": "Ενημερώθηκε {0} · δεν απαντά το {1} · ανανεώνεται κάθε λεπτό",
+"Updated {0} · refreshes every minute": "Ενημερώθηκε {0} · ανανεώνεται κάθε λεπτό",
+"Updates": "Ενημερώσεις",
+"Updating…": "Ενημέρωση…",
+"Upgrade Pi-hole": "Αναβάθμιση Pi-hole",
+"Upgrade Pi-hole on {0} now?": "Αναβάθμιση Pi-hole στο {0} τώρα;",
+"Use Discord": "Χρήση Discord",
+"Use Gotify": "Χρήση Gotify",
+"Use HTTPS (encrypted)": "Χρήση HTTPS (κρυπτογραφημένο)",
+"Use PagerDuty": "Χρήση PagerDuty",
+"Use Pushover": "Χρήση Pushover",
+"Use Slack": "Χρήση Slack",
+"Use TLS": "Χρήση TLS",
+"Use Teams": "Χρήση Teams",
+"Use Telegram": "Χρήση Telegram",
+"Use Viber": "Χρήση Viber",
+"Use WhatsApp": "Χρήση WhatsApp",
+"Use a webhook": "Χρήση webhook",
+"Use email": "Χρήση email",
+"Use ntfy": "Χρήση ntfy",
+"User": "Χρήστης",
+"User key": "Κλειδί χρήστη",
+"User name": "Όνομα χρήστη",
+"Users": "Χρήστες",
+"Users that only exist there are removed, and those users are signed out.": "Οι χρήστες που υπάρχουν μόνο εκεί αφαιρούνται και αποσυνδέονται.",
+"Uses the broker set under Integrations. Each alert arrives on dnspairwatch/<Pi>/alert for your automations and fills the Last alert sensor.": "Χρησιμοποιεί τον broker που ορίστηκε στις Ενοποιήσεις. Κάθε ειδοποίηση φτάνει στο dnspairwatch/<Pi>/alert για τους αυτοματισμούς σας και γεμίζει τον αισθητήρα Τελευταία ειδοποίηση.",
+"Version {0}, {1}": "Έκδοση {0}, {1}",
+"Viber": "Viber",
+"Warning, shown red and bold from": "Προειδοποίηση, εμφανίζεται κόκκινη και έντονη από",
+"Watch the homes of your family or the offices you look after from one place. On each of them, sign in as admin, open Integrations and make a token for a central view. Then add its address and that token here. This Pi asks each one every two minutes, so your browser never needs to reach them, and alerts you when one cannot be reached or a Pi there stops answering DNS. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, not over the open internet.": "Παρακολουθήστε από ένα σημείο τα σπίτια της οικογένειάς σας ή τα γραφεία που φροντίζετε. Σε καθένα, συνδεθείτε ως admin, ανοίξτε τις Ενοποιήσεις και φτιάξτε token για κεντρική προβολή. Μετά προσθέστε εδώ τη διεύθυνσή του και εκείνο το token. Αυτό το Pi ρωτά το καθένα κάθε δύο λεπτά, οπότε ο browser σας δεν χρειάζεται ποτέ να τα φτάσει, και σας ειδοποιεί όταν κάποιο δεν απαντά ή ένα Pi εκεί σταματά να απαντά DNS. Φτάστε τις εγκαταστάσεις αλλού μέσω VPN όπως WireGuard ή Tailscale, όχι από το ανοιχτό internet.",
+"Webhook, for anything else": "Webhook, για οτιδήποτε άλλο",
+"Wednesday": "Τετάρτη",
+"What": "Τι",
+"What differs between the Pis": "Τι διαφέρει ανάμεσα στα Pi",
+"What it does": "Τι κάνει",
+"What to do": "Τι να κάνετε",
+"What usually causes it": "Τι το προκαλεί συνήθως",
+"What, after a configuration backup": "Τι, μετά από ένα αντίγραφο ρυθμίσεων",
+"WhatsApp, through CallMeBot": "WhatsApp, μέσω CallMeBot",
+"When": "Πότε",
+"When to send": "Πότε να στέλνονται",
+"Wi-Fi": "Wi-Fi",
+"Workflows webhook address": "Διεύθυνση webhook από τα Workflows",
+"Working it out…": "Υπολογισμός…",
+"Wrong user name or password": "Λάθος όνομα χρήστη ή κωδικός",
+"You signed in with the old shared PIN, choose a proper password under My account.": "Συνδεθήκατε με το παλιό κοινό PIN, επιλέξτε κανονικό κωδικό στο Ο λογαριασμός μου.",
+"You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.": "Συνδεθήκατε με το παλιό κοινό PIN. Επιλέξτε τώρα έναν κανονικό κωδικό, τουλάχιστον 8 χαρακτήρων.",
+"Your Viber user id, from the bot": "Το αναγνωριστικό χρήστη Viber σας, από το bot",
+"Your browser will ask you once per Pi to accept its certificate.": "Ο browser θα σας ζητήσει μία φορά ανά Pi να αποδεχτείτε το πιστοποιητικό του.",
+"Your number with country code": "Ο αριθμός σας με κωδικό χώρας",
+"Your password changed. Sign in with the new one.": "Ο κωδικός σας άλλαξε. Συνδεθείτε με τον νέο.",
+"Your session on {0} ended, sign in again.": "Η σύνδεσή σας στο {0} έληξε, συνδεθείτε ξανά.",
+"a Pi 4 cannot measure it": "ένα Pi 4 δεν μπορεί να το μετρήσει",
+"a connectivity check or an encrypted DNS server, blocked by a DNS bypass list": "έλεγχος σύνδεσης ή κρυπτογραφημένος διακομιστής DNS, αποκλεισμένος από λίστα παράκαμψης DNS",
+"a destination…": "έναν προορισμό…",
+"a folder on this Pi (USB stick, second disk)": "ένας φάκελος σε αυτό το Pi (USB, δεύτερος δίσκος)",
+"a network scanner sweeping every address, for example Home Assistant's Nmap Tracker": "ένας σαρωτής δικτύου που περνά κάθε διεύθυνση, για παράδειγμα το Nmap Tracker του Home Assistant",
+"admin": "admin",
+"ads inside an app, a smart TV or a game": "διαφημίσεις μέσα σε εφαρμογή, έξυπνη τηλεόραση ή παιχνίδι",
+"alerts": "ειδοποιήσεις",
+"all steps done": "όλα τα βήματα έγιναν",
+"allow and deny rules": "κανόνες άδειας και αποκλεισμού",
+"allow list": "λίστα άδειας",
+"allow regex": "regex άδειας",
+"allow rule": "κανόνας άδειας",
+"allowed": "επιτρεπτό",
+"always answered": "απαντούσε πάντα",
+"an app keeps retrying an address that is blocked": "μια εφαρμογή ξαναδοκιμάζει συνεχώς μια αποκλεισμένη διεύθυνση",
+"an older version, update this Pi": "παλαιότερη έκδοση, ενημερώστε αυτό το Pi",
+"and {0} more": "και {0} ακόμη",
+"another machine (rsync over ssh)": "άλλο μηχάνημα (rsync μέσω ssh)",
+"answering": "απαντά",
+"applied {0}": "εφαρμόστηκε {0}",
+"apt could not update the package, see {0}": "το apt δεν μπόρεσε να ενημερώσει το πακέτο, δείτε {0}",
+"backup destinations": "προορισμοί αντιγράφων",
+"block list": "λίστα αποκλεισμού",
+"block regex": "regex αποκλεισμού",
+"block rule": "κανόνας αποκλεισμού",
+"blocked": "αποκλεισμένο",
+"blocklist sizes differ until the next gravity run": "τα μεγέθη των λιστών αποκλεισμού διαφέρουν μέχρι την επόμενη ενημέρωση gravity",
+"blocklists": "λίστες αποκλεισμού",
+"cannot be reached: {0}": "δεν απαντά: {0}",
+"cannot reach": "δεν απαντά",
+"certbot could not get a certificate for {0}, see {1}": "το certbot δεν μπόρεσε να πάρει πιστοποιητικό για το {0}, δείτε {1}",
+"certificate from its own CA": "πιστοποιητικό από τη δική του αρχή",
+"changed": "άλλαξε",
+"cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)": "cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)",
+"copied": "αντιγράφηκε",
+"copied {0}": "αντιγράφηκε {0}",
+"counting…": "μέτρηση…",
+"crash reports retried after the block, often Home Assistant diagnostics or an app's crash reporting": "αναφορές σφαλμάτων που ξαναστέλνονται μετά τον αποκλεισμό, συχνά διαγνωστικά του Home Assistant ή αναφορές σφαλμάτων μιας εφαρμογής",
+"does not exist": "δεν υπάρχει",
+"done": "ολοκληρώθηκε",
+"done {0}": "ολοκληρώθηκε {0}",
+"done, restarted and answering DNS": "ολοκληρώθηκε, επανεκκινήθηκε και απαντά DNS",
+"down for part of the hour": "εκτός για μέρος της ώρας",
+"drifted": "αποκλίνουν",
+"drifted since {0}": "αποκλίνουν από {0}",
+"earlier since boot": "νωρίτερα από την εκκίνηση",
+"error {0}: {1}": "σφάλμα {0}: {1}",
+"every day": "κάθε μέρα",
+"every day at {0}": "κάθε μέρα στις {0}",
+"every hour at minute {0}": "κάθε ώρα στο λεπτό {0}",
+"every {0} hours": "κάθε {0} ώρες",
+"every {0} minutes": "κάθε {0} λεπτά",
+"failed": "απέτυχε",
+"failed {0}": "απέτυχε {0}",
+"fastest": "ταχύτερος",
+"fault, its DNS check fails": "σφάλμα, ο έλεγχος DNS του αποτυγχάνει",
+"find which app it is and switch off its reporting, or allow the name if something stops working": "βρείτε ποια εφαρμογή είναι και απενεργοποιήστε τις αναφορές της, ή επιτρέψτε το όνομα αν κάτι σταματήσει να λειτουργεί",
+"firmware updates come only from the drive's maker": "ενημερώσεις firmware δίνει μόνο ο κατασκευαστής του δίσκου",
+"for Pi-hole": "για Pi-hole",
+"groups": "ομάδες",
+"handover in {0}, back on this Pi {1} after keepalived resumed": "παράδοση σε {0}, πίσω σε αυτό το Pi {1} αφού ξανάρχισε το keepalived",
+"handover in {0}, {1} stays on the other Pi (keepalived without preemption), DNS answers": "παράδοση σε {0}, το {1} μένει στο άλλο Pi (keepalived χωρίς προτεραιότητα επιστροφής), το DNS απαντά",
+"harmless, nothing to do": "ακίνδυνο, δεν χρειάζεται τίποτα",
+"harmless, the ad stays blank": "ακίνδυνο, η διαφήμιση μένει κενή",
+"harmless, the app works without it": "ακίνδυνο, η εφαρμογή λειτουργεί χωρίς αυτό",
+"holds the shared address": "κρατά την κοινή διεύθυνση",
+"holds {0}": "κρατά τη {0}",
+"iCloud Private Relay, which Pi-hole blocks so it can keep filtering": "iCloud Private Relay, που το Pi-hole αποκλείει για να συνεχίσει να φιλτράρει",
+"idle": "αδρανές",
+"if the device thinks it is offline, allow just this name, which does not let it get round Pi-hole": "αν η συσκευή νομίζει ότι είναι εκτός σύνδεσης, επιτρέψτε μόνο αυτό το όνομα, που δεν της επιτρέπει να παρακάμψει το Pi-hole",
+"imported from a file": "εισαγωγή από αρχείο",
+"in step": "ίδιες",
+"intact": "ακέραιο",
+"integrations": "ενοποιήσεις",
+"its lists cannot be read yet, this works within 5 minutes after the update": "οι λίστες του δεν διαβάζονται ακόμη, θα λειτουργεί μέσα σε 5 λεπτά από την ενημέρωση",
+"keepalived": "keepalived",
+"keepalived pauses here, so {0} should take over {1} within seconds. The drill times how long until DNS answers there, then resumes keepalived here. DNS keeps answering throughout, except for those seconds. It only starts if {2} is answering DNS.": "Το keepalived σταματά εδώ, οπότε το {0} θα πρέπει να αναλάβει τη {1} μέσα σε δευτερόλεπτα. Η άσκηση μετρά πόσο χρειάζεται μέχρι να απαντήσει εκεί το DNS και μετά ξαναξεκινά το keepalived εδώ. Το DNS απαντά σε όλη τη διάρκεια, εκτός από εκείνα τα δευτερόλεπτα. Ξεκινά μόνο αν το {2} απαντά DNS.",
+"last 12 hours": "τελευταίες 12 ώρες",
+"last 14 days": "τελευταίες 14 ημέρες",
+"last 24 hours": "τελευταίες 24 ώρες",
+"last 3 days": "τελευταίες 3 ημέρες",
+"last 3 months": "τελευταίοι 3 μήνες",
+"last 6 hours": "τελευταίες 6 ώρες",
+"last 6 months": "τελευταίοι 6 μήνες",
+"last 7 days": "τελευταίες 7 ημέρες",
+"last good run {0}": "τελευταία καλή εκτέλεση {0}",
+"last month": "τελευταίος μήνας",
+"last sync failed {0} ({1} ago)": "ο τελευταίος συγχρονισμός απέτυχε {0} (πριν από {1})",
+"last sync {0} ({1} ago)": "τελευταίος συγχρονισμός {0} (πριν από {1})",
+"last update failed": "η τελευταία ενημέρωση απέτυχε",
+"last year": "τελευταίο έτος",
+"local DNS records": "τοπικές εγγραφές DNS",
+"look for an analytics or usage data switch in that device or app": "αναζητήστε διακόπτη για αναλύσεις ή δεδομένα χρήσης σε εκείνη τη συσκευή ή εφαρμογή",
+"look up": "αναζήτηση",
+"made by {0}": "κατασκευαστής {0}",
+"maintenance window": "παράθυρο συντήρησης",
+"narrow the scan to the devices you track, or add -n to nmap's options so it skips the names": "περιορίστε τη σάρωση στις συσκευές που παρακολουθείτε, ή προσθέστε -n στις επιλογές του nmap ώστε να παραλείπει τα ονόματα",
+"nebula-sync": "nebula-sync",
+"nebula-sync copies the master to the backup. If something stays different after a sync, it is usually set on the backup by hand, or nebula-sync does not copy that part.": "Το nebula-sync αντιγράφει το κύριο στο εφεδρικό. Αν κάτι μένει διαφορετικό μετά από συγχρονισμό, συνήθως ορίστηκε στο εφεδρικό με το χέρι, ή το nebula-sync δεν αντιγράφει εκείνο το κομμάτι.",
+"nebula-sync fails": "Το nebula-sync αποτυγχάνει",
+"nebula-sync is not running": "το nebula-sync δεν τρέχει",
+"new certificate made": "φτιάχτηκε νέο πιστοποιητικό",
+"no Pi holds {0}": "κανένα Pi δεν κρατά τη {0}",
+"no SD card": "καμία κάρτα SD",
+"no SSD": "κανένας SSD",
+"no address": "χωρίς διεύθυνση",
+"no answer": "καμία απάντηση",
+"no answer from the Pis, or they run an older version": "καμία απάντηση από τα Pi, ή τρέχουν παλαιότερη έκδοση",
+"no certificate yet, one is made when you switch HTTPS on": "κανένα πιστοποιητικό ακόμη, φτιάχνεται ένα όταν ενεργοποιήσετε το HTTPS",
+"no data (Pi off, restarting or unreachable)": "χωρίς στοιχεία (Pi σβηστό, σε επανεκκίνηση ή απρόσιτο)",
+"no data yet": "κανένα στοιχείο ακόμη",
+"no good run in the last 2 days": "καμία καλή εκτέλεση τις τελευταίες 2 ημέρες",
+"no live counts from this Pi": "καμία ζωντανή μέτρηση από αυτό το Pi",
+"no nebula-sync seen": "δεν βρέθηκε nebula-sync",
+"no reading": "καμία μέτρηση",
+"no recent data": "κανένα πρόσφατο στοιχείο",
+"no run yet": "καμία εκτέλεση ακόμη",
+"no schedule, syncs only when started": "χωρίς πρόγραμμα, συγχρονίζει μόνο όταν ξεκινήσει",
+"no shared address set, see Settings": "δεν έχει οριστεί κοινή διεύθυνση, δείτε Ρυθμίσεις",
+"no sync in its recent log": "κανένας συγχρονισμός στο πρόσφατο αρχείο του",
+"no sync log found": "δεν βρέθηκε αρχείο συγχρονισμού",
+"none": "κανένα",
+"none connected": "καμία συνδεδεμένη",
+"none reported": "καμία αναφορά",
+"none set, see Backups": "κανένα, δείτε Αντίγραφα ασφαλείας",
+"none yet": "καμία ακόμη",
+"not answering": "δεν απαντά",
+"not managed by Compose": "δεν το διαχειρίζεται το Compose",
+"not measured": "δεν μετρήθηκε",
+"not measured on this machine": "δεν μετριέται σε αυτό το μηχάνημα",
+"not readable": "δεν διαβάζεται",
+"not reported on this machine": "δεν αναφέρεται σε αυτό το μηχάνημα",
+"not running": "δεν τρέχει",
+"not seen": "δεν βρέθηκε",
+"not set": "δεν έχει οριστεί",
+"not set up": "δεν έχει ρυθμιστεί",
+"not set up, add its address in Settings": "δεν έχει ρυθμιστεί, προσθέστε τη διεύθυνσή του στις Ρυθμίσεις",
+"not signed in as admin here": "δεν έχετε συνδεθεί εδώ ως admin",
+"not signed in here": "δεν έχετε συνδεθεί εδώ",
+"nothing plugged in": "τίποτα συνδεδεμένο",
+"now": "τώρα",
+"of checks, {0}": "των ελέγχων, {0}",
+"of the ssh user on that machine:": "του χρήστη ssh σε εκείνο το μηχάνημα:",
+"off": "ανενεργό",
+"ok": "εντάξει",
+"older self made certificate, make a new one to use the CA": "παλαιότερο αυτοδημιούργητο πιστοποιητικό, φτιάξτε νέο για να χρησιμοποιήσετε την αρχή",
+"on": "ενεργό",
+"ongoing": "σε εξέλιξη",
+"only on {0}:": "μόνο στο {0}:",
+"open it once to accept its certificate": "ανοίξτε το μία φορά για να αποδεχτείτε το πιστοποιητικό του",
+"operator": "χειριστής",
+"or pick dates": "ή επιλέξτε ημερομηνίες",
+"passed {0}": "πέτυχε {0}",
+"queued": "σε αναμονή",
+"rclone remote, as set up with rclone config": "Remote του rclone, όπως ρυθμίστηκε με το rclone config",
+"receives from {0} through nebula-sync": "λαμβάνει από το {0} μέσω nebula-sync",
+"refused": "απορρίφθηκε",
+"removed": "αφαιρέθηκε",
+"restart needed": "χρειάζεται επανεκκίνηση",
+"restarting": "επανεκκίνηση",
+"restored version {0}": "επαναφορά της έκδοσης {0}",
+"running": "τρέχει",
+"running {0}": "εκτελείται {0}",
+"runs an older version, update it": "τρέχει παλαιότερη έκδοση, ενημερώστε την",
+"save first, then test": "αποθηκεύστε πρώτα, μετά δοκιμάστε",
+"saved": "αποθηκεύτηκε",
+"saved with the new password": "αποθηκεύτηκε με τον νέο κωδικό",
+"sends everything to {0}, {1}": "στέλνει τα πάντα στο {0}, {1}",
+"sends the chosen parts to {0}, {1}": "στέλνει τα επιλεγμένα μέρη στο {0}, {1}",
+"sent": "στάλθηκε",
+"serving": "εξυπηρετεί",
+"set up another Pi at this site first, these tasks need it to answer DNS meanwhile": "ρυθμίστε πρώτα άλλο ένα Pi σε αυτή την τοποθεσία, αυτές οι εργασίες το χρειάζονται για να απαντά DNS στο μεταξύ",
+"set up by DNS Pair Watch": "ρυθμίστηκε από το DNS Pair Watch",
+"settings: {0}": "ρυθμίσεις: {0}",
+"several Pis claim {0}": "πολλά Pi διεκδικούν τη {0}",
+"show what": "δείξε τι",
+"showing today since midnight, as counted at {0}": "δείχνει σήμερα από τα μεσάνυχτα, όπως μετρήθηκε στις {0}",
+"sign in to see": "συνδεθείτε για να το δείτε",
+"sign in to see this Pi": "συνδεθείτε για να δείτε αυτό το Pi",
+"signed in": "συνδέθηκε",
+"skipped": "παραλείφθηκε",
+"skipped {0}": "παραλείφθηκε {0}",
+"so far this month": "μέχρι τώρα αυτόν τον μήνα",
+"soft temp limit": "ήπιο όριο θερμοκρασίας",
+"ssh port": "Θύρα ssh",
+"ssh user on that machine": "Χρήστης ssh σε εκείνο το μηχάνημα",
+"standing by": "σε αναμονή",
+"started, follow it on its card": "ξεκίνησε, παρακολουθήστε το στην κάρτα του",
+"still the old PIN": "ακόμη το παλιό PIN",
+"switch off Private Relay for this Wi-Fi on the iPhone or Mac, or ignore it": "απενεργοποιήστε το Private Relay για αυτό το Wi-Fi στο iPhone ή στο Mac, ή αγνοήστε το",
+"synced {0}": "συγχρονίστηκε {0}",
+"telemetry or usage reporting": "τηλεμετρία ή αναφορές χρήσης",
+"test passed {0}": "η δοκιμή πέτυχε {0}",
+"tests from the {0}": "δοκιμές από το {0}",
+"that version": "εκείνη η έκδοση",
+"the Netflix app sending its logs": "η εφαρμογή Netflix στέλνει τα αρχεία καταγραφής της",
+"the Pis cannot read the query database yet": "τα Pi δεν διαβάζουν ακόμη τη βάση ερωτημάτων",
+"the UGREEN NAS cloud service": "η υπηρεσία cloud του UGREEN NAS",
+"the code does not match, check the time on your phone and try the next code": "ο κωδικός δεν ταιριάζει, ελέγξτε την ώρα στο τηλέφωνό σας και δοκιμάστε τον επόμενο κωδικό",
+"the device looking for an encrypted DNS server on your network (DDR), blocked on purpose": "η συσκευή ψάχνει κρυπτογραφημένο διακομιστή DNS στο δίκτυό σας (DDR), αποκλεισμένο σκόπιμα",
+"the line was changed, removed or put in": "η γραμμή άλλαξε, αφαιρέθηκε ή προστέθηκε",
+"the list has no admin": "η λίστα δεν έχει admin",
+"the port, not the drive, sets this limit": "η θύρα, όχι ο δίσκος, θέτει αυτό το όριο",
+"this Pi cannot read the query database yet, run the installer once more": "αυτό το Pi δεν διαβάζει ακόμη τη βάση ερωτημάτων, τρέξτε ξανά τον εγκαταστάτη",
+"this page is version {0}, update this Pi": "αυτή η σελίδα είναι η έκδοση {0}, ενημερώστε αυτό το Pi",
+"throttled": "περιορισμένο",
+"to": "έως",
+"turn off Share Analytics in the device's privacy settings": "απενεργοποιήστε την Κοινή χρήση αναλύσεων στις ρυθμίσεις απορρήτου της συσκευής",
+"turn off UGREENlink in UGOS if you do not use remote access": "απενεργοποιήστε το UGREENlink στο UGOS αν δεν χρησιμοποιείτε απομακρυσμένη πρόσβαση",
+"turn off diagnostics or crash reporting on that device, then restart it": "απενεργοποιήστε τα διαγνωστικά ή τις αναφορές σφαλμάτων σε εκείνη τη συσκευή και επανεκκινήστε την",
+"two factor switched off": "η σύνδεση δύο παραγόντων απενεργοποιήθηκε",
+"under-voltage": "χαμηλή τάση",
+"unreachable": "δεν απαντά",
+"up to date": "ενημερωμένο",
+"up {0}": "σε λειτουργία {0}",
+"update available": "υπάρχει ενημέρωση",
+"update available, dated {0}": "υπάρχει ενημέρωση, με ημερομηνία {0}",
+"updated through apt from version {0} to {1}": "ενημερώθηκε μέσω apt από την έκδοση {0} στην {1}",
+"updating since {0}": "ενημερώνεται από {0}",
+"upgrade available": "υπάρχει αναβάθμιση",
+"valid until {0}": "ισχύει έως {0}",
+"version {0} is out": "βγήκε η έκδοση {0}",
+"version {0}, {1}": "έκδοση {0}, {1}",
+"viewer": "θεατής",
+"waiting for another Pi at this site to finish": "περιμένει να τελειώσει άλλο Pi αυτής της τοποθεσίας",
+"waiting for every Pi": "αναμονή για κάθε Pi",
+"watch again": "παρακολούθηση ξανά",
+"what is new": "τι νέο υπάρχει",
+"with the metrics token as a Bearer token": "με το token μετρήσεων ως Bearer token",
+"you are a viewer, an operator or admin can run these": "είστε θεατής, αυτά τα εκτελεί ένας χειριστής ή admin",
+"you would lose your own admin access on this Pi": "θα χάνατε τη δική σας πρόσβαση admin σε αυτό το Pi",
+"your own certificate": "δικό σας πιστοποιητικό",
+"your own setup": "δική σας ρύθμιση",
+"{0} ({1} ago)": "{0} (πριν από {1})",
+"{0} GB a day on average": "{0} GB την ημέρα κατά μέσο όρο",
+"{0} GB since {1}": "{0} GB από {1}",
+"{0} GB today": "{0} GB σήμερα",
+"{0} TB written in total": "{0} TB γραμμένα συνολικά",
+"{0} Wh (average {1} W)": "{0} Wh (μέσος όρος {1} W)",
+"{0} addresses looked up by name": "{0} διευθύνσεις αναζητήθηκαν κατά όνομα",
+"{0} alarm": "{0} συναγερμός",
+"{0} average {1} ms,": "{0} μέσος όρος {1} ms,",
+"{0} days powered on": "{0} ημέρες σε λειτουργία",
+"{0} differ": "{0} διαφέρουν",
+"{0} different names under {1}, {2} characters on average": "{0} διαφορετικά ονόματα κάτω από το {1}, κατά μέσο όρο {2} χαρακτήρες",
+"{0} different names under {1}, {2} characters on average, {3}% asking for TXT records": "{0} διαφορετικά ονόματα κάτω από το {1}, κατά μέσο όρο {2} χαρακτήρες, {3}% ζητούν εγγραφές TXT",
+"{0} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pis afterwards too.": "Το {0} κατεβάζει την τελευταία έκδοση από το GitHub και την εγκαθιστά, κρατώντας ρυθμίσεις, χρήστες, αρχείο ελέγχου και ιστορικό. Εγκαθιστά μόνο έκδοση υπογεγραμμένη με το κλειδί εκδόσεων του DNS Pair Watch. Το DNS δεν επηρεάζεται. Ενημερώστε μετά και τα άλλα Pi.",
+"{0} entries, none changed, removed or put in. Last hash {1}": "{0} εγγραφές, καμία δεν άλλαξε, αφαιρέθηκε ή προστέθηκε. Τελευταίο hash {1}",
+"{0} has no DNS name yet. Give it one under Settings and save first.": "Το {0} δεν έχει ακόμη όνομα DNS. Δώστε του πρώτα ένα στις Ρυθμίσεις και αποθηκεύστε.",
+"{0} holds {1}": "Το {0} κρατά τη {1}",
+"{0} in {1} outages, longest {2}, mean time to recover {3}": "{0} σε {1} διακοπές, η μεγαλύτερη {2}, μέσος χρόνος αποκατάστασης {3}",
+"{0} is not an IP address like 192.168.1.10 or fd00::10.": "Το {0} δεν είναι διεύθυνση IP όπως 192.168.1.10 ή fd00::10.",
+"{0} latest {1}, average {2}, highest {3}": "{0} τελευταία {1}, μέση {2}, μέγιστη {3}",
+"{0} match": "{0} ταιριάζουν",
+"{0} media errors": "{0} σφάλματα μέσου",
+"{0} on {1} was not started.": "{0} στο {1} δεν ξεκίνησε.",
+"{0} power cuts while running": "{0} διακοπές ρεύματος ενώ λειτουργούσε",
+"{0} queries, {1} blocked": "{0} ερωτήματα, {1} αποκλεισμένα",
+"{0} queries, {1} blocked ({2}%)": "{0} ερωτήματα, {1} αποκλεισμένα ({2}%)",
+"{0} queries, {1} blocked ({2}%), per day, all Pis together": "{0} ερωτήματα, {1} αποκλεισμένα ({2}%), ανά ημέρα, όλα τα Pi μαζί",
+"{0} queries, {1} blocked ({2}%), per hour, all Pis together": "{0} ερωτήματα, {1} αποκλεισμένα ({2}%), ανά ώρα, όλα τα Pi μαζί",
+"{0} random looking names, {1} of which do not exist": "{0} ονόματα με τυχαία όψη, {1} από τα οποία δεν υπάρχουν",
+"{0} recovery codes left.": "Απομένουν {0} κωδικοί ανάκτησης.",
+"{0} started on {1}. Follow it on its card.": "{0} ξεκίνησε στο {1}. Παρακολουθήστε το στην κάρτα του.",
+"{0} started on {1}. Follow it on its card. {2}": "{0} ξεκίνησε στο {1}. Παρακολουθήστε το στην κάρτα του. {2}",
+"{0} suspicious": "{0} ύποπτα",
+"{0} to {1}": "{0} έως {1}",
+"{0} waiting": "{0} σε αναμονή",
+"{0} warning": "{0} προειδοποίηση",
+"{0}% no answer": "{0}% χωρίς απάντηση",
+"{0}% of rated life used": "{0}% της ονομαστικής ζωής χρησιμοποιήθηκε",
+"{0}% of the period": "{0}% της περιόδου",
+"{0}% spare blocks left": "απομένουν {0}% εφεδρικά μπλοκ",
+"{0}, done {1}": "{0}, ολοκληρώθηκε {1}",
+"{0}, failed {1}": "{0}, απέτυχε {1}",
+"{0}, handover on average in {1}": "{0}, παράδοση κατά μέσο όρο σε {1}",
+"{0}, last good copy {1}": "{0}, τελευταίο καλό αντίγραφο {1}",
+"{0}, no data": "{0}, χωρίς στοιχεία",
+"{0}, not started {1}": "{0}, δεν ξεκίνησε {1}",
+"{0}, refreshes every 15 seconds": "{0}, ανανεώνεται κάθε 15 δευτερόλεπτα",
+"{0}, restarting since {1}": "{0}, σε επανεκκίνηση από {1}",
+"{0}, running since {1}": "{0}, εκτελείται από {1}",
+"{0}, {1} kept": "{0}, κρατιούνται {1}",
+"{0}: rclone is not installed": "{0}: το rclone δεν είναι εγκατεστημένο",
+"{0}: rclone remotes {1}": "{0}: remotes του rclone {1}",
+"{0}: {1}": "{0}: {1}",
+"© {0} John Zeppos, released under the MIT licence": "© {0} John Zeppos, διατίθεται με την άδεια MIT"
+},
 "es": {
 ", with the metrics token as a Bearer token.": ", con el token de métricas como token Bearer.",
 "A Pi runs hotter than the alarm line": "Una Pi supera la línea de alarma de temperatura",
 "A day": "Al día",
+"A device shows suspicious traffic, such as random names or DNS tunnelling": "Un dispositivo muestra tráfico sospechoso, como nombres aleatorios o túneles DNS",
+"A problem opens an incident and its back to normal message resolves it.": "Un problema abre un incidente y su mensaje de vuelta a la normalidad lo resuelve.",
 "Access token, if your topic needs one": "Token de acceso, si su tema lo requiere",
 "Add": "Añadir",
 "Add a Pi": "Añadir una Pi",
+"Add an installation": "Añadir una instalación",
 "Add or change": "Añadir o cambiar",
+"Address": "Dirección",
 "Address on your network": "Dirección en su red",
+"Address that receives a JSON POST": "Dirección que recibe un POST JSON",
+"Address {0}, token {1}. Copy the token now, it is shown only once.": "Dirección {0}, token {1}. Copie el token ahora, solo se muestra una vez.",
+"Address, for example from healthchecks.io or an Uptime Kuma push monitor": "Dirección, por ejemplo de healthchecks.io o de un monitor push de Uptime Kuma",
 "Administration": "Administración",
 "Alarm line on the chart": "Línea de alarma en el gráfico",
 "Alerts": "Alertas",
@@ -11669,13 +13232,17 @@ const I18N_DATA = {
 "Allow or block rule": "Regla de permitir o bloquear",
 "Allow {0} on every Pi? Pi-hole then answers it normally, even when a blocklist contains it.": "¿Permitir {0} en cada Pi? Pi-hole lo responderá con normalidad, aunque una lista de bloqueo lo contenga.",
 "An HTTPS certificate runs out within three weeks": "Un certificado HTTPS caduca en menos de tres semanas",
+"An installation in the Central view cannot be reached or a Pi there stops answering DNS": "Una instalación de la vista central no responde o una Pi de allí deja de responder al DNS",
 "Another Pi stops answering DNS": "Otra Pi deja de responder al DNS",
 "Another machine": "Otro equipo",
 "Answer": "Respuesta",
 "Anyone on your network can read it until you make a token": "Cualquiera en su red puede leerlas hasta que cree un token",
 "Apple usage reporting": "informes de uso de Apple",
+"Application token": "Token de la aplicación",
 "Apply": "Aplicar",
 "Apply the settings from {0} to every Pi? Each Pi keeps its current settings as a version first.": "¿Aplicar los ajustes de {0} a cada Pi? Cada Pi guarda antes sus ajustes actuales como versión.",
+"Ask them now": "Preguntarles ahora",
+"Asking…": "Preguntando…",
 "At each site the Pis go one after the other, the one serving the network last. Each starts only when the Pis before it finished in good health and answer DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.": "En cada sede las Pi van una tras otra, la que sirve la red la última. Cada una empieza solo cuando las anteriores terminaron en buen estado y responden al DNS. Si no, omite esta ventana y una alerta explica el motivo. Cada tarea mantiene las protecciones habituales.",
 "At least {0} characters. It changes on every Pi, then you sign in again.": "Al menos {0} caracteres. Cambia en cada Pi y después vuelve a iniciar sesión.",
 "At most this many messages an hour": "Como máximo estos mensajes por hora",
@@ -11686,6 +13253,7 @@ const I18N_DATA = {
 "Backup destination test": "Prueba del destino de copia",
 "Backup destinations": "Destinos de las copias",
 "Backups": "Copias de seguridad",
+"Bearer token, if it needs one": "Token Bearer, si hace falta",
 "Block on every Pi": "Bloquear en cada Pi",
 "Block {0} on every Pi? Pi-hole then blocks it for every device.": "¿Bloquear {0} en cada Pi? Pi-hole lo bloqueará para todos los dispositivos.",
 "Blocked": "Bloqueadas",
@@ -11695,23 +13263,30 @@ const I18N_DATA = {
 "Boot firmware": "Firmware de arranque",
 "Boot firmware update": "Actualización del firmware de arranque",
 "Boot firmware, restarts the Pi when there is one": "Firmware de arranque, reinicia la Pi si hay uno nuevo",
+"Bot token": "Token del bot",
 "Bot token, from @BotFather": "Token del bot, de @BotFather",
+"Broker, for example the Mosquitto add-on": "Broker, por ejemplo el complemento Mosquitto",
 "Busiest devices": "Dispositivos más activos",
 "By": "Por",
+"Call an address every two minutes while DNS answers": "Llamar a una dirección cada dos minutos mientras el DNS responda",
 "CallMeBot API key": "Clave API de CallMeBot",
 "Cameras": "Cámaras",
 "Cancel": "Cancelar",
 "Cannot reach {0}.": "{0} no responde.",
 "Cannot read the history.": "No se puede leer el historial.",
 "Cannot read the users, sign in as admin.": "No se pueden leer los usuarios, inicie sesión como admin.",
+"Central view": "Vista central",
 "Chain broken at entry {0}": "Cadena rota en la entrada {0}",
 "Chain intact": "Cadena intacta",
 "Change password": "Cambiar contraseña",
+"Channel webhook address": "Dirección del webhook del canal",
+"Chart over time, with its latest values in the legend": "Gráfico en el tiempo, con sus últimos valores en la leyenda",
 "Chat id": "ID del chat",
 "Check for system updates on {0}?": "¿Buscar actualizaciones del sistema en {0}?",
 "Check for updates": "Buscar actualizaciones",
 "Close": "Cerrar",
 "Cloud": "Nube",
+"Cloudflare API token, allowed to edit DNS of that zone": "Token de la API de Cloudflare, con permiso para editar el DNS de esa zona",
 "Code from your authenticator app": "Código de su aplicación de autenticación",
 "Colour theme": "Tema de color",
 "Compare with now": "Comparar con ahora",
@@ -11719,6 +13294,8 @@ const I18N_DATA = {
 "Connection": "Conexión",
 "Container update": "Actualización de contenedores",
 "Copies elsewhere": "Copias en otro lugar",
+"Copy every user of {0}, with passwords, roles and two factor sign in, to {1}?": "¿Copiar cada usuario de {0}, con contraseñas, roles e inicio de sesión en dos pasos, a {1}?",
+"Copy the users of {0} to every other Pi": "Copiar los usuarios de {0} a cada una de las demás Pi",
 "Copy these now, they are shown only once:": "Cópielos ahora, solo se muestran una vez:",
 "Could not read the alert settings.": "No se pudieron leer los ajustes de alertas.",
 "Counted": "Contado",
@@ -11730,6 +13307,7 @@ const I18N_DATA = {
 "DNS answering": "Respuestas DNS",
 "DNS availability": "Disponibilidad DNS",
 "DNS availability of your Pis, per site when there are several, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Every Pi must be reachable for a complete report.": "Disponibilidad DNS de sus Pi, por sede cuando hay varias, cortes y tiempo de recuperación, conmutaciones, simulacros de conmutación y cada tarea de mantenimiento, con una huella escrita en el registro de auditoría. Para un informe completo cada Pi debe responder.",
+"DNS name, only for a Let's Encrypt certificate": "Nombre DNS, solo para un certificado de Let's Encrypt",
 "DNS not answering": "El DNS no responde",
 "DNS servers": "servidores DNS",
 "DNS stops answering on a Pi": "El DNS deja de responder en una Pi",
@@ -11741,7 +13319,10 @@ const I18N_DATA = {
 "Detail": "Detalle",
 "Device": "Dispositivo",
 "Device {0}": "Dispositivo {0}",
+"Discord": "Discord",
+"Discovery prefix": "Prefijo de descubrimiento",
 "Displays": "Pantallas",
+"Do this only when you know what the device does there.": "Hágalo solo si sabe qué hace allí el dispositivo.",
 "Docker containers": "Contenedores Docker",
 "Domains blocked": "Dominios bloqueados",
 "Download": "Descargar",
@@ -11750,12 +13331,15 @@ const I18N_DATA = {
 "Download the certificate authority of {0}": "Descargar la autoridad de certificación de {0}",
 "Downtime": "Tiempo sin servicio",
 "Duration": "Duración",
+"Each Pi appears as a device with DNS, shared address, problems, temperature, answer time, queries, blocked, updates, suspicious names and the last alert. Sensors go unavailable ten minutes after a Pi stops reporting.": "Cada Pi aparece como un dispositivo con DNS, dirección compartida, problemas, temperatura, tiempo de respuesta, consultas, bloqueadas, actualizaciones, nombres sospechosos y la última alerta. Los sensores pasan a no disponibles diez minutos después del último informe de una Pi.",
 "Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.": "Cada Pi tiene su propia autoridad de certificación, que solo puede avalar direcciones de su red doméstica. Descárguela de cada Pi con el enlace de arriba y confíe en ella una vez en cada Mac, iPhone o PC, y el navegador no volverá a avisar, renovaciones incluidas. La ayuda muestra los pasos. Cambiar el puerto o HTTPS reinicia el panel en las Pi donde guarde, y esta página pasa a la nueva dirección.",
+"Each Pi installs certbot if needed, proves the name through Cloudflare and restarts its dashboard. Open it under that name afterwards.": "Cada Pi instala certbot si hace falta, demuestra el nombre a través de Cloudflare y reinicia su panel. Después ábralo con ese nombre.",
 "Each Pi watches itself and the others, so an alert still comes when one Pi is down, and only one Pi sends it. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.": "Cada Pi se vigila a sí misma y a las demás, así que la alerta llega aunque una Pi esté caída, y solo una Pi la envía. Cada problema recibe un mensaje de vuelta a la normalidad. Los secretos se quedan en las Pi y aquí aparecen como asteriscos.",
 "Each next Pi of a site starts this many minutes later": "Cada Pi siguiente de una sede empieza estos minutos más tarde",
 "Each one signs you in once in place of a code, if you lose your phone. They are shown only now.": "Cada uno le permite iniciar sesión una vez en lugar de un código si pierde el teléfono. Solo se muestran ahora.",
 "Edit": "Editar",
 "Email": "Correo electrónico",
+"Email for expiry notices from Let's Encrypt, optional": "Correo para los avisos de caducidad de Let's Encrypt, opcional",
 "Encrypt before it leaves the Pi": "Cifrar antes de salir de la Pi",
 "Encrypted proxy": "Proxy cifrado",
 "Energy last {0} h": "Energía últimas {0} h",
@@ -11763,10 +13347,12 @@ const I18N_DATA = {
 "Enter the code from your authenticator app": "Introduzca el código de su aplicación de autenticación",
 "Ethernet link": "Enlace Ethernet",
 "Event": "Evento",
+"Every Pi holds the same users.": "Todas las Pi tienen los mismos usuarios.",
 "Every configuration backup, the nightly one at {0} and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.": "Cada copia de la configuración, la nocturna de las {0} y Copiar ahora, se copia a cada destino activado, y cada copia se comprueba al llegar. Use al menos un destino que no sea el propio disco de esta Pi.",
 "Every saved change keeps a version, the last {0} on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.": "Cada cambio guardado conserva una versión, las últimas {0} en cada Pi. Los secretos nunca salen de la Pi: un archivo exportado lleva asteriscos en su lugar, y restaurar o importar conserva los secretos actuales. Los usuarios no forman parte.",
 "Everyone must sign in before seeing the dashboard": "Todos deben iniciar sesión antes de ver el panel",
 "Everything from that entry on cannot be trusted.": "Nada desde esa entrada es fiable.",
+"Examples": "Ejemplos",
 "Export CSV": "Exportar CSV",
 "Export JSON lines": "Exportar líneas JSON",
 "Export the settings": "Exportar los ajustes",
@@ -11776,25 +13362,43 @@ const I18N_DATA = {
 "Failovers": "Conmutaciones",
 "Fan": "Ventilador",
 "First Pi": "Primera Pi",
+"First day": "Primer día",
 "Folder in the cloud": "Carpeta en la nube",
 "Folder in the share": "Carpeta dentro de la compartida",
 "Folder on that machine": "Carpeta en ese equipo",
 "Folder on this Pi": "Carpeta en esta Pi",
 "Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups": "Carpeta en esta Pi, bajo /mnt, /media, /srv, /home o /var/backups",
+"For a dashboard you reach under a name of your own, such as pihole.example.org, with a certificate every browser trusts. The name's zone must be on Cloudflare: the Pi proves it owns the name with a DNS record, so no port is opened to the internet. Give each Pi its DNS name above, switch on HTTPS and save first.": "Para un panel al que llega con un nombre propio, como pihole.example.org, con un certificado en el que confía cualquier navegador. La zona del nombre debe estar en Cloudflare: la Pi demuestra que el nombre es suyo con un registro DNS, así que no se abre ningún puerto a internet. Antes, dé a cada Pi su nombre DNS arriba, active HTTPS y guarde.",
 "For rsync, add this line to": "Para rsync, añada esta línea a",
+"Forget its certificate": "Olvidar su certificado",
 "Free for personal use. Send \"I allow callmebot to send me messages\" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.": "Gratis para uso personal. Envíe primero \"I allow callmebot to send me messages\" al número de CallMeBot en WhatsApp, que responde con su clave API. La ayuda muestra los pasos.",
 "Friday": "Viernes",
 "From": "Desde",
+"Get Let's Encrypt certificates": "Obtener certificados de Let's Encrypt",
+"Get a Let's Encrypt certificate for {0}?": "¿Obtener un certificado de Let's Encrypt para {0}?",
+"Give the Pis a DNS name, switch on HTTPS and save first.": "Antes dé a las Pi un nombre DNS, active HTTPS y guarde.",
+"Gotify": "Gotify",
 "Gravity status": "Estado de gravity",
 "Gravity was updated less than 5 minutes ago": "Gravity se actualizó hace menos de 5 minutos",
 "HAT board": "Placa HAT",
 "Handed over the shared address {0}": "Cedió la dirección compartida {0}",
 "Hardware": "Hardware",
+"Heartbeat": "Latido",
 "Help": "Ayuda",
+"Home Assistant": "Home Assistant",
+"Home Assistant over MQTT": "Home Assistant por MQTT",
+"I accept the Let's Encrypt Subscriber Agreement": "Acepto el Subscriber Agreement de Let's Encrypt",
+"Ignore {0}": "Ignorar {0}",
+"Ignored: {0}": "Ignorados: {0}",
 "Import a file": "Importar un archivo",
+"In Teams, add the Workflows template \"Post to a channel when a webhook request is received\" and paste its address here.": "En Teams, añada la plantilla de Workflows \"Post to a channel when a webhook request is received\" y pegue aquí su dirección.",
+"Incoming webhook address": "Dirección del webhook entrante",
 "Input voltage": "Tensión de entrada",
 "Install all system updates on {0} now?": "¿Instalar ahora todas las actualizaciones del sistema en {0}?",
 "Install system updates": "Instalar actualizaciones del sistema",
+"Installation": "Instalación",
+"Installations to watch": "Instalaciones que vigilar",
+"Integration key, Events API v2": "Clave de integración, Events API v2",
 "Integrations": "Integraciones",
 "It is also copied to every backup destination that is on.": "También se copia a cada destino de copia activado.",
 "It is off the network for about a minute while {0} answers DNS. It only restarts if {1} is answering DNS. Restart the next Pi only after this one is back.": "Queda fuera de la red cerca de un minuto mientras {0} responde al DNS. Solo se reinicia si {1} responde al DNS. Reinicie la siguiente Pi solo cuando esta haya vuelto.",
@@ -11808,13 +13412,22 @@ const I18N_DATA = {
 "Keeps asking for": "Pide una y otra vez",
 "Key": "Clave",
 "Language": "Idioma",
+"Last call: {0}": "Última llamada: {0}",
 "Last changed": "Último cambio",
 "Last configuration backup": "Última copia de la configuración",
+"Last day": "Último día",
 "Last gravity update": "Última actualización de gravity",
 "Last lookup time": "Último tiempo de resolución",
 "Last sample": "Última medición",
 "Last task": "Última tarea",
+"Last try: {0}": "Último intento: {0}",
 "Let the encrypted proxy on {0} use only {1}?": "¿Hacer que el proxy cifrado de {0} use solo {1}?",
+"Let's Encrypt certificate": "Certificado de Let's Encrypt",
+"Let's Encrypt certificate for {0} installed": "certificado de Let's Encrypt para {0} instalado",
+"Let's Encrypt certificate, renewed by certbot": "certificado de Let's Encrypt, renovado por certbot",
+"Let's Encrypt only issues certificates to those who accept its Subscriber Agreement": "Let's Encrypt solo emite certificados a quien acepta su Subscriber Agreement",
+"Let's Encrypt, for Pis with their own DNS name": "Let's Encrypt, para las Pi con su propio nombre DNS",
+"Lets a DNS Pair Watch elsewhere show this installation in its Central view, read only.": "Permite que un DNS Pair Watch en otro lugar muestre esta instalación en su vista central, solo lectura.",
 "Light": "Claro",
 "Lists and rules": "Listas y reglas",
 "Lists on every Pi": "Listas en cada Pi",
@@ -11824,8 +13437,10 @@ const I18N_DATA = {
 "Look up": "Consultar",
 "Look up a name": "Consultar un nombre",
 "Looking…": "Buscando…",
+"Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.": "Busca dispositivos que piden muchos nombres de aspecto aleatorio, como hace el malware al buscar su servidor de control, y largas series de nombres aleatorios bajo un mismo dominio, que es como salen datos por DNS. Se excluyen los antivirus, filtros de correo y CDN que lo hacen a propósito. Un hallazgo merece una mirada, no es un veredicto.",
 "Lookup time for a new name, {0} (ms)": "Tiempo de resolución de un nombre nuevo, {0} (ms)",
 "Machine": "Equipo",
+"Machine generated names": "Nombres generados por máquina",
 "Maintenance": "Mantenimiento",
 "Maintenance and changes": "Mantenimiento y cambios",
 "Maintenance window": "Ventana de mantenimiento",
@@ -11833,11 +13448,14 @@ const I18N_DATA = {
 "Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.": "¿Crear un certificado nuevo en las Pi marcadas? Hágalo después de cambiar sus direcciones. Un certificado instalado por usted se sustituye y el navegador le pedirá de nuevo que acepte cada Pi.",
 "Make a new metrics token": "Crear un token de métricas nuevo",
 "Make a new metrics token on every Pi? A token made earlier stops working.": "¿Crear un token de métricas nuevo en cada Pi? El token anterior deja de funcionar.",
+"Make a new token for a central view on {0}? A token made earlier stops working.": "¿Crear un token nuevo para una vista central en {0}? Un token creado antes deja de funcionar.",
+"Make a token for a central view": "Crear un token para una vista central",
 "Make new certificates": "Crear certificados nuevos",
 "Measured": "Medido",
 "Memory": "Memoria",
 "Memory type and speed": "Tipo y velocidad de memoria",
 "Menu": "Menú",
+"Microsoft Teams": "Microsoft Teams",
 "Model": "Modelo",
 "Monday": "Lunes",
 "Month": "Mes",
@@ -11850,17 +13468,20 @@ const I18N_DATA = {
 "NOT answering": "NO responde",
 "Name": "Nombre",
 "Name it asks for": "Nombre que pide",
+"Needs a Viber bot of your own. Viber charges a monthly fee for bots made since February 2024. The Help page has the steps.": "Necesita un bot de Viber propio. Viber cobra una cuota mensual por los bots creados desde febrero de 2024. La ayuda tiene los pasos.",
 "Network": "Red",
 "Network ports": "Puertos de red",
 "New password": "Contraseña nueva",
 "New password again": "Repita la contraseña nueva",
 "No answer from the Pis.": "Sin respuesta de las Pi.",
+"No answer.": "Sin respuesta.",
 "No channel is switched on and saved yet.": "Aún no hay ningún canal activado y guardado.",
 "No data (off, restarting or unreachable)": "Sin datos (apagada, reiniciando o sin respuesta)",
 "No data in this period.": "Sin datos en este periodo.",
 "No destinations yet. Add one below.": "Aún no hay destinos. Añada uno abajo.",
 "No device keeps hammering a blocked name in this period.": "Ningún dispositivo insiste en un nombre bloqueado en este periodo.",
 "No differences.": "Sin diferencias.",
+"No installations yet.": "Aún no hay instalaciones.",
 "No other Pi at this site is set up to answer DNS meanwhile": "Ninguna otra Pi de esta sede está configurada para responder al DNS mientras tanto",
 "No outages or restarts in this period.": "Sin cortes ni reinicios en este periodo.",
 "No query counts for this period.": "Sin recuentos de consultas en este periodo.",
@@ -11868,11 +13489,15 @@ const I18N_DATA = {
 "No tests in this period yet.": "Aún no hay pruebas en este periodo.",
 "Noisy devices in this period": "Dispositivos ruidosos en este periodo",
 "Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.": "Sin relación con Pi-hole LLC ni respaldado por ella. Pi-hole es una marca registrada de Pi-hole LLC.",
+"Not compared: {0}. Sign in there as admin too, for example with the password given when it was installed.": "Sin comparar: {0}. Inicie sesión también allí como admin, por ejemplo con la contraseña de la instalación.",
 "Not on any list or rule of this Pi.": "No está en ninguna lista ni regla de esta Pi.",
+"Not saved: {0}": "No guardado: {0}",
+"Nothing suspicious in this period.": "Nada sospechoso en este periodo.",
 "OS": "Sistema operativo",
 "Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.": "Desactivado. Añada a su contraseña un código de Microsoft Authenticator o de cualquier aplicación de autenticación.",
 "On": "Activado",
 "On.": "Activado.",
+"Open": "Abrir",
 "Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.": "Abra Microsoft Authenticator, elija Agregar cuenta, Otra cuenta, y escanee este código. O elija Escribir el código manualmente e introduzca la clave que aparece debajo.",
 "Opens the Pi-hole web interface of {0}": "Abre la interfaz web de Pi-hole de {0}",
 "Opens your computer's own terminal with ssh {0}": "Abre el terminal de su ordenador con ssh {0}",
@@ -11880,10 +13505,12 @@ const I18N_DATA = {
 "Outages, restarts and failovers in this period": "Cortes, reinicios y conmutaciones en este periodo",
 "Outages, restarts and failovers in this period ({0}, DNS down {1} in total)": "Cortes, reinicios y conmutaciones en este periodo ({0}, DNS caído {1} en total)",
 "PCIe devices": "Dispositivos PCIe",
+"PagerDuty": "PagerDuty",
 "Passphrase, at least {0} characters, keep it somewhere safe": "Frase de contraseña, al menos {0} caracteres, guárdela en un lugar seguro",
 "Password": "Contraseña",
 "Password, empty keeps the current one": "Contraseña, vacía conserva la actual",
 "Password, to switch it off": "Contraseña, para desactivarlo",
+"Paste a Cloudflare API token that may edit DNS of that zone": "Pegue un token de la API de Cloudflare que pueda editar el DNS de esa zona",
 "Peripherals": "Periféricos",
 "Pi": "Pi",
 "Pi {0}": "Pi {0}",
@@ -11895,22 +13522,29 @@ const I18N_DATA = {
 "Pi-hole upgrade": "Actualización de Pi-hole",
 "Pi-hole versions": "Versiones de Pi-hole",
 "Pi-hole's blocklists were not updated for over a week": "Las listas de bloqueo de Pi-hole no se actualizaron en más de una semana",
+"Pis": "Pi",
 "Pis at the same site serve the same clients and cover for each other: a task that interrupts DNS on one Pi only starts while another Pi of its site answers. Give each place its own site, for example Home and Office.": "Las Pi de la misma sede sirven a los mismos dispositivos y se cubren entre sí: una tarea que interrumpe el DNS en una Pi solo empieza mientras otra Pi de su sede responde. Dé a cada lugar su propia sede, por ejemplo Casa y Oficina.",
 "Port": "Puerto",
+"Possible DNS tunnelling": "Posible túnel DNS",
 "Power and cooling": "Alimentación y refrigeración",
 "Power draw now": "Consumo ahora",
 "Power source": "Fuente de alimentación",
+"Problems": "Problemas",
 "Processor": "Procesador",
 "Protocol": "Protocolo",
 "Proxy servers": "Servidores del proxy",
 "Proxy servers change": "Cambio de servidores del proxy",
 "Public DNS services seen from your line, encrypted (what the Pis use)": "Servicios DNS públicos vistos desde su línea, cifrados (lo que usan las Pi)",
 "Public DNS services seen from your line, ordinary DNS on port {0} (for comparison)": "Servicios DNS públicos vistos desde su línea, DNS normal en el puerto {0} (para comparar)",
+"Publish every Pi to Home Assistant": "Publicar cada Pi en Home Assistant",
+"Pushover": "Pushover",
 "QR code for your authenticator app": "Código QR para su aplicación de autenticación",
 "Queries": "Consultas",
+"Queries a day": "Consultas al día",
 "Queries over time": "Consultas en el tiempo",
 "Queries, {0}": "Consultas, {0}",
 "Quiet period between alerts of the same kind, minutes": "Pausa entre alertas del mismo tipo, minutos",
+"Read the Subscriber Agreement": "Leer el Subscriber Agreement",
 "Reading the settings of every Pi…": "Leyendo los ajustes de cada Pi…",
 "Reading…": "Leyendo…",
 "Receiver, for example Wazuh, Splunk or Graylog": "Receptor, por ejemplo Wazuh, Splunk o Graylog",
@@ -11953,11 +13587,13 @@ const I18N_DATA = {
 "SSH user, for the Terminal button": "Usuario SSH, para el botón Terminal",
 "Saturday": "Sábado",
 "Save": "Guardar",
+"Save on this Pi": "Guardar en esta Pi",
 "Save settings": "Guardar ajustes",
 "Save to": "Guardar en",
 "Save to every Pi": "Guardar en cada Pi",
 "Saved": "Guardado",
 "Saved on every Pi, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.": "Se guarda en cada Pi, así los mismos usuarios valen en todas partes. Los lectores ven el panel, los operadores además ejecutan tareas, los admins además cambian ajustes y usuarios y leen el registro de auditoría. Cinco contraseñas erróneas bloquean a un usuario 15 minutos.",
+"Saved on {0}.": "Guardado en {0}.",
 "Saving needs an admin. Save to every Pi so they all show the same dashboard.": "Guardar requiere un admin. Guarde en cada Pi para que todas muestren el mismo panel.",
 "Saving…": "Guardando…",
 "Scrape": "Recoger",
@@ -11966,6 +13602,7 @@ const I18N_DATA = {
 "Send a summary every Monday morning, each Pi about itself": "Enviar un resumen cada lunes por la mañana, cada Pi sobre sí misma",
 "Send a test": "Enviar una prueba",
 "Send alerts": "Enviar alertas",
+"Send alerts over MQTT too": "Enviar las alertas también por MQTT",
 "Send every audit entry by syslog (RFC {0})": "Enviar cada entrada de auditoría por syslog (RFC {0})",
 "Sending a test from {0}…": "Enviando una prueba desde {0}…",
 "Server": "Servidor",
@@ -11988,6 +13625,7 @@ const I18N_DATA = {
 "Sign in as admin to make new certificates.": "Inicie sesión como admin para crear certificados nuevos.",
 "Sign in as admin to save the settings.": "Inicie sesión como admin para guardar los ajustes.",
 "Sign in to continue on {0}.": "Inicie sesión para continuar en {0}.",
+"Sign in to start {0} on {1}. It starts as soon as you are signed in.": "Inicie sesión para empezar {0} en {1}. Empieza en cuanto haya iniciado sesión.",
 "Sign out": "Cerrar sesión",
 "Sign out and in again so you are signed in on the new Pi too, then save once more.": "Cierre sesión y vuelva a iniciarla para tener sesión también en la nueva Pi, y guarde una vez más.",
 "Signed in as": "Sesión iniciada como",
@@ -11998,13 +13636,18 @@ const I18N_DATA = {
 "Signs you in on every Pi for {0} hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.": "Inicia sesión en cada Pi durante {0} horas. Tras la actualización desde el PIN compartido, inicie sesión como admin con el PIN antiguo y elija una contraseña.",
 "Site": "Sede",
 "Sites and failover": "Sedes y conmutación",
+"Skip to the dashboard": "Ir al panel",
+"Slack": "Slack",
 "Start, local time of the Pis": "Inicio, hora local de las Pi",
 "Status": "Estado",
+"Stop looking at names under {0} on every Pi?": "¿Dejar de mirar los nombres bajo {0} en cada Pi?",
 "Storage health": "Estado del almacenamiento",
 "Sunday": "Domingo",
+"Suspicious traffic in this period": "Tráfico sospechoso en este periodo",
 "Switch off": "Desactivar",
 "Switch off two factor sign in for {0} on every Pi? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.": "¿Desactivar el inicio de sesión en dos pasos de {0} en cada Pi? Hágalo si ha perdido el teléfono y los códigos de recuperación. Podrá configurarlo de nuevo tras iniciar sesión.",
 "Switch on": "Activar",
+"Switch on HTTPS in Settings first.": "Active antes HTTPS en Ajustes.",
 "Sync now": "Sincronizar ahora",
 "Sync tool (nebula-sync)": "Sincronización (nebula-sync)",
 "Sync with nebula-sync": "Sincronización con nebula-sync",
@@ -12021,21 +13664,26 @@ const I18N_DATA = {
 "Terminal": "Terminal",
 "Test from {0}": "Probar desde {0}",
 "Test the backup destination {0} from {1}?\n\nA small test file is copied there, checked and removed again.": "¿Probar el destino de copia {0} desde {1}?\n\nSe copia allí un pequeño archivo de prueba, se comprueba y se vuelve a borrar.",
+"Test the broker": "Probar el broker",
 "That code is not right, wait for the next one": "El código no es correcto, espere al siguiente",
 "That file is not a settings file.": "Ese archivo no es un archivo de ajustes.",
 "That is not a name like example.com": "Eso no es un nombre como example.com",
 "That version compared with now": "Esa versión comparada con ahora",
 "The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.": "La ayuda muestra cómo configurar una carpeta de NAS, rsync y un remoto en la nube como SharePoint.",
 "The Pi refused the request.": "La Pi rechazó la solicitud.",
+"The Pis do not hold the same users, passwords and two factor settings.": "Las Pi no tienen los mismos usuarios, contraseñas y ajustes de dos pasos.",
 "The Pis have different settings. These are the settings of the Pi this page came from. Saving to all of them makes them the same.": "Las Pi tienen ajustes distintos. Estos son los de la Pi de la que viene esta página. Guardar en todas los iguala.",
 "The Pis have different users. Saving a user writes it to all of them.": "Las Pi tienen usuarios distintos. Guardar un usuario lo escribe en todas.",
 "The SSD or SD card shows wear or errors": "El SSD o la tarjeta SD muestra desgaste o errores",
 "The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.": "La dirección que su router reparte como servidor DNS y que pasa a la otra Pi cuando una falla. El panel muestra qué Pi la tiene.",
 "The alarm temperature must be higher than the warning.": "La temperatura de alarma debe ser mayor que la de aviso.",
+"The broker accepted {0}.": "El broker ha aceptado {0}.",
 "The current password is wrong": "La contraseña actual es incorrecta",
 "The dashboard restarts with the new connection settings. This page moves to {0} in 10 seconds.": "El panel se reinicia con los nuevos ajustes de conexión. Esta página pasa a {0} en 10 segundos.",
 "The details are not available yet. They arrive with the next reading of every Pi, at most 5 minutes after the update.": "Los detalles aún no están disponibles. Llegan con la próxima lectura de cada Pi, como mucho 5 minutos después de la actualización.",
+"The email address does not look right": "La dirección de correo no parece correcta",
 "The maintenance window finished, failed or was skipped": "La ventana de mantenimiento terminó, falló o se omitió",
+"The service there warns you when the calls stop, which also covers a power cut or a dead line, where the Pis cannot send anything themselves.": "Ese servicio le avisa cuando las llamadas se detienen, lo que también cubre un corte de luz o una línea caída, cuando las Pi no pueden enviar nada.",
 "The shared address is the one your router hands out as DNS server and that moves to another Pi of the site when one fails. The dashboard shows which Pi holds it.": "La dirección compartida es la que su router reparte como servidor DNS y que pasa a otra Pi de la sede cuando una falla. El panel muestra qué Pi la tiene.",
 "The shared address moves to another Pi": "La dirección compartida pasa a otra Pi",
 "The test uses the settings saved on {0}, so save first.": "La prueba usa los ajustes guardados en {0}, así que guarde primero.",
@@ -12048,12 +13696,17 @@ const I18N_DATA = {
 "Throttling now": "Limitación ahora",
 "Thursday": "Jueves",
 "Tick at least one Pi that has an address.": "Marque al menos una Pi que tenga dirección.",
+"Tick the Subscriber Agreement first.": "Marque antes el Subscriber Agreement.",
 "Time": "Hora",
 "To, several separated by commas": "Para, varios separados por comas",
+"Token": "Token",
 "Too many wrong attempts, try again in 15 minutes": "Demasiados intentos fallidos, vuelva a intentarlo en 15 minutos",
 "Took over the shared address {0}": "Tomó la dirección compartida {0}",
 "Top blocked domains": "Dominios más bloqueados",
+"Topic for the Pis": "Tema para las Pi",
 "Topic, hard to guess": "Tema, difícil de adivinar",
+"Try the test service first, its certificates are not trusted by browsers": "Probar primero el servicio de pruebas, los navegadores no confían en sus certificados",
+"Trying the broker…": "Probando el broker…",
 "Tuesday": "Martes",
 "Two factor": "Dos pasos",
 "Two factor sign in": "Inicio de sesión en dos pasos",
@@ -12076,19 +13729,35 @@ const I18N_DATA = {
 "Updating…": "Actualizando…",
 "Upgrade Pi-hole": "Actualizar Pi-hole",
 "Upgrade Pi-hole on {0} now?": "¿Actualizar Pi-hole en {0} ahora?",
+"Use Discord": "Usar Discord",
+"Use Gotify": "Usar Gotify",
 "Use HTTPS (encrypted)": "Usar HTTPS (cifrado)",
+"Use PagerDuty": "Usar PagerDuty",
+"Use Pushover": "Usar Pushover",
+"Use Slack": "Usar Slack",
+"Use TLS": "Usar TLS",
+"Use Teams": "Usar Teams",
 "Use Telegram": "Usar Telegram",
+"Use Viber": "Usar Viber",
 "Use WhatsApp": "Usar WhatsApp",
+"Use a webhook": "Usar un webhook",
 "Use email": "Usar correo electrónico",
 "Use ntfy": "Usar ntfy",
 "User": "Usuario",
+"User key": "Clave de usuario",
 "User name": "Nombre de usuario",
 "Users": "Usuarios",
+"Users that only exist there are removed, and those users are signed out.": "Los usuarios que solo existen allí se eliminan y se cierra su sesión.",
+"Uses the broker set under Integrations. Each alert arrives on dnspairwatch/<Pi>/alert for your automations and fills the Last alert sensor.": "Usa el broker indicado en Integraciones. Cada alerta llega a dnspairwatch/<Pi>/alert para sus automatizaciones y llena el sensor Última alerta.",
 "Version {0}, {1}": "Versión {0}, {1}",
+"Viber": "Viber",
 "Warning, shown red and bold from": "Aviso, en rojo y negrita a partir de",
+"Watch the homes of your family or the offices you look after from one place. On each of them, sign in as admin, open Integrations and make a token for a central view. Then add its address and that token here. This Pi asks each one every two minutes, so your browser never needs to reach them, and alerts you when one cannot be reached or a Pi there stops answering DNS. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, not over the open internet.": "Vigile desde un solo lugar las casas de su familia o las oficinas que atiende. En cada una, inicie sesión como admin, abra Integraciones y cree un token para una vista central. Después añada aquí su dirección y ese token. Esta Pi pregunta a cada una cada dos minutos, así que su navegador nunca necesita llegar a ellas, y le avisa cuando una no responde o una Pi de allí deja de responder al DNS. Llegue a las instalaciones de otros lugares por una VPN como WireGuard o Tailscale, no por internet abierto.",
+"Webhook, for anything else": "Webhook, para todo lo demás",
 "Wednesday": "Miércoles",
 "What": "Qué",
 "What differs between the Pis": "Qué difiere entre las Pi",
+"What it does": "Qué hace",
 "What to do": "Qué hacer",
 "What usually causes it": "Causa habitual",
 "What, after a configuration backup": "Qué, después de una copia de la configuración",
@@ -12096,9 +13765,12 @@ const I18N_DATA = {
 "When": "Cuándo",
 "When to send": "Cuándo enviar",
 "Wi-Fi": "Wi-Fi",
+"Workflows webhook address": "Dirección del webhook de Workflows",
 "Working it out…": "Calculando…",
 "Wrong user name or password": "Nombre de usuario o contraseña incorrectos",
+"You signed in with the old shared PIN, choose a proper password under My account.": "Ha iniciado sesión con el antiguo PIN compartido, elija una contraseña de verdad en Mi cuenta.",
 "You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.": "Ha iniciado sesión con el antiguo PIN compartido. Elija ahora una contraseña de verdad, de al menos 8 caracteres.",
+"Your Viber user id, from the bot": "Su id de usuario de Viber, del bot",
 "Your browser will ask you once per Pi to accept its certificate.": "El navegador le pedirá una vez por Pi que acepte su certificado.",
 "Your number with country code": "Su número con prefijo de país",
 "Your password changed. Sign in with the new one.": "Su contraseña ha cambiado. Inicie sesión con la nueva.",
@@ -12124,6 +13796,7 @@ const I18N_DATA = {
 "another machine (rsync over ssh)": "otro equipo (rsync por ssh)",
 "answering": "responde",
 "applied {0}": "aplicado {0}",
+"apt could not update the package, see {0}": "apt no pudo actualizar el paquete, vea {0}",
 "backup destinations": "destinos de las copias",
 "block list": "lista de bloqueo",
 "block regex": "regex de bloqueo",
@@ -12131,10 +13804,13 @@ const I18N_DATA = {
 "blocked": "bloqueado",
 "blocklist sizes differ until the next gravity run": "el tamaño de las listas difiere hasta el próximo gravity",
 "blocklists": "listas de bloqueo",
+"cannot be reached: {0}": "no responde: {0}",
 "cannot reach": "no responde",
+"certbot could not get a certificate for {0}, see {1}": "certbot no pudo obtener un certificado para {0}, vea {1}",
 "certificate from its own CA": "certificado de su propia autoridad",
 "changed": "cambiada",
 "cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)": "nube (rclone: SharePoint, OneDrive, Google Drive, S{0}…)",
+"copied": "copiado",
 "copied {0}": "copiado {0}",
 "counting…": "contando…",
 "crash reports retried after the block, often Home Assistant diagnostics or an app's crash reporting": "informes de fallos reintentados tras el bloqueo, a menudo el diagnóstico de Home Assistant o los informes de una aplicación",
@@ -12287,6 +13963,7 @@ const I18N_DATA = {
 "ssh port": "puerto ssh",
 "ssh user on that machine": "usuario ssh en ese equipo",
 "standing by": "en espera",
+"started, follow it on its card": "iniciado, sígalo en su tarjeta",
 "still the old PIN": "aún el PIN antiguo",
 "switch off Private Relay for this Wi-Fi on the iPhone or Mac, or ignore it": "desactive Relay privado para esta Wi-Fi en el iPhone o el Mac, o ignórelo",
 "synced {0}": "sincronizado {0}",
@@ -12300,6 +13977,7 @@ const I18N_DATA = {
 "the code does not match, check the time on your phone and try the next code": "el código no coincide, compruebe la hora del teléfono y pruebe con el siguiente",
 "the device looking for an encrypted DNS server on your network (DDR), blocked on purpose": "el dispositivo busca un servidor DNS cifrado en su red (DDR), bloqueado a propósito",
 "the line was changed, removed or put in": "la línea se cambió, se quitó o se insertó",
+"the list has no admin": "la lista no tiene admin",
 "the port, not the drive, sets this limit": "este límite lo fija el puerto, no la unidad",
 "this Pi cannot read the query database yet, run the installer once more": "esta Pi aún no puede leer la base de datos de consultas, ejecute el instalador otra vez",
 "this page is version {0}, update this Pi": "esta página es la versión {0}, actualice esta Pi",
@@ -12315,6 +13993,7 @@ const I18N_DATA = {
 "up {0}": "activa desde hace {0}",
 "update available": "actualización disponible",
 "update available, dated {0}": "actualización disponible, del {0}",
+"updated through apt from version {0} to {1}": "actualizado por apt de la versión {0} a la {1}",
 "updating since {0}": "actualizando desde las {0}",
 "upgrade available": "actualización disponible",
 "valid until {0}": "válido hasta el {0}",
@@ -12323,9 +14002,11 @@ const I18N_DATA = {
 "viewer": "lector",
 "waiting for another Pi at this site to finish": "esperando a que termine otra Pi de esta sede",
 "waiting for every Pi": "esperando a cada Pi",
+"watch again": "vigilar de nuevo",
 "what is new": "novedades",
 "with the metrics token as a Bearer token": "con el token de métricas como token Bearer",
 "you are a viewer, an operator or admin can run these": "usted es lector, un operador o admin puede ejecutarlas",
+"you would lose your own admin access on this Pi": "perdería su propio acceso de admin en esta Pi",
 "your own certificate": "su propio certificado",
 "your own setup": "su propia configuración",
 "{0} ({1} ago)": "{0} (hace {1})",
@@ -12339,20 +14020,28 @@ const I18N_DATA = {
 "{0} average {1} ms,": "{0} media {1} ms,",
 "{0} days powered on": "{0} días encendido",
 "{0} differ": "{0} difieren",
+"{0} different names under {1}, {2} characters on average": "{0} nombres distintos bajo {1}, {2} caracteres de media",
+"{0} different names under {1}, {2} characters on average, {3}% asking for TXT records": "{0} nombres distintos bajo {1}, {2} caracteres de media, {3}% piden registros TXT",
 "{0} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pis afterwards too.": "{0} descarga la última versión de GitHub y la instala, conservando ajustes, usuarios, registro de auditoría e historial. Solo instala una versión firmada con la clave de DNS Pair Watch. El DNS no se ve afectado. Actualice después también las otras Pi.",
 "{0} entries, none changed, removed or put in. Last hash {1}": "{0} entradas, ninguna cambiada, quitada ni insertada. Último hash {1}",
+"{0} has no DNS name yet. Give it one under Settings and save first.": "{0} aún no tiene nombre DNS. Antes dele uno en Ajustes y guarde.",
 "{0} holds {1}": "{0} tiene {1}",
 "{0} in {1} outages, longest {2}, mean time to recover {3}": "{0} en {1} cortes, el más largo {2}, tiempo medio de recuperación {3}",
 "{0} is not an IP address like 192.168.1.10 or fd00::10.": "{0} no es una dirección IP como 192.168.1.10 o fd00::10.",
 "{0} latest {1}, average {2}, highest {3}": "{0} último {1}, media {2}, máximo {3}",
 "{0} match": "{0} coinciden",
 "{0} media errors": "{0} errores del soporte",
+"{0} on {1} was not started.": "{0} en {1} no se ha iniciado.",
 "{0} power cuts while running": "{0} cortes de corriente en marcha",
 "{0} queries, {1} blocked": "{0} consultas, {1} bloqueadas",
 "{0} queries, {1} blocked ({2}%)": "{0} consultas, {1} bloqueadas ({2} %)",
 "{0} queries, {1} blocked ({2}%), per day, all Pis together": "{0} consultas, {1} bloqueadas ({2} %), por día, todas las Pi juntas",
 "{0} queries, {1} blocked ({2}%), per hour, all Pis together": "{0} consultas, {1} bloqueadas ({2} %), por hora, todas las Pi juntas",
+"{0} random looking names, {1} of which do not exist": "{0} nombres de aspecto aleatorio, {1} de los cuales no existen",
 "{0} recovery codes left.": "Quedan {0} códigos de recuperación.",
+"{0} started on {1}. Follow it on its card.": "{0} iniciado en {1}. Sígalo en su tarjeta.",
+"{0} started on {1}. Follow it on its card. {2}": "{0} iniciado en {1}. Sígalo en su tarjeta. {2}",
+"{0} suspicious": "{0} sospechosos",
 "{0} to {1}": "del {0} al {1}",
 "{0} waiting": "{0} pendientes",
 "{0} warning": "{0} aviso",
@@ -12379,11 +14068,18 @@ const I18N_DATA = {
 ", with the metrics token as a Bearer token.": ", avec le jeton de métriques comme jeton Bearer.",
 "A Pi runs hotter than the alarm line": "Un Pi chauffe au-delà de la ligne d'alarme",
 "A day": "Par jour",
+"A device shows suspicious traffic, such as random names or DNS tunnelling": "Un appareil montre un trafic suspect, comme des noms aléatoires ou un tunnel DNS",
+"A problem opens an incident and its back to normal message resolves it.": "Un problème ouvre un incident et son message de retour à la normale le résout.",
 "Access token, if your topic needs one": "Jeton d'accès, si votre sujet en exige un",
 "Add": "Ajouter",
 "Add a Pi": "Ajouter un Pi",
+"Add an installation": "Ajouter une installation",
 "Add or change": "Ajouter ou modifier",
+"Address": "Adresse",
 "Address on your network": "Adresse sur votre réseau",
+"Address that receives a JSON POST": "Adresse qui reçoit un POST JSON",
+"Address {0}, token {1}. Copy the token now, it is shown only once.": "Adresse {0}, jeton {1}. Copiez le jeton maintenant, il n'est montré qu'une fois.",
+"Address, for example from healthchecks.io or an Uptime Kuma push monitor": "Adresse, par exemple de healthchecks.io ou d'une sonde push Uptime Kuma",
 "Administration": "Administration",
 "Alarm line on the chart": "Ligne d'alarme sur le graphique",
 "Alerts": "Alertes",
@@ -12391,13 +14087,17 @@ const I18N_DATA = {
 "Allow or block rule": "Règle d'autorisation ou de blocage",
 "Allow {0} on every Pi? Pi-hole then answers it normally, even when a blocklist contains it.": "Autoriser {0} sur chaque Pi ? Pi-hole y répond alors normalement, même si une liste de blocage le contient.",
 "An HTTPS certificate runs out within three weeks": "Un certificat HTTPS expire dans les trois semaines",
+"An installation in the Central view cannot be reached or a Pi there stops answering DNS": "Une installation de la vue centrale est injoignable ou un Pi y cesse de répondre au DNS",
 "Another Pi stops answering DNS": "Un autre Pi ne répond plus au DNS",
 "Another machine": "Autre machine",
 "Answer": "Réponse",
 "Anyone on your network can read it until you make a token": "Toute personne sur votre réseau peut les lire tant que vous n'avez pas créé de jeton",
 "Apple usage reporting": "rapports d'utilisation Apple",
+"Application token": "Jeton d'application",
 "Apply": "Appliquer",
 "Apply the settings from {0} to every Pi? Each Pi keeps its current settings as a version first.": "Appliquer les paramètres de {0} à chaque Pi ? Chaque Pi conserve d'abord ses paramètres actuels comme version.",
+"Ask them now": "Les interroger maintenant",
+"Asking…": "Interrogation…",
 "At each site the Pis go one after the other, the one serving the network last. Each starts only when the Pis before it finished in good health and answer DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.": "Sur chaque site, les Pi passent l'un après l'autre, celui qui sert le réseau en dernier. Chacun ne commence que si les Pi avant lui ont fini en bonne santé et répondent au DNS, sinon il saute cette fenêtre et une alerte dit pourquoi. Chaque tâche garde les protections habituelles.",
 "At least {0} characters. It changes on every Pi, then you sign in again.": "Au moins {0} caractères. Il change sur chaque Pi, puis vous vous reconnectez.",
 "At most this many messages an hour": "Au plus ce nombre de messages par heure",
@@ -12408,6 +14108,7 @@ const I18N_DATA = {
 "Backup destination test": "Test de destination de sauvegarde",
 "Backup destinations": "Destinations de sauvegarde",
 "Backups": "Sauvegardes",
+"Bearer token, if it needs one": "Jeton Bearer, s'il en faut un",
 "Block on every Pi": "Bloquer sur chaque Pi",
 "Block {0} on every Pi? Pi-hole then blocks it for every device.": "Bloquer {0} sur chaque Pi ? Pi-hole le bloque alors pour chaque appareil.",
 "Blocked": "Bloquées",
@@ -12417,23 +14118,30 @@ const I18N_DATA = {
 "Boot firmware": "Firmware de démarrage",
 "Boot firmware update": "Mise à jour du firmware de démarrage",
 "Boot firmware, restarts the Pi when there is one": "Firmware de démarrage, redémarre le Pi s'il y en a une",
+"Bot token": "Jeton du bot",
 "Bot token, from @BotFather": "Jeton du bot, fourni par @BotFather",
+"Broker, for example the Mosquitto add-on": "Broker, par exemple le module Mosquitto",
 "Busiest devices": "Appareils les plus actifs",
 "By": "Par",
+"Call an address every two minutes while DNS answers": "Appeler une adresse toutes les deux minutes tant que le DNS répond",
 "CallMeBot API key": "Clé API CallMeBot",
 "Cameras": "Caméras",
 "Cancel": "Annuler",
 "Cannot reach {0}.": "{0} est injoignable.",
 "Cannot read the history.": "Impossible de lire l'historique.",
 "Cannot read the users, sign in as admin.": "Impossible de lire les utilisateurs, connectez-vous en tant qu'admin.",
+"Central view": "Vue centrale",
 "Chain broken at entry {0}": "Chaîne rompue à l'entrée {0}",
 "Chain intact": "Chaîne intacte",
 "Change password": "Changer le mot de passe",
+"Channel webhook address": "Adresse du webhook du salon",
+"Chart over time, with its latest values in the legend": "Graphique dans le temps, avec ses dernières valeurs dans la légende",
 "Chat id": "ID de chat",
 "Check for system updates on {0}?": "Rechercher des mises à jour système sur {0} ?",
 "Check for updates": "Rechercher des mises à jour",
 "Close": "Fermer",
 "Cloud": "Cloud",
+"Cloudflare API token, allowed to edit DNS of that zone": "Jeton d'API Cloudflare, autorisé à modifier le DNS de cette zone",
 "Code from your authenticator app": "Code de votre application d'authentification",
 "Colour theme": "Thème de couleur",
 "Compare with now": "Comparer avec maintenant",
@@ -12441,6 +14149,8 @@ const I18N_DATA = {
 "Connection": "Connexion",
 "Container update": "Mise à jour des conteneurs",
 "Copies elsewhere": "Copies ailleurs",
+"Copy every user of {0}, with passwords, roles and two factor sign in, to {1}?": "Copier chaque utilisateur de {0}, avec mots de passe, rôles et connexion à deux facteurs, sur {1} ?",
+"Copy the users of {0} to every other Pi": "Copier les utilisateurs de {0} sur chaque autre Pi",
 "Copy these now, they are shown only once:": "Copiez-les maintenant, ils ne s'affichent qu'une fois :",
 "Could not read the alert settings.": "Impossible de lire les paramètres d'alerte.",
 "Counted": "Compté",
@@ -12452,6 +14162,7 @@ const I18N_DATA = {
 "DNS answering": "Réponses DNS",
 "DNS availability": "Disponibilité DNS",
 "DNS availability of your Pis, per site when there are several, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Every Pi must be reachable for a complete report.": "Disponibilité DNS de vos Pi, par site quand il y en a plusieurs, pannes et temps de rétablissement, basculements, exercices de basculement et chaque tâche de maintenance, avec une empreinte inscrite au journal d'audit. Chaque Pi doit être joignable pour un rapport complet.",
+"DNS name, only for a Let's Encrypt certificate": "Nom DNS, seulement pour un certificat Let's Encrypt",
 "DNS not answering": "DNS sans réponse",
 "DNS servers": "serveurs DNS",
 "DNS stops answering on a Pi": "Le DNS ne répond plus sur un Pi",
@@ -12463,7 +14174,10 @@ const I18N_DATA = {
 "Detail": "Détail",
 "Device": "Appareil",
 "Device {0}": "Appareil {0}",
+"Discord": "Discord",
+"Discovery prefix": "Préfixe de découverte",
 "Displays": "Écrans",
+"Do this only when you know what the device does there.": "Ne le faites que si vous savez ce que l'appareil y fait.",
 "Docker containers": "Conteneurs Docker",
 "Domains blocked": "Domaines bloqués",
 "Download": "Télécharger",
@@ -12472,12 +14186,15 @@ const I18N_DATA = {
 "Download the certificate authority of {0}": "Télécharger l'autorité de certification de {0}",
 "Downtime": "Temps d'arrêt",
 "Duration": "Durée",
+"Each Pi appears as a device with DNS, shared address, problems, temperature, answer time, queries, blocked, updates, suspicious names and the last alert. Sensors go unavailable ten minutes after a Pi stops reporting.": "Chaque Pi apparaît comme un appareil avec DNS, adresse partagée, problèmes, température, temps de réponse, requêtes, blocages, mises à jour, noms suspects et dernière alerte. Les capteurs deviennent indisponibles dix minutes après le dernier rapport d'un Pi.",
 "Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.": "Chaque Pi possède sa propre autorité de certification, qui ne peut garantir que des adresses de votre réseau domestique. Téléchargez-la depuis chaque Pi avec le lien ci-dessus et faites-lui confiance une fois sur chaque Mac, iPhone ou PC : le navigateur ne vous avertira plus, renouvellements compris. L'aide montre les étapes. Changer le port ou HTTPS redémarre le tableau de bord sur les Pi enregistrés, et cette page passe à la nouvelle adresse.",
+"Each Pi installs certbot if needed, proves the name through Cloudflare and restarts its dashboard. Open it under that name afterwards.": "Chaque Pi installe certbot si besoin, prouve le nom par Cloudflare et redémarre son tableau de bord. Ouvrez-le ensuite sous ce nom.",
 "Each Pi watches itself and the others, so an alert still comes when one Pi is down, and only one Pi sends it. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.": "Chaque Pi se surveille lui-même et les autres, donc une alerte arrive même quand un Pi est hors service, et un seul Pi l'envoie. Chaque problème reçoit un message de retour à la normale. Les secrets restent sur les Pi et s'affichent ici en étoiles.",
 "Each next Pi of a site starts this many minutes later": "Chaque Pi suivant d'un site commence autant de minutes plus tard",
 "Each one signs you in once in place of a code, if you lose your phone. They are shown only now.": "Chacun vous connecte une fois à la place d'un code si vous perdez votre téléphone. Ils ne s'affichent que maintenant.",
 "Edit": "Modifier",
 "Email": "E-mail",
+"Email for expiry notices from Let's Encrypt, optional": "Courriel pour les avis d'expiration de Let's Encrypt, facultatif",
 "Encrypt before it leaves the Pi": "Chiffrer avant de quitter le Pi",
 "Encrypted proxy": "Proxy chiffré",
 "Energy last {0} h": "Énergie dernières {0} h",
@@ -12485,10 +14202,12 @@ const I18N_DATA = {
 "Enter the code from your authenticator app": "Saisissez le code de votre application d'authentification",
 "Ethernet link": "Liaison Ethernet",
 "Event": "Événement",
+"Every Pi holds the same users.": "Chaque Pi a les mêmes utilisateurs.",
 "Every configuration backup, the nightly one at {0} and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.": "Chaque sauvegarde de configuration, celle de la nuit à {0} et Sauvegarder maintenant, est copiée vers chaque destination activée, et chaque copie est vérifiée à son arrivée. Utilisez au moins une destination autre que le disque de ce Pi.",
 "Every saved change keeps a version, the last {0} on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.": "Chaque modification enregistrée garde une version, les {0} dernières sur chaque Pi. Les secrets ne quittent jamais le Pi : un fichier exporté contient des étoiles à la place, et une restauration ou un import conserve les secrets actuels. Les utilisateurs n'en font pas partie.",
 "Everyone must sign in before seeing the dashboard": "Chacun doit se connecter avant de voir le tableau de bord",
 "Everything from that entry on cannot be trusted.": "À partir de cette entrée, rien n'est fiable.",
+"Examples": "Exemples",
 "Export CSV": "Exporter en CSV",
 "Export JSON lines": "Exporter en lignes JSON",
 "Export the settings": "Exporter les paramètres",
@@ -12498,25 +14217,43 @@ const I18N_DATA = {
 "Failovers": "Basculements",
 "Fan": "Ventilateur",
 "First Pi": "Premier Pi",
+"First day": "Premier jour",
 "Folder in the cloud": "Dossier dans le cloud",
 "Folder in the share": "Dossier dans le partage",
 "Folder on that machine": "Dossier sur cette machine",
 "Folder on this Pi": "Dossier sur ce Pi",
 "Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups": "Dossier sur ce Pi, sous /mnt, /media, /srv, /home ou /var/backups",
+"For a dashboard you reach under a name of your own, such as pihole.example.org, with a certificate every browser trusts. The name's zone must be on Cloudflare: the Pi proves it owns the name with a DNS record, so no port is opened to the internet. Give each Pi its DNS name above, switch on HTTPS and save first.": "Pour un tableau de bord que vous joignez sous un nom à vous, comme pihole.example.org, avec un certificat auquel tout navigateur fait confiance. La zone du nom doit être chez Cloudflare : le Pi prouve qu'il possède le nom par un enregistrement DNS, aucun port n'est donc ouvert vers internet. Donnez d'abord à chaque Pi son nom DNS ci-dessus, activez HTTPS et enregistrez.",
 "For rsync, add this line to": "Pour rsync, ajoutez cette ligne à",
+"Forget its certificate": "Oublier son certificat",
 "Free for personal use. Send \"I allow callmebot to send me messages\" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.": "Gratuit pour un usage personnel. Envoyez d'abord \"I allow callmebot to send me messages\" au numéro CallMeBot sur WhatsApp, il répond avec votre clé API. L'aide montre les étapes.",
 "Friday": "Vendredi",
 "From": "De",
+"Get Let's Encrypt certificates": "Obtenir des certificats Let's Encrypt",
+"Get a Let's Encrypt certificate for {0}?": "Obtenir un certificat Let's Encrypt pour {0} ?",
+"Give the Pis a DNS name, switch on HTTPS and save first.": "Donnez d'abord un nom DNS aux Pi, activez HTTPS et enregistrez.",
+"Gotify": "Gotify",
 "Gravity status": "État de gravity",
 "Gravity was updated less than 5 minutes ago": "Gravity a été mis à jour il y a moins de 5 minutes",
 "HAT board": "Carte HAT",
 "Handed over the shared address {0}": "A cédé l'adresse partagée {0}",
 "Hardware": "Matériel",
+"Heartbeat": "Battement de cœur",
 "Help": "Aide",
+"Home Assistant": "Home Assistant",
+"Home Assistant over MQTT": "Home Assistant par MQTT",
+"I accept the Let's Encrypt Subscriber Agreement": "J'accepte le Subscriber Agreement de Let's Encrypt",
+"Ignore {0}": "Ignorer {0}",
+"Ignored: {0}": "Ignorés : {0}",
 "Import a file": "Importer un fichier",
+"In Teams, add the Workflows template \"Post to a channel when a webhook request is received\" and paste its address here.": "Dans Teams, ajoutez le modèle Workflows \"Post to a channel when a webhook request is received\" et collez son adresse ici.",
+"Incoming webhook address": "Adresse du webhook entrant",
 "Input voltage": "Tension d'entrée",
 "Install all system updates on {0} now?": "Installer toutes les mises à jour système sur {0} maintenant ?",
 "Install system updates": "Installer les mises à jour système",
+"Installation": "Installation",
+"Installations to watch": "Installations à surveiller",
+"Integration key, Events API v2": "Clé d'intégration, Events API v2",
 "Integrations": "Intégrations",
 "It is also copied to every backup destination that is on.": "Elle est aussi copiée vers chaque destination de sauvegarde activée.",
 "It is off the network for about a minute while {0} answers DNS. It only restarts if {1} is answering DNS. Restart the next Pi only after this one is back.": "Il est hors réseau environ une minute pendant que {0} répond au DNS. Il ne redémarre que si {1} répond au DNS. Redémarrez le Pi suivant seulement quand celui-ci est revenu.",
@@ -12530,13 +14267,22 @@ const I18N_DATA = {
 "Keeps asking for": "Demande sans cesse",
 "Key": "Clé",
 "Language": "Langue",
+"Last call: {0}": "Dernier appel : {0}",
 "Last changed": "Dernière modification",
 "Last configuration backup": "Dernière sauvegarde de configuration",
+"Last day": "Dernier jour",
 "Last gravity update": "Dernière mise à jour de gravity",
 "Last lookup time": "Dernier temps de résolution",
 "Last sample": "Dernière mesure",
 "Last task": "Dernière tâche",
+"Last try: {0}": "Dernier essai : {0}",
 "Let the encrypted proxy on {0} use only {1}?": "Laisser le proxy chiffré de {0} n'utiliser que {1} ?",
+"Let's Encrypt certificate": "Certificat Let's Encrypt",
+"Let's Encrypt certificate for {0} installed": "certificat Let's Encrypt pour {0} installé",
+"Let's Encrypt certificate, renewed by certbot": "certificat Let's Encrypt, renouvelé par certbot",
+"Let's Encrypt only issues certificates to those who accept its Subscriber Agreement": "Let's Encrypt ne délivre de certificats qu'à ceux qui acceptent son Subscriber Agreement",
+"Let's Encrypt, for Pis with their own DNS name": "Let's Encrypt, pour les Pi qui ont leur propre nom DNS",
+"Lets a DNS Pair Watch elsewhere show this installation in its Central view, read only.": "Permet à un DNS Pair Watch ailleurs d'afficher cette installation dans sa vue centrale, en lecture seule.",
 "Light": "Clair",
 "Lists and rules": "Listes et règles",
 "Lists on every Pi": "Listes sur chaque Pi",
@@ -12546,8 +14292,10 @@ const I18N_DATA = {
 "Look up": "Rechercher",
 "Look up a name": "Rechercher un nom",
 "Looking…": "Recherche…",
+"Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.": "Cherche les appareils qui demandent beaucoup de noms d'apparence aléatoire, comme un logiciel malveillant qui cherche son serveur de contrôle, et de longues suites de noms aléatoires sous un même domaine, ce qui fait sortir des données par le DNS. Les antivirus, filtres de courrier et CDN qui le font exprès sont exclus. Un résultat mérite un coup d'œil, pas un verdict.",
 "Lookup time for a new name, {0} (ms)": "Temps de résolution d'un nouveau nom, {0} (ms)",
 "Machine": "Machine",
+"Machine generated names": "Noms générés par machine",
 "Maintenance": "Maintenance",
 "Maintenance and changes": "Maintenance et modifications",
 "Maintenance window": "Fenêtre de maintenance",
@@ -12555,11 +14303,14 @@ const I18N_DATA = {
 "Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.": "Créer un nouveau certificat sur les Pi cochés ? Faites-le après un changement d'adresse. Un certificat installé par vous est remplacé, et votre navigateur vous demandera à nouveau d'accepter chaque Pi.",
 "Make a new metrics token": "Créer un nouveau jeton de métriques",
 "Make a new metrics token on every Pi? A token made earlier stops working.": "Créer un nouveau jeton de métriques sur chaque Pi ? Un jeton créé avant cesse de fonctionner.",
+"Make a new token for a central view on {0}? A token made earlier stops working.": "Créer un nouveau jeton pour une vue centrale sur {0} ? Un jeton créé avant cesse de fonctionner.",
+"Make a token for a central view": "Créer un jeton pour une vue centrale",
 "Make new certificates": "Créer de nouveaux certificats",
 "Measured": "Mesuré",
 "Memory": "Mémoire",
 "Memory type and speed": "Type et vitesse de mémoire",
 "Menu": "Menu",
+"Microsoft Teams": "Microsoft Teams",
 "Model": "Modèle",
 "Monday": "Lundi",
 "Month": "Mois",
@@ -12572,17 +14323,20 @@ const I18N_DATA = {
 "NOT answering": "NE répond PAS",
 "Name": "Nom",
 "Name it asks for": "Nom demandé",
+"Needs a Viber bot of your own. Viber charges a monthly fee for bots made since February 2024. The Help page has the steps.": "Il faut votre propre bot Viber. Viber facture un forfait mensuel pour les bots créés depuis février 2024. L'aide donne les étapes.",
 "Network": "Réseau",
 "Network ports": "Ports réseau",
 "New password": "Nouveau mot de passe",
 "New password again": "Confirmer le nouveau mot de passe",
 "No answer from the Pis.": "Pas de réponse des Pi.",
+"No answer.": "Pas de réponse.",
 "No channel is switched on and saved yet.": "Aucun canal n'est encore activé et enregistré.",
 "No data (off, restarting or unreachable)": "Aucune donnée (éteint, en redémarrage ou injoignable)",
 "No data in this period.": "Aucune donnée sur cette période.",
 "No destinations yet. Add one below.": "Aucune destination. Ajoutez-en une ci-dessous.",
 "No device keeps hammering a blocked name in this period.": "Aucun appareil ne martèle un nom bloqué sur cette période.",
 "No differences.": "Aucune différence.",
+"No installations yet.": "Aucune installation pour l'instant.",
 "No other Pi at this site is set up to answer DNS meanwhile": "Aucun autre Pi de ce site n'est configuré pour répondre au DNS entre-temps",
 "No outages or restarts in this period.": "Aucune panne ni redémarrage sur cette période.",
 "No query counts for this period.": "Aucun décompte de requêtes pour cette période.",
@@ -12590,11 +14344,15 @@ const I18N_DATA = {
 "No tests in this period yet.": "Pas encore de tests sur cette période.",
 "Noisy devices in this period": "Appareils bavards sur cette période",
 "Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.": "Ni affilié à Pi-hole LLC ni approuvé par elle. Pi-hole est une marque déposée de Pi-hole LLC.",
+"Not compared: {0}. Sign in there as admin too, for example with the password given when it was installed.": "Non comparé : {0}. Connectez-vous aussi comme admin, par exemple avec le mot de passe donné à l'installation.",
 "Not on any list or rule of this Pi.": "Sur aucune liste ni règle de ce Pi.",
+"Not saved: {0}": "Non enregistré : {0}",
+"Nothing suspicious in this period.": "Rien de suspect sur cette période.",
 "OS": "Système",
 "Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.": "Désactivée. Ajoutez à votre mot de passe un code de Microsoft Authenticator ou d'une autre application d'authentification.",
 "On": "Activé",
 "On.": "Activée.",
+"Open": "Ouvrir",
 "Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.": "Ouvrez Microsoft Authenticator, choisissez Ajouter un compte, Autre compte, et scannez ce code. Ou choisissez Entrer le code manuellement et tapez la clé indiquée dessous.",
 "Opens the Pi-hole web interface of {0}": "Ouvre l'interface web Pi-hole de {0}",
 "Opens your computer's own terminal with ssh {0}": "Ouvre le terminal de votre ordinateur avec ssh {0}",
@@ -12602,10 +14360,12 @@ const I18N_DATA = {
 "Outages, restarts and failovers in this period": "Pannes, redémarrages et basculements sur cette période",
 "Outages, restarts and failovers in this period ({0}, DNS down {1} in total)": "Pannes, redémarrages et basculements sur cette période ({0}, DNS en panne {1} au total)",
 "PCIe devices": "Appareils PCIe",
+"PagerDuty": "PagerDuty",
 "Passphrase, at least {0} characters, keep it somewhere safe": "Phrase secrète, au moins {0} caractères, à conserver en lieu sûr",
 "Password": "Mot de passe",
 "Password, empty keeps the current one": "Mot de passe, vide garde l'actuel",
 "Password, to switch it off": "Mot de passe, pour la désactiver",
+"Paste a Cloudflare API token that may edit DNS of that zone": "Collez un jeton d'API Cloudflare autorisé à modifier le DNS de cette zone",
 "Peripherals": "Périphériques",
 "Pi": "Pi",
 "Pi {0}": "Pi {0}",
@@ -12617,22 +14377,29 @@ const I18N_DATA = {
 "Pi-hole upgrade": "Mise à niveau de Pi-hole",
 "Pi-hole versions": "Versions de Pi-hole",
 "Pi-hole's blocklists were not updated for over a week": "Les listes de blocage de Pi-hole n'ont pas été mises à jour depuis plus d'une semaine",
+"Pis": "Pi",
 "Pis at the same site serve the same clients and cover for each other: a task that interrupts DNS on one Pi only starts while another Pi of its site answers. Give each place its own site, for example Home and Office.": "Les Pi d'un même site servent les mêmes appareils et se remplacent : une tâche qui interrompt le DNS sur un Pi ne démarre que si un autre Pi du site répond. Donnez à chaque lieu son propre site, par exemple Maison et Bureau.",
 "Port": "Port",
+"Possible DNS tunnelling": "Tunnel DNS possible",
 "Power and cooling": "Alimentation et refroidissement",
 "Power draw now": "Consommation actuelle",
 "Power source": "Source d'alimentation",
+"Problems": "Problèmes",
 "Processor": "Processeur",
 "Protocol": "Protocole",
 "Proxy servers": "Serveurs proxy",
 "Proxy servers change": "Changement des serveurs proxy",
 "Public DNS services seen from your line, encrypted (what the Pis use)": "Services DNS publics vus depuis votre ligne, chiffrés (ce qu'utilisent les Pi)",
 "Public DNS services seen from your line, ordinary DNS on port {0} (for comparison)": "Services DNS publics vus depuis votre ligne, DNS ordinaire sur le port {0} (pour comparaison)",
+"Publish every Pi to Home Assistant": "Publier chaque Pi dans Home Assistant",
+"Pushover": "Pushover",
 "QR code for your authenticator app": "Code QR pour votre application d'authentification",
 "Queries": "Requêtes",
+"Queries a day": "Requêtes par jour",
 "Queries over time": "Requêtes dans le temps",
 "Queries, {0}": "Requêtes, {0}",
 "Quiet period between alerts of the same kind, minutes": "Période de silence entre alertes du même type, minutes",
+"Read the Subscriber Agreement": "Lire le Subscriber Agreement",
 "Reading the settings of every Pi…": "Lecture des paramètres de chaque Pi…",
 "Reading…": "Lecture…",
 "Receiver, for example Wazuh, Splunk or Graylog": "Récepteur, par exemple Wazuh, Splunk ou Graylog",
@@ -12675,11 +14442,13 @@ const I18N_DATA = {
 "SSH user, for the Terminal button": "Utilisateur SSH, pour le bouton Terminal",
 "Saturday": "Samedi",
 "Save": "Enregistrer",
+"Save on this Pi": "Enregistrer sur ce Pi",
 "Save settings": "Enregistrer les paramètres",
 "Save to": "Enregistrer sur",
 "Save to every Pi": "Enregistrer sur chaque Pi",
 "Saved": "Enregistré",
 "Saved on every Pi, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.": "Enregistré sur chaque Pi, pour que les mêmes utilisateurs fonctionnent partout. Les lecteurs voient le tableau de bord, les opérateurs lancent aussi des tâches, les admins modifient aussi paramètres et utilisateurs et lisent le journal d'audit. Cinq mots de passe erronés bloquent un utilisateur 15 minutes.",
+"Saved on {0}.": "Enregistré sur {0}.",
 "Saving needs an admin. Save to every Pi so they all show the same dashboard.": "L'enregistrement nécessite un admin. Enregistrez sur chaque Pi pour qu'ils affichent tous le même tableau de bord.",
 "Saving…": "Enregistrement…",
 "Scrape": "Collecter",
@@ -12688,6 +14457,7 @@ const I18N_DATA = {
 "Send a summary every Monday morning, each Pi about itself": "Envoyer un résumé chaque lundi matin, chaque Pi à son propre sujet",
 "Send a test": "Envoyer un test",
 "Send alerts": "Envoyer des alertes",
+"Send alerts over MQTT too": "Envoyer aussi les alertes par MQTT",
 "Send every audit entry by syslog (RFC {0})": "Envoyer chaque entrée d'audit par syslog (RFC {0})",
 "Sending a test from {0}…": "Envoi d'un test depuis {0}…",
 "Server": "Serveur",
@@ -12710,6 +14480,7 @@ const I18N_DATA = {
 "Sign in as admin to make new certificates.": "Connectez-vous en tant qu'admin pour créer de nouveaux certificats.",
 "Sign in as admin to save the settings.": "Connectez-vous en tant qu'admin pour enregistrer les paramètres.",
 "Sign in to continue on {0}.": "Connectez-vous pour continuer sur {0}.",
+"Sign in to start {0} on {1}. It starts as soon as you are signed in.": "Connectez-vous pour lancer {0} sur {1}. La tâche démarre dès que vous êtes connecté.",
 "Sign out": "Se déconnecter",
 "Sign out and in again so you are signed in on the new Pi too, then save once more.": "Déconnectez-vous puis reconnectez-vous pour être connecté aussi sur le nouveau Pi, puis enregistrez encore une fois.",
 "Signed in as": "Connecté en tant que",
@@ -12720,13 +14491,18 @@ const I18N_DATA = {
 "Signs you in on every Pi for {0} hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.": "Vous connecte sur chaque Pi pour {0} heures. Après la mise à jour depuis le code PIN commun, connectez-vous en tant qu'admin avec l'ancien PIN et choisissez un mot de passe.",
 "Site": "Site",
 "Sites and failover": "Sites et basculement",
+"Skip to the dashboard": "Aller au tableau de bord",
+"Slack": "Slack",
 "Start, local time of the Pis": "Début, heure locale des Pi",
 "Status": "État",
+"Stop looking at names under {0} on every Pi?": "Ne plus examiner les noms sous {0} sur chaque Pi ?",
 "Storage health": "État du stockage",
 "Sunday": "Dimanche",
+"Suspicious traffic in this period": "Trafic suspect sur cette période",
 "Switch off": "Désactiver",
 "Switch off two factor sign in for {0} on every Pi? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.": "Désactiver la connexion à deux facteurs pour {0} sur chaque Pi ? Faites-le si le téléphone et les codes de récupération sont perdus. Elle pourra être reconfigurée après la connexion.",
 "Switch on": "Activer",
+"Switch on HTTPS in Settings first.": "Activez d'abord HTTPS dans Paramètres.",
 "Sync now": "Synchroniser maintenant",
 "Sync tool (nebula-sync)": "Outil de synchronisation (nebula-sync)",
 "Sync with nebula-sync": "Synchronisation avec nebula-sync",
@@ -12743,21 +14519,26 @@ const I18N_DATA = {
 "Terminal": "Terminal",
 "Test from {0}": "Tester depuis {0}",
 "Test the backup destination {0} from {1}?\n\nA small test file is copied there, checked and removed again.": "Tester la destination de sauvegarde {0} depuis {1} ?\n\nUn petit fichier de test y est copié, vérifié puis supprimé.",
+"Test the broker": "Tester le broker",
 "That code is not right, wait for the next one": "Ce code n'est pas correct, attendez le suivant",
 "That file is not a settings file.": "Ce fichier n'est pas un fichier de paramètres.",
 "That is not a name like example.com": "Ce n'est pas un nom comme example.com",
 "That version compared with now": "Cette version comparée à maintenant",
 "The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.": "L'aide montre comment configurer un partage NAS, rsync et un remote cloud comme SharePoint.",
 "The Pi refused the request.": "Le Pi a refusé la demande.",
+"The Pis do not hold the same users, passwords and two factor settings.": "Les Pi n'ont pas les mêmes utilisateurs, mots de passe et réglages à deux facteurs.",
 "The Pis have different settings. These are the settings of the Pi this page came from. Saving to all of them makes them the same.": "Les Pi ont des paramètres différents. Voici ceux du Pi d'où vient cette page. Enregistrer sur tous les rend identiques.",
 "The Pis have different users. Saving a user writes it to all of them.": "Les Pi ont des utilisateurs différents. Enregistrer un utilisateur l'écrit sur tous.",
 "The SSD or SD card shows wear or errors": "Le SSD ou la carte SD montre de l'usure ou des erreurs",
 "The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.": "L'adresse que votre routeur distribue comme serveur DNS et qui passe à l'autre Pi quand l'un tombe en panne. Le tableau de bord indique quel Pi la détient.",
 "The alarm temperature must be higher than the warning.": "La température d'alarme doit être supérieure à l'avertissement.",
+"The broker accepted {0}.": "Le broker a accepté {0}.",
 "The current password is wrong": "Le mot de passe actuel est incorrect",
 "The dashboard restarts with the new connection settings. This page moves to {0} in 10 seconds.": "Le tableau de bord redémarre avec les nouveaux paramètres de connexion. Cette page passe à {0} dans 10 secondes.",
 "The details are not available yet. They arrive with the next reading of every Pi, at most 5 minutes after the update.": "Les détails ne sont pas encore disponibles. Ils arrivent avec la prochaine lecture de chaque Pi, au plus 5 minutes après la mise à jour.",
+"The email address does not look right": "L'adresse électronique ne semble pas correcte",
 "The maintenance window finished, failed or was skipped": "La fenêtre de maintenance s'est terminée, a échoué ou a été sautée",
+"The service there warns you when the calls stop, which also covers a power cut or a dead line, where the Pis cannot send anything themselves.": "Ce service vous prévient quand les appels cessent, ce qui couvre aussi une coupure de courant ou une ligne morte, quand les Pi ne peuvent rien envoyer eux-mêmes.",
 "The shared address is the one your router hands out as DNS server and that moves to another Pi of the site when one fails. The dashboard shows which Pi holds it.": "L'adresse partagée est celle que votre routeur distribue comme serveur DNS et qui passe à un autre Pi du site quand l'un tombe en panne. Le tableau de bord indique quel Pi la détient.",
 "The shared address moves to another Pi": "L'adresse partagée passe à un autre Pi",
 "The test uses the settings saved on {0}, so save first.": "Le test utilise les paramètres enregistrés sur {0}, enregistrez donc d'abord.",
@@ -12770,12 +14551,17 @@ const I18N_DATA = {
 "Throttling now": "Bridage actuel",
 "Thursday": "Jeudi",
 "Tick at least one Pi that has an address.": "Cochez au moins un Pi qui a une adresse.",
+"Tick the Subscriber Agreement first.": "Cochez d'abord le Subscriber Agreement.",
 "Time": "Heure",
 "To, several separated by commas": "À, plusieurs séparés par des virgules",
+"Token": "Jeton",
 "Too many wrong attempts, try again in 15 minutes": "Trop de tentatives erronées, réessayez dans 15 minutes",
 "Took over the shared address {0}": "A repris l'adresse partagée {0}",
 "Top blocked domains": "Domaines les plus bloqués",
+"Topic for the Pis": "Sujet pour les Pi",
 "Topic, hard to guess": "Sujet, difficile à deviner",
+"Try the test service first, its certificates are not trusted by browsers": "Essayer d'abord le service de test, ses certificats ne sont pas reconnus par les navigateurs",
+"Trying the broker…": "Essai du broker…",
 "Tuesday": "Mardi",
 "Two factor": "Deux facteurs",
 "Two factor sign in": "Connexion à deux facteurs",
@@ -12798,19 +14584,35 @@ const I18N_DATA = {
 "Updating…": "Mise à jour…",
 "Upgrade Pi-hole": "Mettre à niveau Pi-hole",
 "Upgrade Pi-hole on {0} now?": "Mettre à niveau Pi-hole sur {0} maintenant ?",
+"Use Discord": "Utiliser Discord",
+"Use Gotify": "Utiliser Gotify",
 "Use HTTPS (encrypted)": "Utiliser HTTPS (chiffré)",
+"Use PagerDuty": "Utiliser PagerDuty",
+"Use Pushover": "Utiliser Pushover",
+"Use Slack": "Utiliser Slack",
+"Use TLS": "Utiliser TLS",
+"Use Teams": "Utiliser Teams",
 "Use Telegram": "Utiliser Telegram",
+"Use Viber": "Utiliser Viber",
 "Use WhatsApp": "Utiliser WhatsApp",
+"Use a webhook": "Utiliser un webhook",
 "Use email": "Utiliser l'e-mail",
 "Use ntfy": "Utiliser ntfy",
 "User": "Utilisateur",
+"User key": "Clé utilisateur",
 "User name": "Nom d'utilisateur",
 "Users": "Utilisateurs",
+"Users that only exist there are removed, and those users are signed out.": "Les utilisateurs qui n'existent que là-bas sont supprimés et déconnectés.",
+"Uses the broker set under Integrations. Each alert arrives on dnspairwatch/<Pi>/alert for your automations and fills the Last alert sensor.": "Utilise le broker défini dans Intégrations. Chaque alerte arrive sur dnspairwatch/<Pi>/alert pour vos automatisations et remplit le capteur Dernière alerte.",
 "Version {0}, {1}": "Version {0}, {1}",
+"Viber": "Viber",
 "Warning, shown red and bold from": "Avertissement, en rouge et gras à partir de",
+"Watch the homes of your family or the offices you look after from one place. On each of them, sign in as admin, open Integrations and make a token for a central view. Then add its address and that token here. This Pi asks each one every two minutes, so your browser never needs to reach them, and alerts you when one cannot be reached or a Pi there stops answering DNS. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, not over the open internet.": "Surveillez les logements de votre famille ou les bureaux dont vous vous occupez depuis un seul endroit. Sur chacun, connectez-vous comme admin, ouvrez Intégrations et créez un jeton pour une vue centrale. Ajoutez ensuite ici son adresse et ce jeton. Ce Pi interroge chacun toutes les deux minutes, votre navigateur n'a donc jamais besoin de les joindre, et vous alerte quand l'un est injoignable ou qu'un Pi y cesse de répondre au DNS. Joignez les installations ailleurs par un VPN comme WireGuard ou Tailscale, pas par l'internet ouvert.",
+"Webhook, for anything else": "Webhook, pour tout le reste",
 "Wednesday": "Mercredi",
 "What": "Quoi",
 "What differs between the Pis": "Ce qui diffère entre les Pi",
+"What it does": "Ce qu'il fait",
 "What to do": "Que faire",
 "What usually causes it": "Ce qui le cause généralement",
 "What, after a configuration backup": "Quoi, après une sauvegarde de configuration",
@@ -12818,9 +14620,12 @@ const I18N_DATA = {
 "When": "Quand",
 "When to send": "Quand envoyer",
 "Wi-Fi": "Wi-Fi",
+"Workflows webhook address": "Adresse du webhook Workflows",
 "Working it out…": "Calcul en cours…",
 "Wrong user name or password": "Nom d'utilisateur ou mot de passe incorrect",
+"You signed in with the old shared PIN, choose a proper password under My account.": "Vous vous êtes connecté avec l'ancien PIN commun, choisissez un vrai mot de passe dans Mon compte.",
 "You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.": "Vous vous êtes connecté avec l'ancien PIN commun. Choisissez maintenant un vrai mot de passe d'au moins 8 caractères.",
+"Your Viber user id, from the bot": "Votre identifiant Viber, donné par le bot",
 "Your browser will ask you once per Pi to accept its certificate.": "Votre navigateur vous demandera une fois par Pi d'accepter son certificat.",
 "Your number with country code": "Votre numéro avec l'indicatif du pays",
 "Your password changed. Sign in with the new one.": "Votre mot de passe a changé. Connectez-vous avec le nouveau.",
@@ -12846,6 +14651,7 @@ const I18N_DATA = {
 "another machine (rsync over ssh)": "autre machine (rsync via ssh)",
 "answering": "répond",
 "applied {0}": "appliqué {0}",
+"apt could not update the package, see {0}": "apt n'a pas pu mettre à jour le paquet, voir {0}",
 "backup destinations": "destinations de sauvegarde",
 "block list": "liste de blocage",
 "block regex": "regex de blocage",
@@ -12853,10 +14659,13 @@ const I18N_DATA = {
 "blocked": "bloqué",
 "blocklist sizes differ until the next gravity run": "la taille des listes diffère jusqu'au prochain gravity",
 "blocklists": "listes de blocage",
+"cannot be reached: {0}": "injoignable : {0}",
 "cannot reach": "injoignable",
+"certbot could not get a certificate for {0}, see {1}": "certbot n'a pas pu obtenir de certificat pour {0}, voir {1}",
 "certificate from its own CA": "certificat de sa propre autorité",
 "changed": "modifié",
 "cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)": "cloud (rclone : SharePoint, OneDrive, Google Drive, S{0}…)",
+"copied": "copié",
 "copied {0}": "copié {0}",
 "counting…": "décompte…",
 "crash reports retried after the block, often Home Assistant diagnostics or an app's crash reporting": "rapports de plantage renvoyés après le blocage, souvent les diagnostics de Home Assistant ou les rapports d'une application",
@@ -13009,6 +14818,7 @@ const I18N_DATA = {
 "ssh port": "port ssh",
 "ssh user on that machine": "utilisateur ssh sur cette machine",
 "standing by": "en attente",
+"started, follow it on its card": "lancé, suivez-le sur sa carte",
 "still the old PIN": "encore l'ancien PIN",
 "switch off Private Relay for this Wi-Fi on the iPhone or Mac, or ignore it": "désactivez le Relais privé pour ce Wi-Fi sur l'iPhone ou le Mac, ou ignorez-le",
 "synced {0}": "synchronisé {0}",
@@ -13022,6 +14832,7 @@ const I18N_DATA = {
 "the code does not match, check the time on your phone and try the next code": "le code ne correspond pas, vérifiez l'heure de votre téléphone et essayez le code suivant",
 "the device looking for an encrypted DNS server on your network (DDR), blocked on purpose": "l'appareil cherche un serveur DNS chiffré sur votre réseau (DDR), bloqué exprès",
 "the line was changed, removed or put in": "la ligne a été modifiée, supprimée ou insérée",
+"the list has no admin": "la liste n'a pas d'admin",
 "the port, not the drive, sets this limit": "c'est le port, pas le disque, qui fixe cette limite",
 "this Pi cannot read the query database yet, run the installer once more": "ce Pi ne peut pas encore lire la base de requêtes, relancez l'installateur",
 "this page is version {0}, update this Pi": "cette page est en version {0}, mettez ce Pi à jour",
@@ -13037,6 +14848,7 @@ const I18N_DATA = {
 "up {0}": "actif depuis {0}",
 "update available": "mise à jour disponible",
 "update available, dated {0}": "mise à jour disponible, datée du {0}",
+"updated through apt from version {0} to {1}": "mis à jour par apt de la version {0} à {1}",
 "updating since {0}": "mise à jour depuis {0}",
 "upgrade available": "mise à niveau disponible",
 "valid until {0}": "valable jusqu'au {0}",
@@ -13045,9 +14857,11 @@ const I18N_DATA = {
 "viewer": "lecteur",
 "waiting for another Pi at this site to finish": "en attente de la fin d'un autre Pi de ce site",
 "waiting for every Pi": "en attente de chaque Pi",
+"watch again": "surveiller à nouveau",
 "what is new": "nouveautés",
 "with the metrics token as a Bearer token": "avec le jeton de métriques comme jeton Bearer",
 "you are a viewer, an operator or admin can run these": "vous êtes lecteur, un opérateur ou un admin peut les lancer",
+"you would lose your own admin access on this Pi": "vous perdriez votre propre accès admin sur ce Pi",
 "your own certificate": "votre propre certificat",
 "your own setup": "votre propre configuration",
 "{0} ({1} ago)": "{0} (il y a {1})",
@@ -13061,20 +14875,28 @@ const I18N_DATA = {
 "{0} average {1} ms,": "{0} moyenne {1} ms,",
 "{0} days powered on": "{0} jours sous tension",
 "{0} differ": "{0} diffèrent",
+"{0} different names under {1}, {2} characters on average": "{0} noms différents sous {1}, {2} caractères en moyenne",
+"{0} different names under {1}, {2} characters on average, {3}% asking for TXT records": "{0} noms différents sous {1}, {2} caractères en moyenne, {3}% demandant des enregistrements TXT",
 "{0} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pis afterwards too.": "{0} télécharge la dernière version depuis GitHub et l'installe, en gardant paramètres, utilisateurs, journal d'audit et historique. Il n'installe qu'une version signée avec la clé de DNS Pair Watch. Le DNS n'est pas affecté. Mettez ensuite aussi les autres Pi à jour.",
 "{0} entries, none changed, removed or put in. Last hash {1}": "{0} entrées, aucune modifiée, supprimée ou insérée. Dernier hachage {1}",
+"{0} has no DNS name yet. Give it one under Settings and save first.": "{0} n'a pas encore de nom DNS. Donnez-lui-en un dans Paramètres et enregistrez d'abord.",
 "{0} holds {1}": "{0} détient {1}",
 "{0} in {1} outages, longest {2}, mean time to recover {3}": "{0} en {1} pannes, la plus longue {2}, temps moyen de rétablissement {3}",
 "{0} is not an IP address like 192.168.1.10 or fd00::10.": "{0} n'est pas une adresse IP comme 192.168.1.10 ou fd00::10.",
 "{0} latest {1}, average {2}, highest {3}": "{0} dernier {1}, moyenne {2}, maximum {3}",
 "{0} match": "{0} correspondent",
 "{0} media errors": "{0} erreurs de support",
+"{0} on {1} was not started.": "{0} sur {1} n'a pas été lancé.",
 "{0} power cuts while running": "{0} coupures de courant en fonctionnement",
 "{0} queries, {1} blocked": "{0} requêtes, {1} bloquées",
 "{0} queries, {1} blocked ({2}%)": "{0} requêtes, {1} bloquées ({2} %)",
 "{0} queries, {1} blocked ({2}%), per day, all Pis together": "{0} requêtes, {1} bloquées ({2} %), par jour, tous les Pi ensemble",
 "{0} queries, {1} blocked ({2}%), per hour, all Pis together": "{0} requêtes, {1} bloquées ({2} %), par heure, tous les Pi ensemble",
+"{0} random looking names, {1} of which do not exist": "{0} noms d'apparence aléatoire, dont {1} n'existent pas",
 "{0} recovery codes left.": "{0} codes de récupération restants.",
+"{0} started on {1}. Follow it on its card.": "{0} lancé sur {1}. Suivez-le sur sa carte.",
+"{0} started on {1}. Follow it on its card. {2}": "{0} lancé sur {1}. Suivez-le sur sa carte. {2}",
+"{0} suspicious": "{0} suspects",
 "{0} to {1}": "{0} au {1}",
 "{0} waiting": "{0} en attente",
 "{0} warning": "{0} avertissement",
@@ -13101,11 +14923,18 @@ const I18N_DATA = {
 ", with the metrics token as a Bearer token.": ", con il token delle metriche come token Bearer.",
 "A Pi runs hotter than the alarm line": "Un Pi supera la linea di allarme",
 "A day": "Al giorno",
+"A device shows suspicious traffic, such as random names or DNS tunnelling": "Un dispositivo mostra traffico sospetto, come nomi casuali o tunneling DNS",
+"A problem opens an incident and its back to normal message resolves it.": "Un problema apre un incidente e il suo messaggio di ritorno alla normalità lo risolve.",
 "Access token, if your topic needs one": "Token di accesso, se l'argomento lo richiede",
 "Add": "Aggiungi",
 "Add a Pi": "Aggiungi un Pi",
+"Add an installation": "Aggiungi un'installazione",
 "Add or change": "Aggiungi o modifica",
+"Address": "Indirizzo",
 "Address on your network": "Indirizzo nella tua rete",
+"Address that receives a JSON POST": "Indirizzo che riceve un POST JSON",
+"Address {0}, token {1}. Copy the token now, it is shown only once.": "Indirizzo {0}, token {1}. Copia ora il token, viene mostrato una sola volta.",
+"Address, for example from healthchecks.io or an Uptime Kuma push monitor": "Indirizzo, per esempio da healthchecks.io o da un monitor push di Uptime Kuma",
 "Administration": "Amministrazione",
 "Alarm line on the chart": "Linea di allarme nel grafico",
 "Alerts": "Avvisi",
@@ -13113,13 +14942,17 @@ const I18N_DATA = {
 "Allow or block rule": "Regola di consenso o blocco",
 "Allow {0} on every Pi? Pi-hole then answers it normally, even when a blocklist contains it.": "Consentire {0} su ogni Pi? Pi-hole lo risolve allora normalmente, anche se una lista di blocco lo contiene.",
 "An HTTPS certificate runs out within three weeks": "Un certificato HTTPS scade entro tre settimane",
+"An installation in the Central view cannot be reached or a Pi there stops answering DNS": "Un'installazione della vista centrale non è raggiungibile o un Pi lì smette di rispondere al DNS",
 "Another Pi stops answering DNS": "Un altro Pi smette di rispondere al DNS",
 "Another machine": "Altra macchina",
 "Answer": "Risposta",
 "Anyone on your network can read it until you make a token": "Chiunque nella tua rete può leggerle finché non crei un token",
 "Apple usage reporting": "rapporti di utilizzo Apple",
+"Application token": "Token dell'applicazione",
 "Apply": "Applica",
 "Apply the settings from {0} to every Pi? Each Pi keeps its current settings as a version first.": "Applicare le impostazioni di {0} a ogni Pi? Ogni Pi conserva prima le impostazioni attuali come versione.",
+"Ask them now": "Chiedi ora",
+"Asking…": "Richiesta in corso…",
 "At each site the Pis go one after the other, the one serving the network last. Each starts only when the Pis before it finished in good health and answer DNS, otherwise it skips this window and an alert says why. Every task keeps the usual safeguards.": "In ogni sede i Pi procedono uno dopo l'altro, quello che serve la rete per ultimo. Ognuno inizia solo se i Pi prima di lui hanno finito in buona salute e rispondono al DNS, altrimenti salta questa finestra e un avviso spiega perché. Ogni attività mantiene le solite protezioni.",
 "At least {0} characters. It changes on every Pi, then you sign in again.": "Almeno {0} caratteri. Cambia su ogni Pi, poi accedi di nuovo.",
 "At most this many messages an hour": "Al massimo questi messaggi all'ora",
@@ -13130,6 +14963,7 @@ const I18N_DATA = {
 "Backup destination test": "Prova della destinazione di backup",
 "Backup destinations": "Destinazioni dei backup",
 "Backups": "Backup",
+"Bearer token, if it needs one": "Token Bearer, se serve",
 "Block on every Pi": "Blocca su ogni Pi",
 "Block {0} on every Pi? Pi-hole then blocks it for every device.": "Bloccare {0} su ogni Pi? Pi-hole lo blocca allora per ogni dispositivo.",
 "Blocked": "Bloccate",
@@ -13139,23 +14973,30 @@ const I18N_DATA = {
 "Boot firmware": "Firmware di avvio",
 "Boot firmware update": "Aggiornamento del firmware di avvio",
 "Boot firmware, restarts the Pi when there is one": "Firmware di avvio, riavvia il Pi se presente",
+"Bot token": "Token del bot",
 "Bot token, from @BotFather": "Token del bot, da @BotFather",
+"Broker, for example the Mosquitto add-on": "Broker, per esempio il componente aggiuntivo Mosquitto",
 "Busiest devices": "Dispositivi più attivi",
 "By": "Da",
+"Call an address every two minutes while DNS answers": "Chiama un indirizzo ogni due minuti finché il DNS risponde",
 "CallMeBot API key": "Chiave API CallMeBot",
 "Cameras": "Fotocamere",
 "Cancel": "Annulla",
 "Cannot reach {0}.": "{0} non è raggiungibile.",
 "Cannot read the history.": "Impossibile leggere la cronologia.",
 "Cannot read the users, sign in as admin.": "Impossibile leggere gli utenti, accedi come admin.",
+"Central view": "Vista centrale",
 "Chain broken at entry {0}": "Catena interrotta alla voce {0}",
 "Chain intact": "Catena integra",
 "Change password": "Cambia password",
+"Channel webhook address": "Indirizzo del webhook del canale",
+"Chart over time, with its latest values in the legend": "Grafico nel tempo, con gli ultimi valori nella legenda",
 "Chat id": "ID chat",
 "Check for system updates on {0}?": "Cercare aggiornamenti di sistema su {0}?",
 "Check for updates": "Cerca aggiornamenti",
 "Close": "Chiudi",
 "Cloud": "Cloud",
+"Cloudflare API token, allowed to edit DNS of that zone": "Token API di Cloudflare, autorizzato a modificare il DNS di quella zona",
 "Code from your authenticator app": "Codice dalla tua app di autenticazione",
 "Colour theme": "Tema colori",
 "Compare with now": "Confronta con ora",
@@ -13163,6 +15004,8 @@ const I18N_DATA = {
 "Connection": "Connessione",
 "Container update": "Aggiornamento dei container",
 "Copies elsewhere": "Copie altrove",
+"Copy every user of {0}, with passwords, roles and two factor sign in, to {1}?": "Copiare ogni utente di {0}, con password, ruoli e accesso a due fattori, su {1}?",
+"Copy the users of {0} to every other Pi": "Copia gli utenti di {0} su ogni altro Pi",
 "Copy these now, they are shown only once:": "Copiali ora, vengono mostrati una sola volta:",
 "Could not read the alert settings.": "Impossibile leggere le impostazioni degli avvisi.",
 "Counted": "Contato",
@@ -13174,6 +15017,7 @@ const I18N_DATA = {
 "DNS answering": "Risposte DNS",
 "DNS availability": "Disponibilità DNS",
 "DNS availability of your Pis, per site when there are several, outages and the time to recover, failovers, failover drills and every maintenance task, with a fingerprint written to the audit trail. Every Pi must be reachable for a complete report.": "Disponibilità DNS dei tuoi Pi, per sede quando sono più d'una, interruzioni e tempo di ripristino, failover, prove di failover e ogni attività di manutenzione, con un'impronta scritta nel registro di audit. Per un rapporto completo ogni Pi deve essere raggiungibile.",
+"DNS name, only for a Let's Encrypt certificate": "Nome DNS, solo per un certificato Let's Encrypt",
 "DNS not answering": "DNS non risponde",
 "DNS servers": "server DNS",
 "DNS stops answering on a Pi": "Il DNS smette di rispondere su un Pi",
@@ -13185,7 +15029,10 @@ const I18N_DATA = {
 "Detail": "Dettaglio",
 "Device": "Dispositivo",
 "Device {0}": "Dispositivo {0}",
+"Discord": "Discord",
+"Discovery prefix": "Prefisso di discovery",
 "Displays": "Schermi",
+"Do this only when you know what the device does there.": "Fallo solo se sai cosa fa il dispositivo lì.",
 "Docker containers": "Container Docker",
 "Domains blocked": "Domini bloccati",
 "Download": "Scarica",
@@ -13194,12 +15041,15 @@ const I18N_DATA = {
 "Download the certificate authority of {0}": "Scarica l'autorità di certificazione di {0}",
 "Downtime": "Tempo di inattività",
 "Duration": "Durata",
+"Each Pi appears as a device with DNS, shared address, problems, temperature, answer time, queries, blocked, updates, suspicious names and the last alert. Sensors go unavailable ten minutes after a Pi stops reporting.": "Ogni Pi appare come dispositivo con DNS, indirizzo condiviso, problemi, temperatura, tempo di risposta, query, bloccati, aggiornamenti, nomi sospetti e l'ultimo avviso. I sensori diventano non disponibili dieci minuti dopo l'ultimo invio di un Pi.",
 "Each Pi has its own certificate authority, which may only vouch for addresses on your home network. Download it from each Pi with the link above and trust it once on each Mac, iPhone or PC, and the browser never warns again, renewals included. The Help page shows the steps. Changing the port or HTTPS restarts the dashboard on the Pis you save to, and this page then moves to the new address.": "Ogni Pi ha la propria autorità di certificazione, che può garantire solo indirizzi della tua rete domestica. Scaricala da ogni Pi con il link sopra e rendila attendibile una volta su ogni Mac, iPhone o PC, e il browser non avviserà più, rinnovi compresi. La guida mostra i passaggi. Cambiare la porta o HTTPS riavvia il pannello sui Pi salvati, e questa pagina passa al nuovo indirizzo.",
+"Each Pi installs certbot if needed, proves the name through Cloudflare and restarts its dashboard. Open it under that name afterwards.": "Ogni Pi installa certbot se serve, dimostra il nome tramite Cloudflare e riavvia la sua panoramica. Poi aprila con quel nome.",
 "Each Pi watches itself and the others, so an alert still comes when one Pi is down, and only one Pi sends it. Every problem gets a back to normal message. Secrets stay on the Pis and show as stars here.": "Ogni Pi controlla sé stesso e gli altri, così un avviso arriva anche quando un Pi è spento, e lo invia un solo Pi. Ogni problema riceve un messaggio di ritorno alla normalità. I segreti restano sui Pi e qui appaiono come asterischi.",
 "Each next Pi of a site starts this many minutes later": "Ogni Pi successivo di una sede inizia questi minuti dopo",
 "Each one signs you in once in place of a code, if you lose your phone. They are shown only now.": "Ognuno ti fa accedere una volta al posto di un codice, se perdi il telefono. Vengono mostrati solo ora.",
 "Edit": "Modifica",
 "Email": "Email",
+"Email for expiry notices from Let's Encrypt, optional": "Email per gli avvisi di scadenza di Let's Encrypt, facoltativa",
 "Encrypt before it leaves the Pi": "Cifra prima che lasci il Pi",
 "Encrypted proxy": "Proxy cifrato",
 "Energy last {0} h": "Energia ultime {0} h",
@@ -13207,10 +15057,12 @@ const I18N_DATA = {
 "Enter the code from your authenticator app": "Inserisci il codice dalla tua app di autenticazione",
 "Ethernet link": "Collegamento Ethernet",
 "Event": "Evento",
+"Every Pi holds the same users.": "Ogni Pi ha gli stessi utenti.",
 "Every configuration backup, the nightly one at {0} and Back up now, is copied to each destination that is on, and every copy is checked after it arrives. Use at least one destination that is not this Pi's own disk.": "Ogni backup della configurazione, quello notturno alle {0} e Esegui backup ora, viene copiato su ogni destinazione attiva, e ogni copia viene verificata all'arrivo. Usa almeno una destinazione che non sia il disco di questo Pi.",
 "Every saved change keeps a version, the last {0} on each Pi. Secrets never leave the Pi: an exported file has stars instead, and a restore or import keeps the secrets that are set now. Users are not part of it.": "Ogni modifica salvata conserva una versione, le ultime {0} su ogni Pi. I segreti non lasciano mai il Pi: un file esportato contiene asterischi al loro posto, e un ripristino o un'importazione mantiene i segreti attuali. Gli utenti non ne fanno parte.",
 "Everyone must sign in before seeing the dashboard": "Tutti devono accedere prima di vedere il pannello",
 "Everything from that entry on cannot be trusted.": "Da quella voce in poi nulla è affidabile.",
+"Examples": "Esempi",
 "Export CSV": "Esporta CSV",
 "Export JSON lines": "Esporta righe JSON",
 "Export the settings": "Esporta le impostazioni",
@@ -13220,25 +15072,43 @@ const I18N_DATA = {
 "Failovers": "Failover",
 "Fan": "Ventola",
 "First Pi": "Primo Pi",
+"First day": "Primo giorno",
 "Folder in the cloud": "Cartella nel cloud",
 "Folder in the share": "Cartella nella condivisione",
 "Folder on that machine": "Cartella su quella macchina",
 "Folder on this Pi": "Cartella su questo Pi",
 "Folder on this Pi, under /mnt, /media, /srv, /home or /var/backups": "Cartella su questo Pi, sotto /mnt, /media, /srv, /home o /var/backups",
+"For a dashboard you reach under a name of your own, such as pihole.example.org, with a certificate every browser trusts. The name's zone must be on Cloudflare: the Pi proves it owns the name with a DNS record, so no port is opened to the internet. Give each Pi its DNS name above, switch on HTTPS and save first.": "Per una panoramica che raggiungi con un nome tuo, come pihole.example.org, con un certificato di cui ogni browser si fida. La zona del nome deve essere su Cloudflare: il Pi dimostra di possedere il nome con un record DNS, quindi nessuna porta viene aperta verso internet. Prima dai a ogni Pi il suo nome DNS qui sopra, attiva HTTPS e salva.",
 "For rsync, add this line to": "Per rsync, aggiungi questa riga a",
+"Forget its certificate": "Dimentica il suo certificato",
 "Free for personal use. Send \"I allow callmebot to send me messages\" to the CallMeBot number on WhatsApp first, it answers with your API key. The Help page has the steps.": "Gratuito per uso personale. Invia prima \"I allow callmebot to send me messages\" al numero CallMeBot su WhatsApp, risponde con la tua chiave API. La guida mostra i passaggi.",
 "Friday": "Venerdì",
 "From": "Da",
+"Get Let's Encrypt certificates": "Ottieni i certificati Let's Encrypt",
+"Get a Let's Encrypt certificate for {0}?": "Ottenere un certificato Let's Encrypt per {0}?",
+"Give the Pis a DNS name, switch on HTTPS and save first.": "Prima dai ai Pi un nome DNS, attiva HTTPS e salva.",
+"Gotify": "Gotify",
 "Gravity status": "Stato di gravity",
 "Gravity was updated less than 5 minutes ago": "Gravity è stato aggiornato meno di 5 minuti fa",
 "HAT board": "Scheda HAT",
 "Handed over the shared address {0}": "Ha ceduto l'indirizzo condiviso {0}",
 "Hardware": "Hardware",
+"Heartbeat": "Battito",
 "Help": "Guida",
+"Home Assistant": "Home Assistant",
+"Home Assistant over MQTT": "Home Assistant via MQTT",
+"I accept the Let's Encrypt Subscriber Agreement": "Accetto il Subscriber Agreement di Let's Encrypt",
+"Ignore {0}": "Ignora {0}",
+"Ignored: {0}": "Ignorati: {0}",
 "Import a file": "Importa un file",
+"In Teams, add the Workflows template \"Post to a channel when a webhook request is received\" and paste its address here.": "In Teams aggiungi il modello di Workflows \"Post to a channel when a webhook request is received\" e incolla qui il suo indirizzo.",
+"Incoming webhook address": "Indirizzo del webhook in ingresso",
 "Input voltage": "Tensione in ingresso",
 "Install all system updates on {0} now?": "Installare tutti gli aggiornamenti di sistema su {0} ora?",
 "Install system updates": "Installa aggiornamenti di sistema",
+"Installation": "Installazione",
+"Installations to watch": "Installazioni da osservare",
+"Integration key, Events API v2": "Chiave di integrazione, Events API v2",
 "Integrations": "Integrazioni",
 "It is also copied to every backup destination that is on.": "Viene copiato anche su ogni destinazione di backup attiva.",
 "It is off the network for about a minute while {0} answers DNS. It only restarts if {1} is answering DNS. Restart the next Pi only after this one is back.": "Resta fuori rete per circa un minuto mentre {0} risponde al DNS. Si riavvia solo se {1} risponde al DNS. Riavvia il Pi successivo solo dopo che questo è tornato.",
@@ -13252,13 +15122,22 @@ const I18N_DATA = {
 "Keeps asking for": "Continua a chiedere",
 "Key": "Chiave",
 "Language": "Lingua",
+"Last call: {0}": "Ultima chiamata: {0}",
 "Last changed": "Ultima modifica",
 "Last configuration backup": "Ultimo backup della configurazione",
+"Last day": "Ultimo giorno",
 "Last gravity update": "Ultimo aggiornamento di gravity",
 "Last lookup time": "Ultimo tempo di risoluzione",
 "Last sample": "Ultima misura",
 "Last task": "Ultima attività",
+"Last try: {0}": "Ultimo tentativo: {0}",
 "Let the encrypted proxy on {0} use only {1}?": "Far usare al proxy cifrato di {0} solo {1}?",
+"Let's Encrypt certificate": "Certificato Let's Encrypt",
+"Let's Encrypt certificate for {0} installed": "certificato Let's Encrypt per {0} installato",
+"Let's Encrypt certificate, renewed by certbot": "certificato Let's Encrypt, rinnovato da certbot",
+"Let's Encrypt only issues certificates to those who accept its Subscriber Agreement": "Let's Encrypt rilascia certificati solo a chi accetta il suo Subscriber Agreement",
+"Let's Encrypt, for Pis with their own DNS name": "Let's Encrypt, per i Pi con un proprio nome DNS",
+"Lets a DNS Pair Watch elsewhere show this installation in its Central view, read only.": "Permette a un DNS Pair Watch altrove di mostrare questa installazione nella sua vista centrale, in sola lettura.",
 "Light": "Chiaro",
 "Lists and rules": "Liste e regole",
 "Lists on every Pi": "Liste su ogni Pi",
@@ -13268,8 +15147,10 @@ const I18N_DATA = {
 "Look up": "Cerca",
 "Look up a name": "Cerca un nome",
 "Looking…": "Ricerca…",
+"Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.": "Cerca i dispositivi che chiedono molti nomi dall'aspetto casuale, come fa un malware quando cerca il suo server di controllo, e lunghe serie di nomi casuali sotto un solo dominio, che è il modo in cui i dati escono tramite DNS. Antivirus, filtri di posta e CDN che lo fanno di proposito sono esclusi. Un risultato merita un'occhiata, non è un verdetto.",
 "Lookup time for a new name, {0} (ms)": "Tempo di risoluzione di un nuovo nome, {0} (ms)",
 "Machine": "Macchina",
+"Machine generated names": "Nomi generati da una macchina",
 "Maintenance": "Manutenzione",
 "Maintenance and changes": "Manutenzione e modifiche",
 "Maintenance window": "Finestra di manutenzione",
@@ -13277,11 +15158,14 @@ const I18N_DATA = {
 "Make a new certificate on the ticked Pis? Do this after their addresses change. A certificate you installed yourself is replaced, and your browser will ask you once again to accept each Pi.": "Creare un nuovo certificato sui Pi selezionati? Fallo dopo un cambio di indirizzo. Un certificato installato da te viene sostituito, e il browser chiederà di nuovo di accettare ogni Pi.",
 "Make a new metrics token": "Crea un nuovo token per le metriche",
 "Make a new metrics token on every Pi? A token made earlier stops working.": "Creare un nuovo token delle metriche su ogni Pi? Un token creato prima smette di funzionare.",
+"Make a new token for a central view on {0}? A token made earlier stops working.": "Creare un nuovo token per una vista centrale su {0}? Un token creato prima smette di funzionare.",
+"Make a token for a central view": "Crea un token per una vista centrale",
 "Make new certificates": "Crea nuovi certificati",
 "Measured": "Misurato",
 "Memory": "Memoria",
 "Memory type and speed": "Tipo e velocità della memoria",
 "Menu": "Menu",
+"Microsoft Teams": "Microsoft Teams",
 "Model": "Modello",
 "Monday": "Lunedì",
 "Month": "Mese",
@@ -13294,17 +15178,20 @@ const I18N_DATA = {
 "NOT answering": "NON risponde",
 "Name": "Nome",
 "Name it asks for": "Nome richiesto",
+"Needs a Viber bot of your own. Viber charges a monthly fee for bots made since February 2024. The Help page has the steps.": "Serve un bot Viber tuo. Viber applica un canone mensile ai bot creati da febbraio 2024. La guida mostra i passaggi.",
 "Network": "Rete",
 "Network ports": "Porte di rete",
 "New password": "Nuova password",
 "New password again": "Ripeti la nuova password",
 "No answer from the Pis.": "Nessuna risposta dai Pi.",
+"No answer.": "Nessuna risposta.",
 "No channel is switched on and saved yet.": "Nessun canale è ancora attivo e salvato.",
 "No data (off, restarting or unreachable)": "Nessun dato (spento, in riavvio o non raggiungibile)",
 "No data in this period.": "Nessun dato in questo periodo.",
 "No destinations yet. Add one below.": "Nessuna destinazione. Aggiungine una qui sotto.",
 "No device keeps hammering a blocked name in this period.": "Nessun dispositivo insiste su un nome bloccato in questo periodo.",
 "No differences.": "Nessuna differenza.",
+"No installations yet.": "Ancora nessuna installazione.",
 "No other Pi at this site is set up to answer DNS meanwhile": "Nessun altro Pi di questa sede è configurato per rispondere al DNS nel frattempo",
 "No outages or restarts in this period.": "Nessuna interruzione o riavvio in questo periodo.",
 "No query counts for this period.": "Nessun conteggio di query per questo periodo.",
@@ -13312,11 +15199,15 @@ const I18N_DATA = {
 "No tests in this period yet.": "Ancora nessun test in questo periodo.",
 "Noisy devices in this period": "Dispositivi rumorosi in questo periodo",
 "Not affiliated with or endorsed by Pi-hole LLC. Pi-hole is a registered trademark of Pi-hole LLC.": "Non affiliato né approvato da Pi-hole LLC. Pi-hole è un marchio registrato di Pi-hole LLC.",
+"Not compared: {0}. Sign in there as admin too, for example with the password given when it was installed.": "Non confrontato: {0}. Accedi anche lì come admin, per esempio con la password data all'installazione.",
 "Not on any list or rule of this Pi.": "Non è in alcuna lista o regola di questo Pi.",
+"Not saved: {0}": "Non salvato: {0}",
+"Nothing suspicious in this period.": "Niente di sospetto in questo periodo.",
 "OS": "Sistema operativo",
 "Off. Add a code from Microsoft Authenticator, or any authenticator app, to your password.": "Disattivato. Aggiungi alla password un codice di Microsoft Authenticator o di un'altra app di autenticazione.",
 "On": "Attivo",
 "On.": "Attivo.",
+"Open": "Apri",
 "Open Microsoft Authenticator, choose Add account, Other account, and scan this code. Or choose Enter code manually and type the key below it.": "Apri Microsoft Authenticator, scegli Aggiungi account, Altro account, e scansiona questo codice. Oppure scegli Immetti codice manualmente e digita la chiave sotto.",
 "Opens the Pi-hole web interface of {0}": "Apre l'interfaccia web Pi-hole di {0}",
 "Opens your computer's own terminal with ssh {0}": "Apre il terminale del tuo computer con ssh {0}",
@@ -13324,10 +15215,12 @@ const I18N_DATA = {
 "Outages, restarts and failovers in this period": "Interruzioni, riavvii e failover in questo periodo",
 "Outages, restarts and failovers in this period ({0}, DNS down {1} in total)": "Interruzioni, riavvii e failover in questo periodo ({0}, DNS giù per {1} in totale)",
 "PCIe devices": "Dispositivi PCIe",
+"PagerDuty": "PagerDuty",
 "Passphrase, at least {0} characters, keep it somewhere safe": "Passphrase, almeno {0} caratteri, conservala in un posto sicuro",
 "Password": "Password",
 "Password, empty keeps the current one": "Password, vuota mantiene quella attuale",
 "Password, to switch it off": "Password, per disattivarlo",
+"Paste a Cloudflare API token that may edit DNS of that zone": "Incolla un token API di Cloudflare che possa modificare il DNS di quella zona",
 "Peripherals": "Periferiche",
 "Pi": "Pi",
 "Pi {0}": "Pi {0}",
@@ -13339,22 +15232,29 @@ const I18N_DATA = {
 "Pi-hole upgrade": "Aggiornamento di Pi-hole",
 "Pi-hole versions": "Versioni di Pi-hole",
 "Pi-hole's blocklists were not updated for over a week": "Le liste di blocco di Pi-hole non sono state aggiornate da oltre una settimana",
+"Pis": "Pi",
 "Pis at the same site serve the same clients and cover for each other: a task that interrupts DNS on one Pi only starts while another Pi of its site answers. Give each place its own site, for example Home and Office.": "I Pi della stessa sede servono gli stessi dispositivi e si sostituiscono a vicenda: un'attività che interrompe il DNS su un Pi parte solo mentre un altro Pi della sede risponde. Dai a ogni luogo la propria sede, per esempio Casa e Ufficio.",
 "Port": "Porta",
+"Possible DNS tunnelling": "Possibile tunneling DNS",
 "Power and cooling": "Alimentazione e raffreddamento",
 "Power draw now": "Assorbimento ora",
 "Power source": "Fonte di alimentazione",
+"Problems": "Problemi",
 "Processor": "Processore",
 "Protocol": "Protocollo",
 "Proxy servers": "Server proxy",
 "Proxy servers change": "Modifica dei server proxy",
 "Public DNS services seen from your line, encrypted (what the Pis use)": "Servizi DNS pubblici visti dalla tua linea, cifrati (quelli usati dai Pi)",
 "Public DNS services seen from your line, ordinary DNS on port {0} (for comparison)": "Servizi DNS pubblici visti dalla tua linea, DNS ordinario sulla porta {0} (per confronto)",
+"Publish every Pi to Home Assistant": "Pubblica ogni Pi in Home Assistant",
+"Pushover": "Pushover",
 "QR code for your authenticator app": "Codice QR per la tua app di autenticazione",
 "Queries": "Query",
+"Queries a day": "Query al giorno",
 "Queries over time": "Query nel tempo",
 "Queries, {0}": "Query, {0}",
 "Quiet period between alerts of the same kind, minutes": "Pausa tra avvisi dello stesso tipo, minuti",
+"Read the Subscriber Agreement": "Leggi il Subscriber Agreement",
 "Reading the settings of every Pi…": "Lettura delle impostazioni di ogni Pi…",
 "Reading…": "Lettura…",
 "Receiver, for example Wazuh, Splunk or Graylog": "Ricevitore, per esempio Wazuh, Splunk o Graylog",
@@ -13397,11 +15297,13 @@ const I18N_DATA = {
 "SSH user, for the Terminal button": "Utente SSH, per il pulsante Terminale",
 "Saturday": "Sabato",
 "Save": "Salva",
+"Save on this Pi": "Salva su questo Pi",
 "Save settings": "Salva impostazioni",
 "Save to": "Salva su",
 "Save to every Pi": "Salva su ogni Pi",
 "Saved": "Salvato",
 "Saved on every Pi, so the same users work everywhere. Viewers see the dashboard, operators also run tasks, admins also change settings and users and read the audit trail. Five wrong passwords lock a user for 15 minutes.": "Salvato su ogni Pi, così gli stessi utenti valgono ovunque. I lettori vedono il pannello, gli operatori eseguono anche le attività, gli admin cambiano anche impostazioni e utenti e leggono il registro di audit. Cinque password errate bloccano un utente per 15 minuti.",
+"Saved on {0}.": "Salvato su {0}.",
 "Saving needs an admin. Save to every Pi so they all show the same dashboard.": "Il salvataggio richiede un admin. Salva su ogni Pi perché mostrino tutti lo stesso pannello.",
 "Saving…": "Salvataggio…",
 "Scrape": "Raccogli",
@@ -13410,6 +15312,7 @@ const I18N_DATA = {
 "Send a summary every Monday morning, each Pi about itself": "Invia un riepilogo ogni lunedì mattina, ogni Pi su sé stesso",
 "Send a test": "Invia un test",
 "Send alerts": "Invia avvisi",
+"Send alerts over MQTT too": "Invia gli avvisi anche via MQTT",
 "Send every audit entry by syslog (RFC {0})": "Invia ogni voce di audit via syslog (RFC {0})",
 "Sending a test from {0}…": "Invio di un test da {0}…",
 "Server": "Server",
@@ -13432,6 +15335,7 @@ const I18N_DATA = {
 "Sign in as admin to make new certificates.": "Accedi come admin per creare nuovi certificati.",
 "Sign in as admin to save the settings.": "Accedi come admin per salvare le impostazioni.",
 "Sign in to continue on {0}.": "Accedi per continuare su {0}.",
+"Sign in to start {0} on {1}. It starts as soon as you are signed in.": "Accedi per avviare {0} su {1}. Parte appena hai effettuato l'accesso.",
 "Sign out": "Esci",
 "Sign out and in again so you are signed in on the new Pi too, then save once more.": "Esci e accedi di nuovo, così hai accesso anche al nuovo Pi, poi salva ancora una volta.",
 "Signed in as": "Accesso come",
@@ -13442,13 +15346,18 @@ const I18N_DATA = {
 "Signs you in on every Pi for {0} hours. After the update from the shared PIN, sign in as admin with the old PIN and choose a password.": "Ti collega a ogni Pi per {0} ore. Dopo l'aggiornamento dal PIN condiviso, accedi come admin con il vecchio PIN e scegli una password.",
 "Site": "Sede",
 "Sites and failover": "Sedi e failover",
+"Skip to the dashboard": "Vai alla panoramica",
+"Slack": "Slack",
 "Start, local time of the Pis": "Inizio, ora locale dei Pi",
 "Status": "Stato",
+"Stop looking at names under {0} on every Pi?": "Smettere di esaminare i nomi sotto {0} su ogni Pi?",
 "Storage health": "Stato dell'archiviazione",
 "Sunday": "Domenica",
+"Suspicious traffic in this period": "Traffico sospetto in questo periodo",
 "Switch off": "Disattiva",
 "Switch off two factor sign in for {0} on every Pi? Do this when they lost their phone and their recovery codes. They can set it up again after signing in.": "Disattivare l'accesso a due fattori per {0} su ogni Pi? Fallo se ha perso telefono e codici di recupero. Potrà configurarlo di nuovo dopo l'accesso.",
 "Switch on": "Attiva",
+"Switch on HTTPS in Settings first.": "Attiva prima HTTPS in Impostazioni.",
 "Sync now": "Sincronizza ora",
 "Sync tool (nebula-sync)": "Strumento di sincronizzazione (nebula-sync)",
 "Sync with nebula-sync": "Sincronizzazione con nebula-sync",
@@ -13465,21 +15374,26 @@ const I18N_DATA = {
 "Terminal": "Terminale",
 "Test from {0}": "Prova da {0}",
 "Test the backup destination {0} from {1}?\n\nA small test file is copied there, checked and removed again.": "Provare la destinazione di backup {0} da {1}?\n\nUn piccolo file di prova viene copiato, verificato e rimosso.",
+"Test the broker": "Prova il broker",
 "That code is not right, wait for the next one": "Il codice non è corretto, attendi il prossimo",
 "That file is not a settings file.": "Questo file non è un file di impostazioni.",
 "That is not a name like example.com": "Non è un nome come example.com",
 "That version compared with now": "Quella versione confrontata con ora",
 "The Help page shows how to set up a NAS share, rsync and a cloud remote such as SharePoint.": "La guida mostra come configurare una condivisione NAS, rsync e un remote cloud come SharePoint.",
 "The Pi refused the request.": "Il Pi ha rifiutato la richiesta.",
+"The Pis do not hold the same users, passwords and two factor settings.": "I Pi non hanno gli stessi utenti, password e impostazioni a due fattori.",
 "The Pis have different settings. These are the settings of the Pi this page came from. Saving to all of them makes them the same.": "I Pi hanno impostazioni diverse. Queste sono quelle del Pi da cui proviene la pagina. Salvare su tutti le rende uguali.",
 "The Pis have different users. Saving a user writes it to all of them.": "I Pi hanno utenti diversi. Salvare un utente lo scrive su tutti.",
 "The SSD or SD card shows wear or errors": "L'SSD o la scheda SD mostra usura o errori",
 "The address your router hands out as DNS server and that moves to the other Pi when one fails. The dashboard shows which Pi holds it.": "L'indirizzo che il router distribuisce come server DNS e che passa all'altro Pi quando uno si guasta. Il pannello mostra quale Pi lo detiene.",
 "The alarm temperature must be higher than the warning.": "La temperatura di allarme deve essere più alta dell'avviso.",
+"The broker accepted {0}.": "Il broker ha accettato {0}.",
 "The current password is wrong": "La password attuale è errata",
 "The dashboard restarts with the new connection settings. This page moves to {0} in 10 seconds.": "Il pannello si riavvia con le nuove impostazioni di connessione. Questa pagina passa a {0} tra 10 secondi.",
 "The details are not available yet. They arrive with the next reading of every Pi, at most 5 minutes after the update.": "I dettagli non sono ancora disponibili. Arrivano con la prossima lettura di ogni Pi, al massimo 5 minuti dopo l'aggiornamento.",
+"The email address does not look right": "L'indirizzo email non sembra corretto",
 "The maintenance window finished, failed or was skipped": "La finestra di manutenzione è terminata, fallita o saltata",
+"The service there warns you when the calls stop, which also covers a power cut or a dead line, where the Pis cannot send anything themselves.": "Il servizio ti avvisa quando le chiamate si fermano, il che copre anche un blackout o una linea morta, quando i Pi non possono inviare nulla da soli.",
 "The shared address is the one your router hands out as DNS server and that moves to another Pi of the site when one fails. The dashboard shows which Pi holds it.": "L'indirizzo condiviso è quello che il router distribuisce come server DNS e che passa a un altro Pi della sede quando uno si guasta. Il pannello mostra quale Pi lo detiene.",
 "The shared address moves to another Pi": "L'indirizzo condiviso passa a un altro Pi",
 "The test uses the settings saved on {0}, so save first.": "Il test usa le impostazioni salvate su {0}, quindi salva prima.",
@@ -13492,12 +15406,17 @@ const I18N_DATA = {
 "Throttling now": "Limitazione ora",
 "Thursday": "Giovedì",
 "Tick at least one Pi that has an address.": "Seleziona almeno un Pi con un indirizzo.",
+"Tick the Subscriber Agreement first.": "Spunta prima il Subscriber Agreement.",
 "Time": "Ora",
 "To, several separated by commas": "A, più indirizzi separati da virgole",
+"Token": "Token",
 "Too many wrong attempts, try again in 15 minutes": "Troppi tentativi errati, riprova tra 15 minuti",
 "Took over the shared address {0}": "Ha preso l'indirizzo condiviso {0}",
 "Top blocked domains": "Domini più bloccati",
+"Topic for the Pis": "Topic per i Pi",
 "Topic, hard to guess": "Argomento, difficile da indovinare",
+"Try the test service first, its certificates are not trusted by browsers": "Prova prima il servizio di test, i suoi certificati non sono considerati affidabili dai browser",
+"Trying the broker…": "Prova del broker…",
 "Tuesday": "Martedì",
 "Two factor": "Due fattori",
 "Two factor sign in": "Accesso a due fattori",
@@ -13520,19 +15439,35 @@ const I18N_DATA = {
 "Updating…": "Aggiornamento…",
 "Upgrade Pi-hole": "Aggiorna Pi-hole",
 "Upgrade Pi-hole on {0} now?": "Aggiornare Pi-hole su {0} ora?",
+"Use Discord": "Usa Discord",
+"Use Gotify": "Usa Gotify",
 "Use HTTPS (encrypted)": "Usa HTTPS (cifrato)",
+"Use PagerDuty": "Usa PagerDuty",
+"Use Pushover": "Usa Pushover",
+"Use Slack": "Usa Slack",
+"Use TLS": "Usa TLS",
+"Use Teams": "Usa Teams",
 "Use Telegram": "Usa Telegram",
+"Use Viber": "Usa Viber",
 "Use WhatsApp": "Usa WhatsApp",
+"Use a webhook": "Usa un webhook",
 "Use email": "Usa email",
 "Use ntfy": "Usa ntfy",
 "User": "Utente",
+"User key": "Chiave utente",
 "User name": "Nome utente",
 "Users": "Utenti",
+"Users that only exist there are removed, and those users are signed out.": "Gli utenti che esistono solo lì vengono rimossi e disconnessi.",
+"Uses the broker set under Integrations. Each alert arrives on dnspairwatch/<Pi>/alert for your automations and fills the Last alert sensor.": "Usa il broker impostato in Integrazioni. Ogni avviso arriva su dnspairwatch/<Pi>/alert per le tue automazioni e riempie il sensore Ultimo avviso.",
 "Version {0}, {1}": "Versione {0}, {1}",
+"Viber": "Viber",
 "Warning, shown red and bold from": "Avviso, in rosso e grassetto da",
+"Watch the homes of your family or the offices you look after from one place. On each of them, sign in as admin, open Integrations and make a token for a central view. Then add its address and that token here. This Pi asks each one every two minutes, so your browser never needs to reach them, and alerts you when one cannot be reached or a Pi there stops answering DNS. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, not over the open internet.": "Osserva da un unico posto le case della tua famiglia o gli uffici che segui. Su ognuno accedi come admin, apri Integrazioni e crea un token per una vista centrale. Poi aggiungi qui il suo indirizzo e quel token. Questo Pi chiede a ognuno ogni due minuti, quindi il tuo browser non deve mai raggiungerli, e ti avvisa quando uno non è raggiungibile o un Pi lì smette di rispondere al DNS. Raggiungi le installazioni altrove tramite una VPN come WireGuard o Tailscale, non dall'internet aperto.",
+"Webhook, for anything else": "Webhook, per tutto il resto",
 "Wednesday": "Mercoledì",
 "What": "Cosa",
 "What differs between the Pis": "Cosa differisce tra i Pi",
+"What it does": "Cosa fa",
 "What to do": "Cosa fare",
 "What usually causes it": "Cosa lo causa di solito",
 "What, after a configuration backup": "Cosa, dopo un backup della configurazione",
@@ -13540,9 +15475,12 @@ const I18N_DATA = {
 "When": "Quando",
 "When to send": "Quando inviare",
 "Wi-Fi": "Wi-Fi",
+"Workflows webhook address": "Indirizzo del webhook di Workflows",
 "Working it out…": "Calcolo in corso…",
 "Wrong user name or password": "Nome utente o password errati",
+"You signed in with the old shared PIN, choose a proper password under My account.": "Hai effettuato l'accesso con il vecchio PIN condiviso, scegli una password vera in Il mio account.",
 "You signed in with the old shared PIN. Choose a proper password now, at least 8 characters.": "Hai effettuato l'accesso con il vecchio PIN condiviso. Scegli ora una vera password di almeno 8 caratteri.",
+"Your Viber user id, from the bot": "Il tuo id utente Viber, dal bot",
 "Your browser will ask you once per Pi to accept its certificate.": "Il browser chiederà una volta per Pi di accettarne il certificato.",
 "Your number with country code": "Il tuo numero con prefisso internazionale",
 "Your password changed. Sign in with the new one.": "La password è cambiata. Accedi con quella nuova.",
@@ -13568,6 +15506,7 @@ const I18N_DATA = {
 "another machine (rsync over ssh)": "altra macchina (rsync via ssh)",
 "answering": "risponde",
 "applied {0}": "applicato {0}",
+"apt could not update the package, see {0}": "apt non ha potuto aggiornare il pacchetto, vedi {0}",
 "backup destinations": "destinazioni dei backup",
 "block list": "lista di blocco",
 "block regex": "regex di blocco",
@@ -13575,10 +15514,13 @@ const I18N_DATA = {
 "blocked": "bloccato",
 "blocklist sizes differ until the next gravity run": "le dimensioni delle liste differiscono fino al prossimo gravity",
 "blocklists": "liste di blocco",
+"cannot be reached: {0}": "non raggiungibile: {0}",
 "cannot reach": "non raggiungibile",
+"certbot could not get a certificate for {0}, see {1}": "certbot non ha potuto ottenere un certificato per {0}, vedi {1}",
 "certificate from its own CA": "certificato della propria autorità",
 "changed": "modificato",
 "cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)": "cloud (rclone: SharePoint, OneDrive, Google Drive, S{0}…)",
+"copied": "copiato",
 "copied {0}": "copiato {0}",
 "counting…": "conteggio…",
 "crash reports retried after the block, often Home Assistant diagnostics or an app's crash reporting": "rapporti di arresto riprovati dopo il blocco, spesso la diagnostica di Home Assistant o i rapporti di un'app",
@@ -13731,6 +15673,7 @@ const I18N_DATA = {
 "ssh port": "porta ssh",
 "ssh user on that machine": "utente ssh su quella macchina",
 "standing by": "in attesa",
+"started, follow it on its card": "avviato, seguilo sulla sua scheda",
 "still the old PIN": "ancora il vecchio PIN",
 "switch off Private Relay for this Wi-Fi on the iPhone or Mac, or ignore it": "disattiva il Relay privato per questa Wi-Fi su iPhone o Mac, oppure ignoralo",
 "synced {0}": "sincronizzato {0}",
@@ -13744,6 +15687,7 @@ const I18N_DATA = {
 "the code does not match, check the time on your phone and try the next code": "il codice non corrisponde, controlla l'ora del telefono e prova il codice successivo",
 "the device looking for an encrypted DNS server on your network (DDR), blocked on purpose": "il dispositivo cerca un server DNS cifrato nella rete (DDR), bloccato di proposito",
 "the line was changed, removed or put in": "la riga è stata modificata, rimossa o inserita",
+"the list has no admin": "l'elenco non ha un admin",
 "the port, not the drive, sets this limit": "è la porta, non l'unità, a fissare questo limite",
 "this Pi cannot read the query database yet, run the installer once more": "questo Pi non riesce ancora a leggere il database delle query, esegui di nuovo l'installer",
 "this page is version {0}, update this Pi": "questa pagina è la versione {0}, aggiorna questo Pi",
@@ -13759,6 +15703,7 @@ const I18N_DATA = {
 "up {0}": "attivo da {0}",
 "update available": "aggiornamento disponibile",
 "update available, dated {0}": "aggiornamento disponibile, del {0}",
+"updated through apt from version {0} to {1}": "aggiornato tramite apt dalla versione {0} alla {1}",
 "updating since {0}": "in aggiornamento dalle {0}",
 "upgrade available": "aggiornamento disponibile",
 "valid until {0}": "valido fino al {0}",
@@ -13767,9 +15712,11 @@ const I18N_DATA = {
 "viewer": "lettore",
 "waiting for another Pi at this site to finish": "in attesa che un altro Pi di questa sede finisca",
 "waiting for every Pi": "in attesa di ogni Pi",
+"watch again": "osserva di nuovo",
 "what is new": "novità",
 "with the metrics token as a Bearer token": "con il token delle metriche come token Bearer",
 "you are a viewer, an operator or admin can run these": "sei un lettore, un operatore o un admin può eseguirle",
+"you would lose your own admin access on this Pi": "perderesti il tuo accesso admin su questo Pi",
 "your own certificate": "il tuo certificato",
 "your own setup": "la tua configurazione",
 "{0} ({1} ago)": "{0} ({1} fa)",
@@ -13783,20 +15730,28 @@ const I18N_DATA = {
 "{0} average {1} ms,": "{0} media {1} ms,",
 "{0} days powered on": "{0} giorni acceso",
 "{0} differ": "{0} differiscono",
+"{0} different names under {1}, {2} characters on average": "{0} nomi diversi sotto {1}, {2} caratteri in media",
+"{0} different names under {1}, {2} characters on average, {3}% asking for TXT records": "{0} nomi diversi sotto {1}, {2} caratteri in media, {3}% chiedono record TXT",
 "{0} downloads the latest release from GitHub and installs it, keeping your settings, users, audit trail and history. It installs only a release signed with the DNS Pair Watch release key. DNS is not affected. Update the other Pis afterwards too.": "{0} scarica l'ultima versione da GitHub e la installa, mantenendo impostazioni, utenti, registro di audit e cronologia. Installa solo una versione firmata con la chiave di DNS Pair Watch. Il DNS non ne risente. Aggiorna poi anche gli altri Pi.",
 "{0} entries, none changed, removed or put in. Last hash {1}": "{0} voci, nessuna modificata, rimossa o inserita. Ultimo hash {1}",
+"{0} has no DNS name yet. Give it one under Settings and save first.": "{0} non ha ancora un nome DNS. Prima dagliene uno in Impostazioni e salva.",
 "{0} holds {1}": "{0} detiene {1}",
 "{0} in {1} outages, longest {2}, mean time to recover {3}": "{0} in {1} interruzioni, la più lunga {2}, tempo medio di ripristino {3}",
 "{0} is not an IP address like 192.168.1.10 or fd00::10.": "{0} non è un indirizzo IP come 192.168.1.10 o fd00::10.",
 "{0} latest {1}, average {2}, highest {3}": "{0} ultimo {1}, media {2}, massimo {3}",
 "{0} match": "{0} coincidono",
 "{0} media errors": "{0} errori del supporto",
+"{0} on {1} was not started.": "{0} su {1} non è stato avviato.",
 "{0} power cuts while running": "{0} interruzioni di corrente durante il funzionamento",
 "{0} queries, {1} blocked": "{0} query, {1} bloccate",
 "{0} queries, {1} blocked ({2}%)": "{0} query, {1} bloccate ({2}%)",
 "{0} queries, {1} blocked ({2}%), per day, all Pis together": "{0} query, {1} bloccate ({2}%), al giorno, tutti i Pi insieme",
 "{0} queries, {1} blocked ({2}%), per hour, all Pis together": "{0} query, {1} bloccate ({2}%), all'ora, tutti i Pi insieme",
+"{0} random looking names, {1} of which do not exist": "{0} nomi dall'aspetto casuale, {1} dei quali non esistono",
 "{0} recovery codes left.": "{0} codici di recupero rimasti.",
+"{0} started on {1}. Follow it on its card.": "{0} avviato su {1}. Seguilo sulla sua scheda.",
+"{0} started on {1}. Follow it on its card. {2}": "{0} avviato su {1}. Seguilo sulla sua scheda. {2}",
+"{0} suspicious": "{0} sospetti",
 "{0} to {1}": "dal {0} al {1}",
 "{0} waiting": "{0} in attesa",
 "{0} warning": "{0} avviso",
@@ -13825,7 +15780,7 @@ const I18N_DATA = {
 // screen is matched against the list above, exactly or as a template where {0}, {1} stand for names, times and
 // numbers. Anything not in the list stays in English. Dates and numbers follow the chosen language.
 (function () {
-  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT", es: "es-ES" };
+  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT", es: "es-ES", el: "el-GR" };
   let lang = "en", exact = new Map(), temps = [];
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   function compile() {
@@ -13909,7 +15864,7 @@ const I18N_DATA = {
   window.confirm = m => oc(trMsg(m));
   window.alert = m => oa(trMsg(m));
   window.prompt = (m, d) => op(trMsg(m), d);
-  const UNITS = {"de": {"d": "T"}, "fr": {"d": "j"}, "it": {"d": "g"}, "es": {"d": "d"}};
+  const UNITS = {"de": {"d": "T"}, "fr": {"d": "j"}, "it": {"d": "g"}, "es": {"d": "d"}, "el": {"d": "\u03b7\u03bc"}};
   window.DPW_I18N = {
     set(l) {
       lang = I18N_DATA[l] ? l : "en";
@@ -14944,7 +16899,7 @@ x7aTzdi2/UO43NL//WRwcCtL0Rt3MsbekCMghNylS/BezVYSJODodeKtd3ei5WyrEjdifexic3Um
 3V0q2MGQpIQtUl9euoaq37r6b6hVBI7hvwPIodWUYjAWM7AGRQ5uF34U9TnbGukv6He0HxZ3NXFd
 ul2/MiAupwUiuLC96X+6E9fzfwDY87P3qD+JhwAAAABJRU5ErkJggg==
 DPW_B64
-echo '{"version": "32", "date": "2026-12-13"}' > "$D/www/version.json"
+echo '{"version": "33", "date": "2026-12-14"}' > "$D/www/version.json"
 chmod 644 "$D/www/"*
 
 # settings: asked the first time, kept on later runs, and changed by any DPW_ option given

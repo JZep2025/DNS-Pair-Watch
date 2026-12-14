@@ -6,7 +6,7 @@
   try { t = localStorage.getItem("dpw-theme") || "system"; lang = localStorage.getItem("dpw-lang"); } catch (e) {}
   if (t !== "system") document.documentElement.setAttribute("data-theme", t);
   // opened from the dashboard in another language: go to the help in that language
-  const page = { en: "help.html", de: "help.de.html", fr: "help.fr.html", it: "help.it.html", es: "help.es.html" };
+  const page = { en: "help.html", de: "help.de.html", fr: "help.fr.html", it: "help.it.html", es: "help.es.html", el: "help.el.html" };
   const here = location.pathname.split("/").pop() || "help.html";
   if (lang && page[lang] && page[lang] !== here && here === "help.html" && !/[?&]stay/.test(location.search) &&
       [...$("lang").options].some(o => o.value === page[lang])) {

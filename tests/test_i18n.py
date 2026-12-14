@@ -12,6 +12,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "i18n"))
 from strings import S  # noqa: E402
 from es import ES  # noqa: E402
+from el import EL  # noqa: E402
 
 PH = re.compile(r"\{\d\}")
 
@@ -37,6 +38,17 @@ class Texts(unittest.TestCase):
             self.assertNotIn("\u2014", es)
             self.assertNotIn(";", es)
 
+    def test_greek_complete(self):
+        english = {r[0] for r in S}
+        self.assertEqual(sorted(english - set(EL)), [])
+        self.assertEqual(sorted(set(EL) - english), [])
+        for en, el in EL.items():
+            self.assertEqual(sorted(PH.findall(el)), sorted(PH.findall(en)), el)
+            self.assertNotIn("\u2014", el)
+            self.assertNotIn(";", el, "Greek writes its question mark as U+037E")
+            if en.rstrip().endswith("?") and len(en) > 3:
+                self.assertTrue(el.rstrip().endswith("\u037e"), el)
+
     def test_placeholders_kept(self):
         for row in S:
             want = sorted(PH.findall(row[0]))
@@ -57,6 +69,7 @@ class Texts(unittest.TestCase):
             self.assertEqual(data["fr"][row[0]], row[2])
             self.assertEqual(data["it"][row[0]], row[3])
             self.assertEqual(data["es"][row[0]], ES[row[0]])
+            self.assertEqual(data["el"][row[0]], EL[row[0]])
 
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_engine(self):
@@ -69,7 +82,7 @@ global.document = {documentElement: {}, body: {}, createTreeWalker: () => ({next
 document.body.querySelectorAll = () => [];
 require("fs"); eval(require("fs").readFileSync(process.argv[1], "utf8"));
 const out = {};
-for (const l of ["de", "fr", "it", "es", "en"]) {
+for (const l of ["de", "fr", "it", "es", "el", "en"]) {
   window.DPW_I18N.set(l);
   out[l] = ["Sign in", "Restart pi-hole now?", "blocklists, groups match", "Queries, last 24 hours",
             "Upgrade Pi-hole on pi-hole now?\\n\\nIts DNS stops for a minute or two while pi-backup answers. It only starts if pi-backup is answering DNS. Upgrade the next Pi only after this one shows done.",
@@ -91,6 +104,9 @@ console.log(JSON.stringify(out));
         self.assertEqual(o["en"][0], "Sign in")
         self.assertEqual((o["de_loc"], o["fr_loc"], o["it_loc"], o["en_loc"]), ("de-DE", "fr-FR", "it-IT", "en-GB"))
         self.assertEqual(o["es_loc"], "es-ES")
+        self.assertEqual(o["el"][0], "Σύνδεση")
+        self.assertEqual(o["el"][1], "Επανεκκίνηση του pi-hole τώρα\u037e")
+        self.assertEqual(o["el_loc"], "el-GR")
 
 
 if __name__ == "__main__":

@@ -49,9 +49,12 @@ TOK=$(curl -fsS -X POST -H 'Content-Type: application/json' -d "{\"user\":\"admi
 check "sign in" test -n "$TOK"
 A="Authorization: Bearer $TOK"
 for i in 1 2 3 4 5; do dig +time=2 @127.0.0.1 "e2e$i.example.com" >/dev/null 2>&1; done
-sleep 65   # Pi-hole writes its queries to the database once a minute
-now=$(date +%s)
-check "live query counts are read from Pi-hole's database" sh -c "curl -fsS '$URL/api/stats?from=$((now - 3600))&to=$now' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get(\"total\", 0) > 0, d'"
+# Pi-hole writes its queries to the database about once a minute, so wait up to three minutes for them
+for _ in $(seq 1 18); do
+  sleep 10; now=$(date +%s)
+  curl -fsS "$URL/api/stats?from=$((now - 3600))&to=$((now + 60))&t=$now" | python3 -c 'import json,sys; sys.exit(0 if json.load(sys.stdin).get("total", 0) > 0 else 1)' 2>/dev/null && break
+done
+check "live query counts are read from Pi-hole's database" sh -c "curl -fsS '$URL/api/stats?from=$((now - 3600))&to=$((now + 60))&t=x' | python3 -c 'import json,sys; d=json.load(sys.stdin); assert d.get(\"total\", 0) > 0, d'"
 curl -fsS "$URL/api/lookup?name=$DOM" -H "$A" > /tmp/lookup1.json; cat /tmp/lookup1.json; echo
 check "lookup: blocked" python3 -c 'import json; d=json.load(open("/tmp/lookup1.json")); assert d["blocked"], d'
 check "lookup: the blocklist that holds it" sh -c "python3 -c 'import json; d=json.load(open(\"/tmp/lookup1.json\")); assert d[\"lists\"] and d[\"lists\"][0][\"kind\"] == \"block\"'"

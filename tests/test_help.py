@@ -8,7 +8,7 @@ import unittest
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 HELP = os.path.join(ROOT, "help")
-LANGS = ["en", "de", "fr", "it", "es"]
+LANGS = ["en", "de", "fr", "it", "es", "el"]
 
 
 def src(lang):
@@ -53,8 +53,8 @@ class Help(unittest.TestCase):
 
     def test_pages_are_current(self):
         out = subprocess.run([sys.executable, os.path.join(HELP, "build_help.py")], capture_output=True, text=True, check=True).stdout
-        self.assertEqual(out.count("help "), 5, out)
-        for lang, name in zip(LANGS, ["help.html", "help.de.html", "help.fr.html", "help.it.html", "help.es.html"]):
+        self.assertEqual(out.count("help "), 6, out)
+        for lang, name in zip(LANGS, ["help.html", "help.de.html", "help.fr.html", "help.it.html", "help.es.html", "help.el.html"]):
             page = open(os.path.join(ROOT, "src", "www", name), encoding="utf-8").read()
             self.assertIn(f'<html lang="{lang}">', page)
             self.assertNotIn("<script>", page, "no inline script, the page loads help.js")

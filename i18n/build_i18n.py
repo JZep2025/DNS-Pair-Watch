@@ -9,20 +9,22 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 from strings import S, UNITS  # noqa: E402
 from es import ES  # noqa: E402
+from el import EL  # noqa: E402
 
-data = {lang: {} for lang in ("de", "fr", "it", "es")}
+data = {lang: {} for lang in ("de", "fr", "it", "es", "el")}
 for row in S:
     en, de, fr, it = row
     for lang, t in zip(("de", "fr", "it"), (de, fr, it)):
         data[lang][en] = t
     data["es"][en] = ES[en]
+    data["el"][en] = EL[en]
 
 ENGINE = r"""
 // The page is written in English. This engine shows it in German, French or Italian: every text the page puts on
 // screen is matched against the list above, exactly or as a template where {0}, {1} stand for names, times and
 // numbers. Anything not in the list stays in English. Dates and numbers follow the chosen language.
 (function () {
-  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT", es: "es-ES" };
+  const LOCALES = { en: "en-GB", de: "de-DE", fr: "fr-FR", it: "it-IT", es: "es-ES", el: "el-GR" };
   let lang = "en", exact = new Map(), temps = [];
   const esc = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   function compile() {

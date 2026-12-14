@@ -1,5 +1,21 @@
 # Changes
 
+## Version 33, 14 December 2026
+
+* Fixed: pressing a task button such as **Install system updates** while not signed in opened the sign in, then the password panel, and gave no sign that the task had started. Sign in now says which task waits, the task starts right after it, and a message at the top confirms it.
+* **Greek.** The dashboard and a complete help page in Greek. Every language now has its own help page.
+* **The same users on every Pi.** The Users panel compares a fingerprint of the users on every Pi and copies users, passwords, roles and two factor sign in to Pis that differ, such as a new or replaced Pi.
+* **Home Assistant over MQTT.** Each Pi appears as a device with its sensors through MQTT discovery, and alerts can arrive on an MQTT topic. No library to install.
+* **More alert channels:** Viber, Slack, Microsoft Teams, Discord, Gotify, Pushover, PagerDuty (incidents open and resolve), any webhook, and Home Assistant.
+* **Heartbeat** to healthchecks.io or an Uptime Kuma push monitor while DNS answers.
+* **Suspicious traffic.** Devices that ask for many random names that do not exist, or send long streams of random names under one domain, are listed and can raise an alert. Known antivirus, mail filter and CDN lookups are left out, and admins can ignore a domain.
+* **Central view** of several installations, with read only tokens, certificates pinned on first contact, and an alert when one cannot be reached.
+* **Let's Encrypt** certificates for Pis reached under a DNS name of their own, through Cloudflare DNS and certbot, with renewal alerts. The Pis then reach each other by those names.
+* **Debian package and signed apt repository.** The package carries exactly the signed installer, and the Update dashboard button uses apt when installed that way. A workflow publishes the repository when a release is published.
+* **Accessibility.** WCAG 2.1 and 2.2 level AA: darker text colours in the light theme, labelled date fields, focus rings, a skip link, keyboard folding on phones, chart descriptions, reduced motion, and an axe-core check of the dashboard and every help page in CI.
+* A ready Grafana dashboard and Prometheus alert rules in `contrib/`.
+* Minimum and recommended hardware in the README and in every help page.
+
 ## Version 32, 13 December 2026
 
 * Fixed: **Upgrade Pi-hole** has failed every time since version 16, and allowing or blocking a name failed in version 31, because the time limit around Pi-hole's command could not start it. Both work now. Found by the new install test.
