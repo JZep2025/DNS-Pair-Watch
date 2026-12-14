@@ -917,7 +917,7 @@ DEFAULT_ALERTS = {
         "webhook": {"on": False, "url": "", "token": ""},
         "mqtt": {"on": False},
     },
-    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True},
+    "events": {"dns": True, "peer": True, "vip": True, "hot": True, "sync": True, "storage": True, "maint": True, "cert": True, "gravity": True, "threat": True, "fleet": True},
     "summary": False,
 }
 SECRETS = {("ntfy", "token"), ("telegram", "token"), ("email", "password"), ("whatsapp", "apikey"), ("viber", "token"), ("slack", "url"), ("teams", "url"),
@@ -1237,6 +1237,15 @@ def evaluate(name, rows, info, cfg, peer, now=None):
         events.append(("maint", f"{name}: the maintenance window {mt['state']}. {mt.get('note', '')}", mt["finished"]))
     if mt.get("state") == "done" and mt.get("finished") and now - mt["finished"] < 3600:
         events.append(("maint", f"{name}: maintenance done. " + ", ".join(f"{s_['task']} {s_['result']}" for s_ in mt.get("steps", [])), f"ok{mt['finished']}"))
+    if info.get("fleet"):
+        import dpw_fleet
+        for k, v in dpw_fleet.problems(info["fleet"]).items():
+            cond[k] = v
+    for t in info.get("threats") or []:
+        what = ("asks for many random looking names, as malware does when it searches for its control server" if t.get("kind") == "generated"
+                else f"sends a stream of long, random names to {t.get('domain')}, which looks like data leaving through DNS")
+        events.append(("threat", f"{name}: the device {t.get('name')} ({t.get('ip')}) {what}. {t.get('why', '')}. "
+                                 f"Examples: {', '.join((t.get('examples') or [])[:2])}", f"{t.get('kind')}:{t.get('ip')}:{t.get('domain')}"))
     sd = info.get("sd_health") or {}
     if isinstance(sd.get("errors"), int) and sd["errors"] > 0:
         events.append(("storage", f"{name}: the SD card logged {sd['errors']} errors since the last restart", f"sd{sd['errors']}"))
@@ -2937,6 +2946,334 @@ def alert(title, text, urgent, key=""):
     finally:
         c.close()
 DPW_MQTT_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_threat.py <<'DPW_THREAT_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""Suspicious DNS traffic, read from Pi-hole's own query database.
+
+Two patterns are looked for, both per device:
+
+* machine generated names: malware that cannot hard code its control server tries many random looking
+  names a day (a domain generation algorithm), most of which do not exist, so they come back NXDOMAIN;
+* tunnelling: data carried out inside DNS questions, seen as a stream of long, random, ever different
+  names under one domain, often asking for TXT records.
+
+Both can be innocent: antivirus products and mail filters look things up with hashes in the name, CDNs use
+random looking host names. Those known cases are left out, and anything else can be ignored from the page.
+The aim is a short list worth a look, never a verdict."""
+import json
+import math
+import os
+import re
+import sqlite3
+from collections import Counter, defaultdict
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+IGNORE = os.path.join(BASE, "conf", "threat_ignore.json")
+
+# second level labels under these suffixes, so example.co.uk counts as one domain
+TWO_PART = {"co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au", "co.nz", "co.jp", "com.br", "com.cn", "com.gr",
+            "gov.gr", "edu.gr", "org.gr", "co.za", "com.tr", "com.mx", "co.in", "com.sg", "com.hk", "co.kr", "com.tw", "co.il"}
+# known to look random on purpose: reputation lookups, CDNs, telemetry, reverse lookups
+KNOWN = ("in-addr.arpa", "ip6.arpa", "googlevideo.com", "gvt1.com", "gvt2.com", "1e100.net", "akamaiedge.net", "akamaihd.net",
+         "akadns.net", "edgekey.net", "edgesuite.net", "cloudfront.net", "amazonaws.com", "azureedge.net", "azurefd.net",
+         "trafficmanager.net", "msedge.net", "apple-dns.net", "aaplimg.com", "icloud.com", "cdn77.org", "fastly.net",
+         "sophosxl.net", "sophosxl.com", "mcafee.com", "avts.mcafee.com", "e5.sk", "eset.com", "kaspersky.com", "avast.com",
+         "trendmicro.com", "bitdefender.net", "spamhaus.org", "spamhaus.net", "surbl.org", "uribl.com", "barracudacentral.org",
+         "dnswl.org", "mailspike.net", "senderscore.com", "spamcop.net", "abuseat.org", "sorbs.net", "dnsbl.info",
+         "cymru.com", "team-cymru.org", "local", "lan", "home.arpa", "internal", "plex.direct", "tailscale.net", "ts.net",
+         "duckdns.org", "nip.io", "sslip.io", "doubleclick.net", "googlesyndication.com", "spotify.com", "nflxso.net",
+         "steamcontent.com", "xboxlive.com", "playstation.net", "ntp.org")
+VOWELS = set("aeiouy")
+
+
+def registrable(domain):
+    parts = domain.lower().rstrip(".").split(".")
+    if len(parts) >= 3 and ".".join(parts[-2:]) in TWO_PART:
+        return ".".join(parts[-3:])
+    return ".".join(parts[-2:])
+
+
+def known(domain, extra=()):
+    d = domain.lower().rstrip(".")
+    return any(d == k or d.endswith("." + k) for k in tuple(KNOWN) + tuple(extra))
+
+
+def entropy(s):
+    if not s:
+        return 0.0
+    n = len(s)
+    return -sum(c / n * math.log2(c / n) for c in Counter(s).values())
+
+
+def randomness(label):
+    """0 to 1: how much a single label looks typed by a machine rather than a person."""
+    label = label.lower()
+    letters = [c for c in label if c.isalpha()]
+    if len(label) < 8 or not letters or label.startswith("xn--"):   # names in Greek or other scripts are written as xn--
+
+        return 0.0
+    vowel_share = sum(c in VOWELS for c in letters) / len(letters)
+    run = max((len(m) for m in re.findall(r"[bcdfghjklmnpqrstvwxz]+", label)), default=0)
+    digits = sum(c.isdigit() for c in label) / len(label)
+    score = 0.0
+    score += min(1.0, max(0.0, (entropy(label) - 2.8) / 1.2)) * 0.45
+    score += (0.25 if vowel_share < 0.22 else 0.12 if vowel_share < 0.3 else 0)
+    score += (0.2 if run >= 5 else 0.1 if run >= 4 else 0)
+    score += (0.1 if 0.1 < digits < 0.6 else 0)
+    score += (0.1 if len(label) >= 14 else 0)
+    return round(min(score, 1.0), 2)
+
+
+def load_ignore():
+    try:
+        with open(IGNORE) as f:
+            v = json.load(f)
+        return [d for d in v if isinstance(d, str)] if isinstance(v, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def save_ignore(items):
+    clean = sorted({d.strip().lower().rstrip(".") for d in items if isinstance(d, str) and re.fullmatch(r"[A-Za-z0-9._-]{2,253}", d.strip())})[:500]
+    tmp = IGNORE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(clean, f)
+    os.chmod(tmp, 0o644)
+    os.replace(tmp, IGNORE)
+    return clean
+
+
+def _open(path):
+    try:
+        con = sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=10)
+        con.execute("select 1 from query_storage limit 1").fetchone()
+    except sqlite3.OperationalError:
+        con = sqlite3.connect(f"file:{path}?mode=ro&immutable=1", uri=True, timeout=10)
+    return con
+
+
+def analyse(path, frm, to, ignore=None):
+    """Returns {"items": [...], "checked": number of distinct names}. Each item names the device, the pattern,
+    the domain, how many names and a few examples."""
+    ignore = load_ignore() if ignore is None else ignore
+    days = max((to - frm) / 86400, 1 / 24)
+    con = _open(path)
+    try:
+        names = {}
+        try:
+            names = dict(con.execute("select ip, name from network_addresses where name is not null and name != ''").fetchall())
+        except sqlite3.Error:
+            pass
+        try:
+            rows = con.execute("select client, domain, count(*), sum(type = 7), sum(reply_type = 2) from queries "
+                               "where timestamp >= ? and timestamp < ? group by client, domain", (frm, to)).fetchall()
+        except sqlite3.OperationalError:
+            rows = [(c, d, n, 0, 0) for c, d, n in con.execute(
+                "select client, domain, count(*) from queries where timestamp >= ? and timestamp < ? group by client, domain", (frm, to))]
+    finally:
+        con.close()
+    gen = defaultdict(list)        # client -> [(domain, score, nx)]
+    tun = defaultdict(lambda: {"subs": set(), "len": 0, "txt": 0, "n": 0, "longest": 0, "ent": 0.0})
+    for client, domain, n, txt, nx in rows:
+        if not domain or known(domain, ignore):
+            continue
+        base = registrable(domain)
+        sld = base.split(".")[0]
+        sub = domain[: -len(base)].rstrip(".") if domain.endswith(base) and domain != base else ""
+        sc = randomness(sld)
+        if sc >= 0.6:
+            gen[client].append((domain, sc, (nx or 0) > 0))
+        if sub:
+            t = tun[(client, base)]
+            if len(t["subs"]) < 5000:
+                t["subs"].add(sub)
+            t["n"] += n
+            t["txt"] += txt or 0
+            t["len"] += len(sub)
+            lab = max(sub.split("."), key=len)
+            t["longest"] = max(t["longest"], len(lab))
+            t["ent"] += entropy(lab)
+    items = []
+    for client, found in gen.items():
+        distinct = {d for d, _, _ in found}
+        nx = sum(1 for _, _, x in found if x)
+        if len(distinct) >= 10 * min(days, 1) and (nx >= 0.5 * len(found) or len(distinct) >= 40 * min(days, 1)):
+            ex = [d for d, _, _ in sorted(found, key=lambda x: -x[1])[:5]]
+            items.append({"kind": "generated", "ip": client, "name": names.get(client, client), "domain": "", "count": len(distinct),
+                          "nxdomain": nx, "examples": ex, "per_day": round(len(distinct) / days),
+                          "why": f"{len(distinct)} random looking names, {nx} of which do not exist"})
+    for (client, base), t in tun.items():
+        k = len(t["subs"])
+        if k < 50 * min(days, 1):
+            continue
+        mean_len = t["len"] / k
+        mean_ent = t["ent"] / k
+        txt_share = t["txt"] / max(t["n"], 1)
+        strong = (mean_len >= 30 and mean_ent >= 3.5) or (t["longest"] >= 52 and mean_ent >= 3.3) or (txt_share >= 0.5 and mean_len >= 20)
+        if not strong or k < 150 * min(days, 1) and txt_share < 0.5:
+            continue
+        ex = sorted(t["subs"], key=len, reverse=True)[:3]
+        items.append({"kind": "tunnel", "ip": client, "name": names.get(client, client), "domain": base, "count": k,
+                      "examples": [f"{e}.{base}" for e in ex], "per_day": round(k / days),
+                      "why": f"{k} different names under {base}, {mean_len:.0f} characters on average"
+                             + (f", {round(100 * txt_share)}% asking for TXT records" if txt_share >= 0.2 else "")})
+    items.sort(key=lambda x: -x["count"])
+    return {"items": items[:30], "checked": len(rows)}
+DPW_THREAT_PY_EOF
+cat > /usr/local/lib/dnspairwatch/dpw_fleet.py <<'DPW_FLEET_PY_EOF'
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
+# Released under the MIT licence, see the LICENSE file. Not affiliated with Pi-hole LLC.
+"""One central view across several installations, for example the homes of a family or the offices of a
+small firm, or the clients of whoever looks after them.
+
+Each installation makes a read only token for the central view. The central dashboard keeps a list of
+installations with their address and token, asks each one for its summary every two minutes from the Pi
+itself (so the browser never needs to reach them), and shows them side by side.
+
+The certificate an installation shows the first time is remembered, like ssh does, so a token is never sent
+to a machine that only pretends to be that installation."""
+import concurrent.futures
+import hashlib
+import json
+import os
+import re
+import socket
+import ssl
+import time
+import urllib.parse
+import urllib.request
+
+BASE = os.environ.get("DPW_BASE") or "/var/lib/dnspairwatch"
+FLEET = os.path.join(BASE, "conf", "fleet.json")
+SECRET = "********"
+_last = {"at": 0, "items": []}
+
+
+def _load():
+    try:
+        with open(FLEET) as f:
+            v = json.load(f)
+        return v if isinstance(v, list) else []
+    except (OSError, ValueError):
+        return []
+
+
+def _save(items):
+    tmp = FLEET + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(items, f, indent=1)
+    os.chmod(tmp, 0o600)
+    os.replace(tmp, FLEET)
+
+
+def masked():
+    return [{"name": x["name"], "url": x["url"], "token": SECRET if x.get("token") else "", "pin": x.get("pin", "")} for x in _load()]
+
+
+def clean(new):
+    """Checks the list from the page. A token sent back as ******** keeps the stored one, and the
+    remembered certificate is kept while the address stays the same."""
+    if not isinstance(new, list) or len(new) > 50:
+        raise ValueError("the list of installations is not valid or longer than 50")
+    old = {x["name"]: x for x in _load()}
+    out, names = [], set()
+    for x in new:
+        if not isinstance(x, dict):
+            raise ValueError("an installation is not valid")
+        name = str(x.get("name", "")).strip()
+        url = str(x.get("url", "")).strip().rstrip("/")
+        tok = x.get("token", "")
+        if not re.fullmatch(r"[\w .'-]{1,40}", name):
+            raise ValueError("a name has 1 to 40 letters, digits, spaces, dots or dashes")
+        if name in names:
+            raise ValueError(f"{name} is in the list twice")
+        names.add(name)
+        if not re.fullmatch(r"https?://[A-Za-z0-9.\-\[\]:]+(:\d+)?", url):
+            raise ValueError(f"the address of {name} must look like https://192.168.5.10:8099")
+        o = old.get(name, {})
+        if tok == SECRET:
+            tok = o.get("token", "")
+        if not isinstance(tok, str) or not re.fullmatch(r"[0-9a-f]{48}", tok):
+            raise ValueError(f"the token of {name} is the 48 characters shown when it was made there")
+        pin = o.get("pin", "") if o.get("url") == url and x.get("pin") != "" else ""
+        out.append({"name": name, "url": url, "token": tok, "pin": pin})
+    return out
+
+
+def save(items):
+    _save(items)
+    _last["at"] = 0
+
+
+def _fetch(x, timeout=8):
+    """The summary of one installation. HTTPS certificates are pinned on first use."""
+    u = urllib.parse.urlparse(x["url"])
+    started = time.time()
+    if u.scheme == "https":
+        port = u.port or 443
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE
+        with socket.create_connection((u.hostname, port), timeout=timeout) as raw:
+            with ctx.wrap_socket(raw, server_hostname=u.hostname) as s:
+                pin = hashlib.sha256(s.getpeercert(binary_form=True)).hexdigest()
+        if x.get("pin") and x["pin"] != pin:
+            raise ssl.SSLError("its certificate changed since it was first seen. If that is expected, remove the remembered certificate in the list")
+    else:
+        pin = ""
+    req = urllib.request.Request(x["url"] + "/api/summary", headers={"Authorization": "Bearer " + x["token"], "User-Agent": "DNS Pair Watch central view"})
+    ctx = None
+    if u.scheme == "https":
+        ctx = ssl.create_default_context()
+        ctx.check_hostname, ctx.verify_mode = False, ssl.CERT_NONE   # the pin above is the check
+    with urllib.request.urlopen(req, timeout=timeout, context=ctx) as r:
+        body = json.loads(r.read(200000))
+    return body, pin, int((time.time() - started) * 1000)
+
+
+def poll(force=False):
+    """Asks every installation, at most once a minute unless forced. Returns a list for the page."""
+    if not force and time.time() - _last["at"] < 60:
+        return _last["items"]
+    items = _load()
+    pins_changed = False
+
+    def one(x):
+        try:
+            body, pin, ms = _fetch(x)
+            return {"name": x["name"], "url": x["url"], "ok": True, "ms": ms, "summary": body, "pin_new": pin if pin and not x.get("pin") else ""}
+        except Exception as e:
+            msg = str(getattr(e, "reason", "") or e)[:160] or type(e).__name__
+            if getattr(e, "code", None) == 401:
+                msg = "the token was refused, make a new one there"
+            return {"name": x["name"], "url": x["url"], "ok": False, "error": msg}
+
+    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+        out = list(ex.map(one, items))
+    for x, r in zip(items, out):
+        pin = r.pop("pin_new", "")
+        if pin:
+            x["pin"] = pin          # remembered on first contact, checked from then on
+            pins_changed = True
+    if pins_changed:
+        _save(items)
+    _last.update(at=time.time(), items=out)
+    return out
+
+
+def problems(items):
+    """For alerts: each installation that cannot be reached or reports a Pi whose DNS is down."""
+    cond = {}
+    for r in items:
+        if not r["ok"]:
+            cond["fleet:" + r["name"]] = (True, f"Central view: {r['name']} cannot be reached ({r.get('error', '')})")
+            continue
+        down = [p["name"] for p in r["summary"].get("pis", []) if p.get("dns") is False]
+        cond["fleet:" + r["name"]] = (bool(down), f"Central view: {r['name']}: " + (", ".join(down) + " not answering DNS" if down else "every Pi answers DNS"))
+    return cond
+DPW_FLEET_PY_EOF
 cat > /usr/local/lib/dnspairwatch/dpw_failover.py <<'DPW_FAILOVER_PY_EOF'
 #!/usr/bin/env python3
 # DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos.
@@ -3304,6 +3641,8 @@ import dpw_report  # noqa: E402  the monthly availability report
 import dpw_maint  # noqa: E402  the maintenance window
 import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
 import dpw_mqtt  # noqa: E402  Home Assistant over MQTT
+import dpw_threat  # noqa: E402  machine generated names and DNS tunnelling
+import dpw_fleet  # noqa: E402  one central view across several installations
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -3903,7 +4242,7 @@ def whoami(c):
 def alert_loop():
     """Once a minute: is DNS answering here and on the other Pi, is it hot, did the shared address move,
     did a sync fail, does storage show wear. Sends what changed, with a back to normal message."""
-    down, loops = {}, 0
+    down, loops, threat_seen = {}, 0, [[]]
     while True:
         time.sleep(60)
         try:
@@ -3929,6 +4268,17 @@ def alert_loop():
             if SERVING_HTTPS:
                 info["cert"] = cert_info() or {}
             mine = dict(c, shared_ip=cfgm.shared_of(c, me))
+            if loops % 10 == 0:
+                try:
+                    threat_seen[0] = threats_today()
+                except Exception:
+                    pass
+            info["threats"] = threat_seen[0]
+            if os.path.exists(dpw_fleet.FLEET):
+                try:
+                    info["fleet"] = dpw_fleet.poll()
+                except Exception:
+                    pass
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
             loops += 1
@@ -3990,8 +4340,54 @@ def outside(c, me, info, mine, peers):
     OUTSIDE["mqtt"] = dpw_mqtt.publish_state(name, ver, cfgm.url(c, me, "/"), state, problems)
 
 
+def summary():
+    """What a central view shows about this installation, as this Pi sees it."""
+    c = load_config()
+    me = whoami(c)
+    rows = DATA.get()
+    keys = ["ts", "temp", "ok", "ms", "thr", "ph", "os", "up", "fan", "volts", "watts", "nvme", "vip"]
+    last = dict(zip(keys, rows[-1])) if rows else {}
+    try:
+        info = json.load(open(os.path.join(WWW, "info.json")))
+    except (OSError, ValueError):
+        info = {}
+    try:
+        ver = json.load(open(os.path.join(WWW, "version.json")))["version"]
+    except (OSError, ValueError, KeyError):
+        ver = "?"
+    now = int(time.time())
+    try:
+        st = stats(now - 86400, now)
+    except Exception:
+        st = {}
+    try:
+        cond, _ = watch.evaluate(c["pis"][me]["name"], rows[-5:], info, dict(c, shared_ip=cfgm.shared_of(c, me)), [])
+        problems = [v[1] for v in cond.values() if v[0]]
+    except Exception:
+        problems = []
+    pis = []
+    for j, p in enumerate(c["pis"]):
+        if not p["ip"]:
+            continue
+        if j == me:
+            fresh = bool(last) and now - (last.get("ts") or 0) < 600
+            pis.append({"name": p["name"], "site": cfgm.site_of(c, j), "me": True, "dns": bool(last.get("ok")) and fresh, "ms": last.get("ms"),
+                        "temp": last.get("temp"), "updates": last.get("os"), "serving": str(last.get("vip")) == "1", "version": ver})
+        else:
+            pis.append({"name": p["name"], "site": cfgm.site_of(c, j), "me": False, "dns": watch.dns_alive(p["ip"])})
+    try:
+        sus = len(threats_today())
+    except Exception:
+        sus = 0
+    return {"installation": ", ".join(sorted({s_["name"] for s_ in c.get("sites", [])})) or c["pis"][me]["name"], "from": c["pis"][me]["name"],
+            "version": ver, "ts": now, "pis": pis, "problems": problems, "queries_24h": st.get("total"), "blocked_24h": st.get("blocked"),
+            "suspicious": sus, "url": cfgm.url(c, me, "/")}
+
+
 def threats_today():
-    return []
+    now = int(time.time())
+    return cached(("threats", (now - 86400) // 300, now // 300, len(dpw_threat.load_ignore())), 300,
+                  lambda: dpw_threat.analyse(ftl_path(), now - 86400, now))["items"]
 
 
 _stats_lock = threading.Lock()
@@ -4204,6 +4600,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not ok:
                     return self._json(401, {"error": "Send the metrics token as a Bearer token"})
             return self._send(metrics(), "text/plain; version=0.0.4")
+        if u.path == "/api/summary":
+            # for a central view elsewhere: its read only token, or any signed in user here
+            tok = sec.integrations().get("fleet_token", "")
+            given = self._token()
+            ok = bool(tok) and hmac.compare_digest(hashlib.sha256(given.encode()).hexdigest(), tok) or sec.session(given)
+            if not ok:
+                return self._json(401, {"error": "Send the central view token as a Bearer token"})
+            return self._json(200, cached(("summary",), 30, summary))
         if u.path == "/api/ca":
             ca, _ = sec.ca_paths()
             try:
@@ -4333,6 +4737,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if u.path == "/api/qseries":
                 step = 3600 if to - frm <= 8 * 86400 else 86400
                 return self._json(200, cached(("qs", frm // 300, to // 300), 120, lambda: qseries(frm, to, step)))
+            if u.path == "/api/fleet":
+                s_ = self._auth("viewer")
+                if not s_:
+                    return
+                return self._json(200, {"list": dpw_fleet.masked() if s_["role"] == "admin" else [],
+                                        "items": dpw_fleet.poll(force=q.get("now", ["0"])[0] == "1")})
+            if u.path == "/api/threats":
+                ign = dpw_threat.load_ignore()
+                r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: dpw_threat.analyse(ftl_path(), frm, to, ign))
+                return self._json(200, dict(r, ignore=ign))
             if u.path == "/api/noisy":
                 return self._json(200, cached(("noisy", frm // 300, to // 300), 120, lambda: watch.noisy(ftl_path(), frm, to)))
             if u.path == "/api/health":
@@ -4555,7 +4969,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin",
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin",
                 "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
@@ -4607,6 +5021,23 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if restart:
                 restart_soon()
             return self._json(200, {"applied": parts, "restart": restart})
+        if path == "/api/fleet":
+            try:
+                lst = dpw_fleet.clean(body.get("list"))
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            dpw_fleet.save(lst)
+            snapshot(s["user"], "central view")
+            sec.audit("fleet.save", "ok", s["user"], self._ip(), ", ".join(x["name"] for x in lst) or "none")
+            return self._json(200, {"saved": True, "list": dpw_fleet.masked()})
+        if path == "/api/threats":
+            cur = dpw_threat.load_ignore()
+            d = str(body.get("domain", "")).strip().lower().rstrip(".")
+            if not re.fullmatch(r"[a-z0-9._-]{2,253}", d):
+                return self._json(400, {"error": "That is not a domain name"})
+            new = dpw_threat.save_ignore(cur + [d] if body.get("op") == "ignore" else [x for x in cur if x != d])
+            sec.audit("threat.ignore", "ok", s["user"], self._ip(), ("ignore " if body.get("op") == "ignore" else "watch again ") + d)
+            return self._json(200, {"ignore": new})
         if path == "/api/integrations":
             i = sec.integrations()
             if body.get("op") == "mqtt-test":
@@ -4617,6 +5048,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._json(200, {"ok": True})
                 except (OSError, ValueError) as e:
                     return self._json(200, {"ok": False, "error": str(e)[:200]})
+            if body.get("op") == "fleet-token":
+                tok = os.urandom(24).hex()
+                i["fleet_token"] = hashlib.sha256(tok.encode()).hexdigest()
+                sec._save(sec.INTEGRATIONS, i)
+                sec.audit("fleet.token", "ok", s["user"], self._ip(), "new token for a central view")
+                return self._json(200, {"token": tok})
             if body.get("op") == "metrics-token":
                 tok = os.urandom(24).hex()
                 i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()
@@ -6451,6 +6888,7 @@ cat > "$D/www/index.html" <<'DPW_WWW'
     <button type="button" id="hiopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10a6.5 6.5 0 106.5-6.5c-2 0-3.8.9-5 2.4"/><path d="M4.5 3v3.5H8M10 6.5V10l2.5 1.5"/></svg>Settings history</button>
     <button type="button" id="repopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z"/><path d="M12 2.5v3h3M7.5 10h5M7.5 13h5"/></svg>Report</button>
     <button type="button" id="auditopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Audit trail</button>
+    <button type="button" id="fleetopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="6" height="5" rx="1"/><rect x="11.5" y="3" width="6" height="5" rx="1"/><rect x="2.5" y="12" width="6" height="5" rx="1"/><rect x="11.5" y="12" width="6" height="5" rx="1"/></svg>Central view</button>
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
     <a href="help.html" id="helplink" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
@@ -6591,6 +7029,8 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <label class="chk"><input type="checkbox" id="a_e_maint"> The maintenance window finished, failed or was skipped</label>
         <label class="chk"><input type="checkbox" id="a_e_cert"> An HTTPS certificate runs out within three weeks</label>
         <label class="chk"><input type="checkbox" id="a_e_gravity"> Pi-hole's blocklists were not updated for over a week</label>
+        <label class="chk"><input type="checkbox" id="a_e_fleet"> An installation in the Central view cannot be reached or a Pi there stops answering DNS</label>
+        <label class="chk"><input type="checkbox" id="a_e_threat"> A device shows suspicious traffic, such as random names or DNS tunnelling</label>
         <label class="chk"><input type="checkbox" id="a_summary"> Send a summary every Monday morning, each Pi about itself</label>
         <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
         <label>Remind about a problem that lasts, every so many hours <input type="number" id="a_rem" min="1" max="72"></label>
@@ -6770,9 +7210,30 @@ cat > "$D/www/index.html" <<'DPW_WWW'
         <div class="note" id="i_tok"></div>
         <div class="pinform"><button type="button" class="gbtn" id="i_newtok">Make a new metrics token</button></div>
       </fieldset>
+      <fieldset><legend>Central view</legend>
+        <div class="note">Lets a DNS Pair Watch elsewhere show this installation in its Central view, read only.</div>
+        <div class="note" id="i_ftok"></div>
+        <div class="pinform"><button type="button" class="gbtn" id="i_newftok">Make a token for a central view</button></div>
+      </fieldset>
       <div class="wide pinform"><button type="submit" class="gbtn">Save to every Pi</button><button type="button" class="gbtn" id="intclose">Close</button></div>
     </form>
     <div class="note" id="intmsg"></div>
+  </section>
+
+  <section class="panel" id="fleetpanel" hidden>
+    <h3>Central view</h3>
+    <div id="fleetbox">Loading…</div>
+    <form id="fleetform" autocomplete="off">
+      <h4>Installations to watch</h4>
+      <div id="fleetrows"></div>
+      <div class="pinform">
+        <button type="button" class="gbtn" id="fleetadd">Add an installation</button>
+        <button type="submit" class="gbtn">Save on this Pi</button>
+        <button type="button" class="gbtn" id="fleetnow">Ask them now</button>
+        <button type="button" class="gbtn" id="fleetclose">Close</button>
+      </div>
+    </form>
+    <div class="note" id="fleetmsg">Watch the homes of your family or the offices you look after from one place. On each of them, sign in as admin, open Integrations and make a token for a central view. Then add its address and that token here. This Pi asks each one every two minutes, so your browser never needs to reach them, and alerts you when one cannot be reached or a Pi there stops answering DNS. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, not over the open internet.</div>
   </section>
 
   <section class="panel" id="driftpanel" hidden>
@@ -6812,6 +7273,12 @@ cat > "$D/www/index.html" <<'DPW_WWW'
   <section class="panel" id="noisysec">
     <h3>Noisy devices in this period</h3>
     <div id="noisy" class="muted">Looking…</div>
+  </section>
+
+  <section class="panel" id="threatsec">
+    <h3>Suspicious traffic in this period</h3>
+    <div id="threats" class="muted">Looking…</div>
+    <div class="note">Looks for devices that ask for many random looking names, as malware does when it searches for its control server, and for long streams of random names under one domain, which is how data leaves through DNS. Antivirus products, mail filters and CDNs that do this on purpose are left out. A finding is worth a look, not a verdict.</div>
   </section>
 
   <section class="panel">
@@ -6995,7 +7462,7 @@ async function loadUpstreams() {
   }
 }
 async function load() {
-  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy(), loadQseries()]);
+  await Promise.all([...PIS.map((p, i) => loadPi(i)), ...PIS.map((p, i) => loadStats(i)), loadUpstreams(), loadNoisy(), loadThreats(), loadQseries()]);
   render();
 }
 
@@ -7454,6 +7921,37 @@ async function loadNoisy() {
       `<td>${esc(it.domain)}${it.kind === "blocked" ? ` <span class="muted">blocked</span> <button type="button" class="linkbtn lkgo" data-d="${esc(it.domain)}">look up</button>` : ""}</td><td class="num"><b class="live blk">${nf(it.per_day)}</b></td><td>${esc(it.cause)}</td><td>${esc(it.fix)}</td></tr>`).join("") + `</table>`
     : `<span class="ok">No device keeps hammering a blocked name in this period.</span>`;
 }
+async function loadThreats() {
+  const [from, to] = range().map(Math.floor);
+  const res = await Promise.all(PIS.map(async (p, i) => {
+    if (!p.base) return null;
+    try { const r = await fetch(`${p.base}/api/threats?from=${from}&to=${to}&t=${Date.now()}`, { cache: "no-store", headers: authH(i) }); return r.ok ? await r.json() : null; } catch (e) { return null; }
+  }));
+  if (!res.some(Boolean)) { $("threats").innerHTML = `<span class="muted">no answer from the Pis, or they run an older version</span>`; return; }
+  const m = new Map();
+  res.forEach(x => (x && x.items || []).forEach(it => {
+    const k = it.kind + "|" + it.ip + "|" + it.domain, o = m.get(k);
+    if (o) { o.count += it.count; o.per_day += it.per_day; } else m.set(k, { ...it });
+  }));
+  const items = [...m.values()].sort((a, b) => b.count - a.count).slice(0, 15);
+  const ign = [...new Set(res.flatMap(x => x && x.ignore || []))];
+  const admin = PIS.some((p, i) => can("admin", i));
+  $("threats").innerHTML = (items.length ? `<table class="ulist"><tr><th>Device</th><th>What it does</th><th>Examples</th><th></th></tr>` +
+    items.map(it => `<tr><td><button type="button" class="devlink" data-ip="${esc(it.ip)}">${esc(it.name)}</button><br><span class="muted">${esc(it.ip)}</span></td>` +
+      `<td><b class="${it.kind === "tunnel" ? "bad" : "warn"}">${it.kind === "tunnel" ? "Possible DNS tunnelling" : "Machine generated names"}</b><br>${esc(it.why)}</td>` +
+      `<td class="muted">${(it.examples || []).slice(0, 3).map(esc).join("<br>")}</td>` +
+      `<td>${admin ? (it.kind === "tunnel" ? `<button type="button" class="linkbtn thign" data-d="${esc(it.domain)}">Ignore ${esc(it.domain)}</button>` :
+        (it.examples || []).length ? `<button type="button" class="linkbtn lkgo" data-d="${esc(it.examples[0])}">look up</button>` : "") : ""}</td></tr>`).join("") + `</table>`
+    : `<span class="ok">Nothing suspicious in this period.</span>`) +
+    (ign.length ? `<div class="muted">Ignored: ${ign.map(d => esc(d) + (admin ? ` <button type="button" class="linkbtn thwatch" data-d="${esc(d)}">watch again</button>` : "")).join(", ")}</div>` : "");
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest(".thign, .thwatch"); if (!b) return;
+  const op = b.classList.contains("thign") ? "ignore" : "watch";
+  if (op === "ignore" && !confirm(`Stop looking at names under ${b.dataset.d} on every Pi?\n\nDo this only when you know what the device does there.`)) return;
+  await postBoth("/api/threats", { op, domain: b.dataset.d });
+  loadThreats();
+});
 async function openDevice(ip) {
   closeAll(); $("devpanel").hidden = false;
   $("devtitle").textContent = `Device ${ip}`; $("devbox").textContent = "Looking…";
@@ -7489,7 +7987,7 @@ const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", 
              gotify: { on: "a_go_on", url: "a_go_url", token: "a_go_token" }, pushover: { on: "a_po_on", user: "a_po_user", token: "a_po_token" },
              pagerduty: { on: "a_pd_on", key: "a_pd_key" }, webhook: { on: "a_wh_on", url: "a_wh_url", token: "a_wh_token" },
              mqtt: { on: "a_mq_on" } };
-const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity"];
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity", "threat", "fleet"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
   AEV.forEach(k => $("a_e_" + k).checked = a.events[k] !== false);
@@ -7747,6 +8245,60 @@ $("i_mq_test").onclick = async () => {
   const b = await r.json().catch(() => ({}));
   $("i_mq_note").innerHTML = b.ok ? `<span class="ok">The broker accepted ${esc(PIS[i].name)}.</span>` : `<span class="bad">${esc(b.error || "refused")}</span>`;
 };
+$("i_newftok").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  if (!confirm(`Make a new token for a central view on ${PIS[i].name}? A token made earlier stops working.`)) return;
+  const r = await api(i, "/api/integrations", { op: "fleet-token" }); if (!r || !r.ok) return;
+  const b = await r.json();
+  $("i_ftok").innerHTML = `Address <code>${esc(PIS[i].base)}</code>, token <code>${esc(b.token)}</code>. Copy the token now, it is shown only once.`;
+};
+// ---- central view: other installations, asked by this Pi
+let fleetList = [];
+function fleetRow(x) {
+  return `<div class="pinform frow"><label>Name <input type="text" class="f_name" maxlength="40" value="${esc(x.name || "")}"></label>` +
+    `<label>Address <input type="text" class="f_url" placeholder="https://10.8.0.5:8099" value="${esc(x.url || "")}"></label>` +
+    `<label>Token <input type="password" class="f_tok" value="${esc(x.token || "")}"></label>` +
+    `<input type="hidden" class="f_pin" value="${esc(x.pin || "")}">` +
+    (x.pin ? `<button type="button" class="linkbtn fforget">Forget its certificate</button>` : "") +
+    `<button type="button" class="linkbtn fdel">Remove</button></div>`;
+}
+async function loadFleet(now) {
+  const i = repPi(); if (i == null) return;
+  const r = await api(i, "/api/fleet" + (now ? "?now=1" : ""), null, "GET"); if (!r || !r.ok) { $("fleetbox").innerHTML = `<span class="bad">No answer.</span>`; return; }
+  const b = await r.json();
+  if (!now || !fleetList.length) { fleetList = b.list || []; $("fleetrows").innerHTML = fleetList.map(fleetRow).join(""); }
+  $("fleetform").hidden = !can("admin", i);
+  $("fleetbox").innerHTML = (b.items || []).length ? `<table class="ulist"><tr><th>Installation</th><th>Pis</th><th>Problems</th><th>Queries a day</th><th>Version</th><th></th></tr>` +
+    b.items.map(x => {
+      if (!x.ok) return `<tr><td><span class="dot" style="background:var(--bad)"></span> ${esc(x.name)}</td><td colspan="4" class="bad">cannot be reached: ${esc(x.error || "")}</td><td></td></tr>`;
+      const su = x.summary || {}, pis = su.pis || [];
+      const bad = pis.some(p => p.dns === false) || (su.problems || []).length;
+      return `<tr><td><span class="dot" style="background:var(${bad ? "--bad" : "--ok"})"></span> ${esc(x.name)}<br><span class="muted">${esc(su.installation || "")}</span></td>` +
+        `<td>${pis.map(p => `<span class="${p.dns ? "ok" : "bad"}">${esc(p.name)}</span>${p.serving ? " <span class=\"muted\">serving</span>" : ""}${p.temp != null ? ` <span class="muted">${(+p.temp).toFixed(0)} °C</span>` : ""}`).join("<br>")}</td>` +
+        `<td>${(su.problems || []).length ? (su.problems || []).map(esc).join("<br>") : `<span class="ok">none</span>`}${su.suspicious ? `<br><span class="warn">${su.suspicious} suspicious</span>` : ""}</td>` +
+        `<td class="num">${su.queries_24h != null ? nf(su.queries_24h) : "–"}</td><td>${esc(su.version || "")}</td>` +
+        `<td><a href="${esc(x.url)}/" target="_blank" rel="noopener">Open</a></td></tr>`;
+    }).join("") + `</table>` : `<span class="muted">No installations yet.</span>`;
+}
+$("fleetopen").onclick = () => { closeAll(); $("fleetpanel").hidden = false; fleetList = []; loadFleet(); };
+$("fleetclose").onclick = () => { $("fleetpanel").hidden = true; };
+$("fleetnow").onclick = () => { $("fleetbox").textContent = "Asking…"; loadFleet(true); };
+$("fleetadd").onclick = () => { $("fleetrows").insertAdjacentHTML("beforeend", fleetRow({})); };
+$("fleetrows").addEventListener("click", e => {
+  const row = e.target.closest(".frow"); if (!row) return;
+  if (e.target.closest(".fdel")) row.remove();
+  if (e.target.closest(".fforget")) { row.querySelector(".f_pin").value = ""; e.target.remove(); }
+});
+$("fleetform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const i = repPi(); if (i == null) return;
+  const list = [...document.querySelectorAll("#fleetrows .frow")].map(r => ({ name: r.querySelector(".f_name").value.trim(), url: r.querySelector(".f_url").value.trim(),
+    token: r.querySelector(".f_tok").value.trim(), pin: r.querySelector(".f_pin").value }));
+  const r = await api(i, "/api/fleet", { list }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  $("fleetmsg").innerHTML = r.ok ? `<span class="ok">Saved on ${esc(PIS[i].name)}.</span>` : `<span class="bad">${esc(b.error || "refused")}</span>`;
+  if (r.ok) { fleetList = b.list; $("fleetrows").innerHTML = fleetList.map(fleetRow).join(""); loadFleet(true); }
+});
 $("i_newtok").onclick = async () => {
   if (!confirm("Make a new metrics token on every Pi? A token made earlier stops working.")) return;
   const out = await Promise.all(PIS.map(async (p, i) => {
@@ -8225,7 +8777,7 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signlbl").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("fleetopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null, signForTask = false, pinNudge = "";
@@ -8236,7 +8788,7 @@ function notice(text, kind) {
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { n.hidden = true; }, 12000);
 }
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on every Pi for 12 hours.";
   $("su").focus();
@@ -8396,7 +8948,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
 // two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";

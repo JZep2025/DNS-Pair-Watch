@@ -268,5 +268,52 @@ echo ";; Query time: 3 msec"
         os.remove(os.path.join(spool, "action.request"))
 
 
+    def test_9_central_view_and_threats(self):
+        tok = self.signin("admin", "oldpin1")
+        self.assertEqual(self.call("/api/summary")[0], 401)
+        code, b, _ = self.call("/api/integrations", {"op": "fleet-token"}, tok)
+        self.assertEqual(code, 200, b)
+        ftok = b["token"]
+        code, su, _ = self.call("/api/summary", token=ftok)
+        self.assertEqual(code, 200, su)
+        self.assertEqual(su["pis"][0]["name"], "one")
+        self.assertIn("queries_24h", su)
+        self.assertEqual(self.call("/api/summary", token="0" * 48)[0], 401)
+        # the token reads the summary only, nothing else
+        self.assertEqual(self.call("/api/users", token=ftok)[0], 401)
+        # this installation watches itself as if it were elsewhere
+        bad = self.call("/api/fleet", {"list": [{"name": "Home", "url": "ftp://x", "token": ftok}]}, tok)
+        self.assertEqual(bad[0], 400)
+        code, b, _ = self.call("/api/fleet", {"list": [{"name": "Home", "url": f"http://127.0.0.1:{self.port}", "token": ftok}]}, tok)
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["list"][0]["token"], "********")
+        code, b, _ = self.call("/api/fleet?now=1", token=tok)
+        self.assertEqual(code, 200, b)
+        self.assertTrue(b["items"][0]["ok"], b)
+        self.assertEqual(b["items"][0]["summary"]["pis"][0]["name"], "one")
+        # saving again with the masked token keeps it
+        self.assertEqual(self.call("/api/fleet", {"list": [{"name": "Home", "url": f"http://127.0.0.1:{self.port}", "token": "********"}]}, tok)[0], 200)
+        self.assertTrue(self.call("/api/fleet?now=1", token=tok)[1]["items"][0]["ok"])
+        # suspicious traffic: the small test database has nothing, and the ignore list is admin only
+        code, b, _ = self.call("/api/threats")
+        self.assertEqual(code, 200, b)
+        self.assertEqual(b["items"], [])
+        code, b, _ = self.call("/api/threats", {"op": "ignore", "domain": "example.org"}, tok)
+        self.assertEqual(b["ignore"], ["example.org"])
+        self.assertEqual(self.call("/api/threats", {"op": "ignore", "domain": "bad name"}, tok)[0], 400)
+
+    def test_9b_mqtt_and_heartbeat_settings(self):
+        tok = self.signin("admin", "oldpin1")
+        code, b, _ = self.call("/api/integrations", {"syslog": {}, "mqtt": {"on": True, "host": "127.0.0.1", "port": 1, "password": "pw"},
+                                                     "heartbeat": {"on": True, "url": "https://hc-ping.com/abc"}}, tok)
+        self.assertEqual(code, 200, b)
+        b = self.call("/api/integrations", token=tok)[1]
+        self.assertEqual(b["mqtt"]["password"], "********")
+        self.assertTrue(b["heartbeat"]["on"])
+        code, b, _ = self.call("/api/integrations", {"op": "mqtt-test", "mqtt": {"host": "127.0.0.1", "port": 1}}, tok)
+        self.assertFalse(b["ok"])
+        self.assertEqual(self.call("/api/integrations", {"syslog": {}, "heartbeat": {"on": True, "url": "javascript:x"}}, tok)[0], 400)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -37,6 +37,7 @@ import dpw_maint  # noqa: E402  the maintenance window
 import dpw_cfg as cfgm  # noqa: E402  the Pis, their sites and shared addresses
 import dpw_mqtt  # noqa: E402  Home Assistant over MQTT
 import dpw_threat  # noqa: E402  machine generated names and DNS tunnelling
+import dpw_fleet  # noqa: E402  one central view across several installations
 import ssl as _ssl  # noqa: E402
 import urllib.request  # noqa: E402
 
@@ -668,6 +669,11 @@ def alert_loop():
                 except Exception:
                     pass
             info["threats"] = threat_seen[0]
+            if os.path.exists(dpw_fleet.FLEET):
+                try:
+                    info["fleet"] = dpw_fleet.poll()
+                except Exception:
+                    pass
             watch.run_once(c["pis"][me]["name"], DATA.get()[-5:], info, mine, peers, sec.audit)
             watch.maybe_summary(lambda: weekly_summary(c, me, time.time()), sec.audit)
             loops += 1
@@ -727,6 +733,50 @@ def outside(c, me, info, mine, peers):
     except (OSError, ValueError, KeyError):
         ver = "?"
     OUTSIDE["mqtt"] = dpw_mqtt.publish_state(name, ver, cfgm.url(c, me, "/"), state, problems)
+
+
+def summary():
+    """What a central view shows about this installation, as this Pi sees it."""
+    c = load_config()
+    me = whoami(c)
+    rows = DATA.get()
+    keys = ["ts", "temp", "ok", "ms", "thr", "ph", "os", "up", "fan", "volts", "watts", "nvme", "vip"]
+    last = dict(zip(keys, rows[-1])) if rows else {}
+    try:
+        info = json.load(open(os.path.join(WWW, "info.json")))
+    except (OSError, ValueError):
+        info = {}
+    try:
+        ver = json.load(open(os.path.join(WWW, "version.json")))["version"]
+    except (OSError, ValueError, KeyError):
+        ver = "?"
+    now = int(time.time())
+    try:
+        st = stats(now - 86400, now)
+    except Exception:
+        st = {}
+    try:
+        cond, _ = watch.evaluate(c["pis"][me]["name"], rows[-5:], info, dict(c, shared_ip=cfgm.shared_of(c, me)), [])
+        problems = [v[1] for v in cond.values() if v[0]]
+    except Exception:
+        problems = []
+    pis = []
+    for j, p in enumerate(c["pis"]):
+        if not p["ip"]:
+            continue
+        if j == me:
+            fresh = bool(last) and now - (last.get("ts") or 0) < 600
+            pis.append({"name": p["name"], "site": cfgm.site_of(c, j), "me": True, "dns": bool(last.get("ok")) and fresh, "ms": last.get("ms"),
+                        "temp": last.get("temp"), "updates": last.get("os"), "serving": str(last.get("vip")) == "1", "version": ver})
+        else:
+            pis.append({"name": p["name"], "site": cfgm.site_of(c, j), "me": False, "dns": watch.dns_alive(p["ip"])})
+    try:
+        sus = len(threats_today())
+    except Exception:
+        sus = 0
+    return {"installation": ", ".join(sorted({s_["name"] for s_ in c.get("sites", [])})) or c["pis"][me]["name"], "from": c["pis"][me]["name"],
+            "version": ver, "ts": now, "pis": pis, "problems": problems, "queries_24h": st.get("total"), "blocked_24h": st.get("blocked"),
+            "suspicious": sus, "url": cfgm.url(c, me, "/")}
 
 
 def threats_today():
@@ -945,6 +995,14 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                 if not ok:
                     return self._json(401, {"error": "Send the metrics token as a Bearer token"})
             return self._send(metrics(), "text/plain; version=0.0.4")
+        if u.path == "/api/summary":
+            # for a central view elsewhere: its read only token, or any signed in user here
+            tok = sec.integrations().get("fleet_token", "")
+            given = self._token()
+            ok = bool(tok) and hmac.compare_digest(hashlib.sha256(given.encode()).hexdigest(), tok) or sec.session(given)
+            if not ok:
+                return self._json(401, {"error": "Send the central view token as a Bearer token"})
+            return self._json(200, cached(("summary",), 30, summary))
         if u.path == "/api/ca":
             ca, _ = sec.ca_paths()
             try:
@@ -1074,6 +1132,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if u.path == "/api/qseries":
                 step = 3600 if to - frm <= 8 * 86400 else 86400
                 return self._json(200, cached(("qs", frm // 300, to // 300), 120, lambda: qseries(frm, to, step)))
+            if u.path == "/api/fleet":
+                s_ = self._auth("viewer")
+                if not s_:
+                    return
+                return self._json(200, {"list": dpw_fleet.masked() if s_["role"] == "admin" else [],
+                                        "items": dpw_fleet.poll(force=q.get("now", ["0"])[0] == "1")})
             if u.path == "/api/threats":
                 ign = dpw_threat.load_ignore()
                 r = cached(("threats", frm // 300, to // 300, len(ign)), 300, lambda: dpw_threat.analyse(ftl_path(), frm, to, ign))
@@ -1300,7 +1364,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             return self._json(410, {"error": "The shared PIN was replaced by named users. Sign in with your user name, or admin and your old PIN."})
         need = {"/api/logout": "viewer", "/api/password": "viewer", "/api/mfa": "viewer", "/api/gravity": "operator", "/api/action": "operator",
                 "/api/backup": "operator", "/api/config": "admin", "/api/cert": "admin", "/api/users": "admin",
-                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin",
+                "/api/unlock": "admin", "/api/alerts": "admin", "/api/alerts/test": "admin", "/api/backup-targets": "admin", "/api/integrations": "admin", "/api/threats": "admin", "/api/fleet": "admin",
                 "/api/maintenance": "admin", "/api/settings/import": "admin", "/api/settings/rollback": "admin"}.get(path)
         if not need:
             return self.send_error(404)
@@ -1352,6 +1416,15 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if restart:
                 restart_soon()
             return self._json(200, {"applied": parts, "restart": restart})
+        if path == "/api/fleet":
+            try:
+                lst = dpw_fleet.clean(body.get("list"))
+            except ValueError as e:
+                return self._json(400, {"error": f"Not saved: {e}"})
+            dpw_fleet.save(lst)
+            snapshot(s["user"], "central view")
+            sec.audit("fleet.save", "ok", s["user"], self._ip(), ", ".join(x["name"] for x in lst) or "none")
+            return self._json(200, {"saved": True, "list": dpw_fleet.masked()})
         if path == "/api/threats":
             cur = dpw_threat.load_ignore()
             d = str(body.get("domain", "")).strip().lower().rstrip(".")
@@ -1370,6 +1443,12 @@ class Handler(http.server.SimpleHTTPRequestHandler):
                     return self._json(200, {"ok": True})
                 except (OSError, ValueError) as e:
                     return self._json(200, {"ok": False, "error": str(e)[:200]})
+            if body.get("op") == "fleet-token":
+                tok = os.urandom(24).hex()
+                i["fleet_token"] = hashlib.sha256(tok.encode()).hexdigest()
+                sec._save(sec.INTEGRATIONS, i)
+                sec.audit("fleet.token", "ok", s["user"], self._ip(), "new token for a central view")
+                return self._json(200, {"token": tok})
             if body.get("op") == "metrics-token":
                 tok = os.urandom(24).hex()
                 i["metrics_token"] = hashlib.sha256(tok.encode()).hexdigest()

@@ -237,6 +237,7 @@
     <button type="button" id="hiopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M3.5 10a6.5 6.5 0 106.5-6.5c-2 0-3.8.9-5 2.4"/><path d="M4.5 3v3.5H8M10 6.5V10l2.5 1.5"/></svg>Settings history</button>
     <button type="button" id="repopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M5 2.5h7l3 3v12H5z"/><path d="M12 2.5v3h3M7.5 10h5M7.5 13h5"/></svg>Report</button>
     <button type="button" id="auditopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 5h10M7 10h10M7 15h10"/><circle cx="3.5" cy="5" r=".8"/><circle cx="3.5" cy="10" r=".8"/><circle cx="3.5" cy="15" r=".8"/></svg>Audit trail</button>
+    <button type="button" id="fleetopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><rect x="2.5" y="3" width="6" height="5" rx="1"/><rect x="11.5" y="3" width="6" height="5" rx="1"/><rect x="2.5" y="12" width="6" height="5" rx="1"/><rect x="11.5" y="12" width="6" height="5" rx="1"/></svg>Central view</button>
     <button type="button" id="intopen" hidden><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 2v4M13 2v4M5 6h10v3a5 5 0 01-10 0z"/><path d="M10 14v4"/></svg>Integrations</button>
     <a href="help.html" id="helplink" target="_blank" rel="noopener"><svg class="ni" viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M8 8a2 2 0 113 1.7c-.7.4-1 .9-1 1.6M10 14v.2"/></svg>Help</a>
   </nav>
@@ -377,6 +378,7 @@
         <label class="chk"><input type="checkbox" id="a_e_maint"> The maintenance window finished, failed or was skipped</label>
         <label class="chk"><input type="checkbox" id="a_e_cert"> An HTTPS certificate runs out within three weeks</label>
         <label class="chk"><input type="checkbox" id="a_e_gravity"> Pi-hole's blocklists were not updated for over a week</label>
+        <label class="chk"><input type="checkbox" id="a_e_fleet"> An installation in the Central view cannot be reached or a Pi there stops answering DNS</label>
         <label class="chk"><input type="checkbox" id="a_e_threat"> A device shows suspicious traffic, such as random names or DNS tunnelling</label>
         <label class="chk"><input type="checkbox" id="a_summary"> Send a summary every Monday morning, each Pi about itself</label>
         <label>Quiet period between alerts of the same kind, minutes <input type="number" id="a_quiet" min="5" max="1440"></label>
@@ -557,9 +559,30 @@
         <div class="note" id="i_tok"></div>
         <div class="pinform"><button type="button" class="gbtn" id="i_newtok">Make a new metrics token</button></div>
       </fieldset>
+      <fieldset><legend>Central view</legend>
+        <div class="note">Lets a DNS Pair Watch elsewhere show this installation in its Central view, read only.</div>
+        <div class="note" id="i_ftok"></div>
+        <div class="pinform"><button type="button" class="gbtn" id="i_newftok">Make a token for a central view</button></div>
+      </fieldset>
       <div class="wide pinform"><button type="submit" class="gbtn">Save to every Pi</button><button type="button" class="gbtn" id="intclose">Close</button></div>
     </form>
     <div class="note" id="intmsg"></div>
+  </section>
+
+  <section class="panel" id="fleetpanel" hidden>
+    <h3>Central view</h3>
+    <div id="fleetbox">Loading…</div>
+    <form id="fleetform" autocomplete="off">
+      <h4>Installations to watch</h4>
+      <div id="fleetrows"></div>
+      <div class="pinform">
+        <button type="button" class="gbtn" id="fleetadd">Add an installation</button>
+        <button type="submit" class="gbtn">Save on this Pi</button>
+        <button type="button" class="gbtn" id="fleetnow">Ask them now</button>
+        <button type="button" class="gbtn" id="fleetclose">Close</button>
+      </div>
+    </form>
+    <div class="note" id="fleetmsg">Watch the homes of your family or the offices you look after from one place. On each of them, sign in as admin, open Integrations and make a token for a central view. Then add its address and that token here. This Pi asks each one every two minutes, so your browser never needs to reach them, and alerts you when one cannot be reached or a Pi there stops answering DNS. Reach installations elsewhere through a VPN such as WireGuard or Tailscale, not over the open internet.</div>
   </section>
 
   <section class="panel" id="driftpanel" hidden>
@@ -1313,7 +1336,7 @@ const AF = { ntfy: { on: "a_ntfy_on", url: "a_ntfy_url", topic: "a_ntfy_topic", 
              gotify: { on: "a_go_on", url: "a_go_url", token: "a_go_token" }, pushover: { on: "a_po_on", user: "a_po_user", token: "a_po_token" },
              pagerduty: { on: "a_pd_on", key: "a_pd_key" }, webhook: { on: "a_wh_on", url: "a_wh_url", token: "a_wh_token" },
              mqtt: { on: "a_mq_on" } };
-const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity", "threat"];
+const AEV = ["dns", "peer", "vip", "hot", "sync", "storage", "maint", "cert", "gravity", "threat", "fleet"];
 function fillAlerts(a) {
   $("a_on").checked = a.enabled; $("a_quiet").value = a.quiet_min; $("a_rem").value = a.reminder_h; $("a_max").value = a.max_per_hour;
   AEV.forEach(k => $("a_e_" + k).checked = a.events[k] !== false);
@@ -1571,6 +1594,60 @@ $("i_mq_test").onclick = async () => {
   const b = await r.json().catch(() => ({}));
   $("i_mq_note").innerHTML = b.ok ? `<span class="ok">The broker accepted ${esc(PIS[i].name)}.</span>` : `<span class="bad">${esc(b.error || "refused")}</span>`;
 };
+$("i_newftok").onclick = async () => {
+  const i = repPi(); if (i == null) return;
+  if (!confirm(`Make a new token for a central view on ${PIS[i].name}? A token made earlier stops working.`)) return;
+  const r = await api(i, "/api/integrations", { op: "fleet-token" }); if (!r || !r.ok) return;
+  const b = await r.json();
+  $("i_ftok").innerHTML = `Address <code>${esc(PIS[i].base)}</code>, token <code>${esc(b.token)}</code>. Copy the token now, it is shown only once.`;
+};
+// ---- central view: other installations, asked by this Pi
+let fleetList = [];
+function fleetRow(x) {
+  return `<div class="pinform frow"><label>Name <input type="text" class="f_name" maxlength="40" value="${esc(x.name || "")}"></label>` +
+    `<label>Address <input type="text" class="f_url" placeholder="https://10.8.0.5:8099" value="${esc(x.url || "")}"></label>` +
+    `<label>Token <input type="password" class="f_tok" value="${esc(x.token || "")}"></label>` +
+    `<input type="hidden" class="f_pin" value="${esc(x.pin || "")}">` +
+    (x.pin ? `<button type="button" class="linkbtn fforget">Forget its certificate</button>` : "") +
+    `<button type="button" class="linkbtn fdel">Remove</button></div>`;
+}
+async function loadFleet(now) {
+  const i = repPi(); if (i == null) return;
+  const r = await api(i, "/api/fleet" + (now ? "?now=1" : ""), null, "GET"); if (!r || !r.ok) { $("fleetbox").innerHTML = `<span class="bad">No answer.</span>`; return; }
+  const b = await r.json();
+  if (!now || !fleetList.length) { fleetList = b.list || []; $("fleetrows").innerHTML = fleetList.map(fleetRow).join(""); }
+  $("fleetform").hidden = !can("admin", i);
+  $("fleetbox").innerHTML = (b.items || []).length ? `<table class="ulist"><tr><th>Installation</th><th>Pis</th><th>Problems</th><th>Queries a day</th><th>Version</th><th></th></tr>` +
+    b.items.map(x => {
+      if (!x.ok) return `<tr><td><span class="dot" style="background:var(--bad)"></span> ${esc(x.name)}</td><td colspan="4" class="bad">cannot be reached: ${esc(x.error || "")}</td><td></td></tr>`;
+      const su = x.summary || {}, pis = su.pis || [];
+      const bad = pis.some(p => p.dns === false) || (su.problems || []).length;
+      return `<tr><td><span class="dot" style="background:var(${bad ? "--bad" : "--ok"})"></span> ${esc(x.name)}<br><span class="muted">${esc(su.installation || "")}</span></td>` +
+        `<td>${pis.map(p => `<span class="${p.dns ? "ok" : "bad"}">${esc(p.name)}</span>${p.serving ? " <span class=\"muted\">serving</span>" : ""}${p.temp != null ? ` <span class="muted">${(+p.temp).toFixed(0)} °C</span>` : ""}`).join("<br>")}</td>` +
+        `<td>${(su.problems || []).length ? (su.problems || []).map(esc).join("<br>") : `<span class="ok">none</span>`}${su.suspicious ? `<br><span class="warn">${su.suspicious} suspicious</span>` : ""}</td>` +
+        `<td class="num">${su.queries_24h != null ? nf(su.queries_24h) : "–"}</td><td>${esc(su.version || "")}</td>` +
+        `<td><a href="${esc(x.url)}/" target="_blank" rel="noopener">Open</a></td></tr>`;
+    }).join("") + `</table>` : `<span class="muted">No installations yet.</span>`;
+}
+$("fleetopen").onclick = () => { closeAll(); $("fleetpanel").hidden = false; fleetList = []; loadFleet(); };
+$("fleetclose").onclick = () => { $("fleetpanel").hidden = true; };
+$("fleetnow").onclick = () => { $("fleetbox").textContent = "Asking…"; loadFleet(true); };
+$("fleetadd").onclick = () => { $("fleetrows").insertAdjacentHTML("beforeend", fleetRow({})); };
+$("fleetrows").addEventListener("click", e => {
+  const row = e.target.closest(".frow"); if (!row) return;
+  if (e.target.closest(".fdel")) row.remove();
+  if (e.target.closest(".fforget")) { row.querySelector(".f_pin").value = ""; e.target.remove(); }
+});
+$("fleetform").addEventListener("submit", async e => {
+  e.preventDefault();
+  const i = repPi(); if (i == null) return;
+  const list = [...document.querySelectorAll("#fleetrows .frow")].map(r => ({ name: r.querySelector(".f_name").value.trim(), url: r.querySelector(".f_url").value.trim(),
+    token: r.querySelector(".f_tok").value.trim(), pin: r.querySelector(".f_pin").value }));
+  const r = await api(i, "/api/fleet", { list }); if (!r) return;
+  const b = await r.json().catch(() => ({}));
+  $("fleetmsg").innerHTML = r.ok ? `<span class="ok">Saved on ${esc(PIS[i].name)}.</span>` : `<span class="bad">${esc(b.error || "refused")}</span>`;
+  if (r.ok) { fleetList = b.list; $("fleetrows").innerHTML = fleetList.map(fleetRow).join(""); loadFleet(true); }
+});
 $("i_newtok").onclick = async () => {
   if (!confirm("Make a new metrics token on every Pi? A token made earlier stops working.")) return;
   const out = await Promise.all(PIS.map(async (p, i) => {
@@ -2049,7 +2126,7 @@ function showWho() {
   const s = me();
   $("who").innerHTML = s ? `Signed in as <b>${esc(s.user)}</b>, ${esc(s.role)}` : "";
   $("signlbl").textContent = s ? "Sign out" : "Sign in";
-  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
+  $("usersopen").hidden = $("auditopen").hidden = $("alertsopen").hidden = $("bkopen").hidden = $("repopen").hidden = $("intopen").hidden = $("fleetopen").hidden = $("mtopen").hidden = $("hiopen").hidden = $("adminsec").hidden = !can("admin");
   $("pwopen").hidden = !s;
 }
 let signWait = null, signForTask = false, pinNudge = "";
@@ -2060,7 +2137,7 @@ function notice(text, kind) {
   clearTimeout(noticeTimer); noticeTimer = setTimeout(() => { n.hidden = true; }, 12000);
 }
 function askSignIn(msg) {
-  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
+  ["setpanel", "pwpanel", "userpanel", "auditpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel"].forEach(id => $(id).hidden = true);
   $("signpanel").hidden = false;
   $("signmsg").textContent = msg || "Signs you in on every Pi for 12 hours.";
   $("su").focus();
@@ -2220,7 +2297,7 @@ document.getElementById("cards").addEventListener("change", e => {
   proxySel[i] = [...document.querySelectorAll(`.pbox[data-pi="${i}"]`)].filter(b => b.checked).map(b => b.value);
   render();
 });
-const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel"].forEach(id => $(id).hidden = true);
+const closeAll = () => ["setpanel", "pwpanel", "userpanel", "auditpanel", "signpanel", "alertpanel", "driftpanel", "devpanel", "bkpanel", "reppanel", "intpanel", "mtpanel", "hipanel", "fleetpanel"].forEach(id => $(id).hidden = true);
 $("pwopen").onclick = () => { closeAll(); $("pwpanel").hidden = false; $("pwcur").focus(); mfaShow(); };
 // two factor sign in: the browser makes the key and the recovery codes, both Pis store the same ones
 const B32 = "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";
