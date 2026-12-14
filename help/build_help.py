@@ -71,7 +71,7 @@ def convert(src):
             while not lines[i].startswith("```"):
                 body.append(lines[i])
                 i += 1
-            out.append("<pre>" + html.escape("\n".join(body)) + "</pre>")
+            out.append("<pre tabindex=\"0\">" + html.escape("\n".join(body)) + "</pre>")
         elif ln.startswith("- "):
             items = []
             while i < len(lines) and lines[i].startswith("- "):
@@ -127,7 +127,7 @@ TEMPLATE = """<!DOCTYPE html>
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root {{ --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }}
+  :root {{ --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }}
   :root[data-theme="dark"] {{ --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }}
   @media (prefers-color-scheme: dark) {{
     :root:not([data-theme="light"]) {{ --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }}

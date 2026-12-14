@@ -11,7 +11,7 @@
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
   :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
@@ -104,9 +104,9 @@
 </section>
 <section class="sec" id="install"><h2><span class="n">3</span> Installing</h2>
 <p>Copy <code>install.sh</code> to each Pi and run it there. It asks for the addresses of the first two Pis and the shared address. Give the same answers and the same admin password on every Pi.</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
 <p>You can answer everything up front, which suits a script or a second run:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
      DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
      DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
      DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
@@ -162,7 +162,7 @@
 <p>The page then shows eight recovery codes, once. Keep them safe: each one signs you in once in place of a code if you lose your phone. A code from the app is accepted once and for about a minute, so the clocks of the Pis must be right. An admin can switch two factor sign in off for someone under <b>Users</b>.</p>
 <h3>Forgotten password or locked out</h3>
 <p>On the Pi, set a new admin password and lift every lock, then do the same on the other Pis:</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
@@ -177,7 +177,7 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <p>Each Pi keeps its last 14 configuration backups on its own disk. That copy dies with the disk, so an admin can add up to six destinations under <b>Backups</b>. Every backup, the nightly one and <b>Back up now</b>, is copied to each destination that is on, and every copy is checked after it arrives. <b>Test</b> sends a small file, checks it and removes it. Each destination keeps the newest copies of each Pi, 30 unless you choose otherwise, so all Pis can share one folder.</p>
 <table><tr><th>Destination</th><th>How to set it up</th></tr><tr><td>NAS share (SMB)</td><td><ul><li>Make a shared folder on the NAS and a user that may write to it</li><li>Enter the NAS address, share, folder, user and password</li></ul></td></tr><tr><td>Another machine (rsync over ssh)</td><td><ul><li>Save the destination once, then open Backups again: it shows each Pi's own key</li><li>Add that line to <code>~/.ssh/authorized_keys</code> of the user on that machine, then press Test</li></ul></td></tr><tr><td>Cloud (rclone)</td><td><ul><li>On the Pi: <code>sudo apt install rclone</code>, then <code>sudo rclone config</code> and create a remote</li><li>For SharePoint or OneDrive choose onedrive, answer No to auto config, run <code>rclone authorize "onedrive"</code> on your computer and paste the result back</li><li>Google Drive, Dropbox, S3, Backblaze and many more work the same way</li></ul></td></tr><tr><td>A folder on this Pi</td><td><ul><li>A USB stick or second disk under /mnt or /media</li><li>Protects against a damaged file, not against losing the Pi</li></ul></td></tr></table>
 <p>Tick <b>Encrypt before it leaves the Pi</b> for any destination you do not fully control. The copy is then encrypted with AES 256 and your passphrase, and only that passphrase opens it:</p>
-<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Keep the passphrase somewhere other than the Pis.</p>
 </section>
 <section class="sec" id="maint"><h2><span class="n">13</span> Maintenance window</h2>
@@ -189,11 +189,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
 <section class="sec" id="failover"><h2><span class="n">15</span> Failover with keepalived</h2>
 <p>With a shared address, your router hands out one DNS address, and keepalived moves it to another Pi when the one holding it fails. DNS Pair Watch can set this up for you. Run the installer with <code>DPW_FAILOVER=1</code> on every Pi of the site:</p>
-<pre>sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
 <p>It installs keepalived and writes <code>/etc/keepalived/keepalived.conf</code> from the settings. The first Pi of the site in the settings is the main one. The others are backups in the order they are listed. The Pis talk to each other directly, without multicast. Every few seconds keepalived runs a health check that only counts a Pi as healthy while <code>pihole-FTL</code> runs and answers a DNS question, so a Pi whose DNS stopped hands the address on even when the Pi itself is still up. The main Pi takes the address back 60 seconds after it is healthy again, so it does not flap.</p>
 <div class="box"><p>Safety comes first, because a mistake takes DNS down for the whole house. The setup refuses to run when the shared address already answers on the network and it is not one of your Pis. It never overwrites a keepalived configuration it did not write, unless you set <code>DPW_FAILOVER_REPLACE=1</code>, and then it keeps a copy next to it. Test it on your Pis, then run a failover drill.</p></div>
 <p>The <b>keepalived</b> row on each card shows whether the Pi holds the shared address, stands by or is in fault, and whether keepalived was set up by DNS Pair Watch or by you. <code>install.sh --uninstall</code> removes a configuration it wrote and puts back the one you had before, and leaves alone a setup it did not create. To see what the setup would do without changing anything:</p>
-<pre>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
 <p>DHCP failover is not part of it. nebula-sync copies the Pi-hole settings between the Pis.</p>
 </section>
 <section class="sec" id="proof"><h2><span class="n">16</span> Proving resilience</h2>
@@ -220,7 +220,7 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
 <section class="sec" id="signed"><h2><span class="n">19</span> Signed releases</h2>
 <p>Every release carries a signature, <code>install.sh.sig</code>, made with the DNS Pair Watch release key. Each Pi keeps the public half of that key, and <b>Update dashboard</b> and the maintenance window install a download only when its signature matches. To check a downloaded installer by hand:</p>
-<pre>echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
 <p>It must answer Good "dpw-release" signature. The key fingerprint is <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 </section>
@@ -233,7 +233,7 @@ ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install
 </section>
 <section class="sec" id="doctor"><h2><span class="n">22</span> The self check</h2>
 <p>On any Pi, run:</p>
-<pre>sudo dnspairwatch-doctor</pre>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
 <p>It goes through everything DNS Pair Watch relies on and says for each check ok, WARN or FAIL, with what to do. It checks the settings and whether this Pi is in them, Pi-hole and local DNS, the dashboard's services, that the dashboard answers on IPv4 and IPv6, the readings and details, access to the query database, the clock, the certificate, the release key, the admins and the audit trail, disk space, every other Pi's DNS and version, keepalived, nebula-sync and the backup copies. It changes nothing. <code>--json</code> gives the same for a script, and the exit code is 1 when something is broken. Run it after installing, after an update and whenever something looks wrong.</p>
 </section>
 <section class="sec" id="trouble"><h2><span class="n">23</span> Troubleshooting</h2>

@@ -17,8 +17,8 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <style>
   :root {
-    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec;
-    --ok: #1f9d55; --bad: #d64545; --warn: #d98a14; --gap: #b8bdc8;
+    --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec;
+    --ok: #1a7f4b; --bad: #c53030; --warn: #9a5a00; --gap: #b8bdc8;
     --s0: #2f6fdf; --s1: #c2410c; --s2: #15803d; --s3: #be185d; --s4: #0e7490; --s5: #a16207; --s6: #6d28d9; --s7: #4d7c0f; --p0: #7c3aed; --p1: #0f9d8a; --p2: #d97706;
   }
   :root { color-scheme: light; }
@@ -210,9 +210,14 @@
 .notice { position: sticky; top: 8px; z-index: 30; margin: 0 0 12px; padding: 10px 14px; border-radius: 10px; border: 1px solid var(--line); background: var(--card); box-shadow: 0 2px 10px rgba(0,0,0,.08); }
 .notice.ok { border-color: var(--ok); }
 .notice.warn { border-color: var(--warn); }
+  :focus-visible { outline: 2px solid var(--s0); outline-offset: 2px; border-radius: 4px; }
+  .skip { position: absolute; left: -9999px; top: 8px; z-index: 50; background: var(--card); color: var(--text); padding: 8px 12px; border-radius: 8px; border: 1px solid var(--line); }
+  .skip:focus { left: 8px; }
+  @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; } }
 </style>
 </head>
 <body>
+<a class="skip" href="#main">Skip to the dashboard</a>
 <div class="layout">
 <aside class="side" id="side">
   <div class="sidetop">
@@ -246,7 +251,7 @@
     <button data-t="light">Light</button><button data-t="dark">Dark</button><button data-t="system">System</button>
   </div>
 </aside>
-<main>
+<main id="main" tabindex="-1">
   <div class="notice" id="notice" role="status" aria-live="polite" hidden></div>
   <header>
     <div>
@@ -259,7 +264,7 @@
       </div>
       <form class="custom" id="custom">
         <span>or pick dates</span>
-        <input type="date" id="dfrom" required> <span>to</span> <input type="date" id="dto" required>
+        <input type="date" id="dfrom" required aria-label="First day"> <span>to</span> <input type="date" id="dto" required aria-label="Last day">
         <button type="submit">Show</button>
       </form>
     </div>
@@ -291,7 +296,8 @@
         <label>Email for expiry notices from Let's Encrypt, optional <input type="text" id="le_email" autocomplete="email"></label>
         <label>Cloudflare API token, allowed to edit DNS of that zone <input type="password" id="le_token" autocomplete="off"></label>
         <label class="chk"><input type="checkbox" id="le_staging"> Try the test service first, its certificates are not trusted by browsers</label>
-        <label class="chk"><input type="checkbox" id="le_agree"> I accept the <a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener">Let's Encrypt Subscriber Agreement</a></label>
+        <label class="chk"><input type="checkbox" id="le_agree"> I accept the Let's Encrypt Subscriber Agreement</label>
+        <div class="hint"><a href="https://letsencrypt.org/repository/" target="_blank" rel="noopener" style="display:inline-block;padding:5px 0">Read the Subscriber Agreement</a></div>
         <div class="pinform"><button type="button" class="gbtn" id="le_go">Get Let's Encrypt certificates</button></div>
       </fieldset>
       <div class="wide pinform">
@@ -1129,7 +1135,8 @@ function cards(now) {
     const body = ROWS.map(r => {
       if (r.cat) {
         sec = typeof r.cat === "function" ? r.cat() : r.cat;
-        const h = `<div class="cat${first ? " first" : ""}${openSecs().includes(r.key || sec) ? " open" : ""}" data-sec="${esc(r.key || sec)}">${sec}</div>`;
+        const isOpen = openSecs().includes(r.key || sec), narrow = window.innerWidth <= 760;
+        const h = `<div class="cat${first ? " first" : ""}${isOpen ? " open" : ""}" data-sec="${esc(r.key || sec)}"${narrow ? ` role="button" tabindex="0" aria-expanded="${isOpen}"` : ""}>${sec}</div>`;
         sec = r.key || sec; first = false; return h;
       }
       return `<div class="row${openSecs().includes(sec) ? "" : " shut"}" data-sec="${esc(sec)}"><span>${r[0]}</span><span>${r[1](c)}</span></div>`;
@@ -1156,8 +1163,11 @@ document.getElementById("cards").addEventListener("click", e => {
   const k = h.dataset.sec, l = openSecs(), on = !l.includes(k);
   openSecs.v = on ? [...l, k] : l.filter(x => x !== k);
   try { localStorage.setItem("dpw-open", JSON.stringify(openSecs.v)); } catch (err) {}
-  document.querySelectorAll(`#cards .cat[data-sec="${CSS.escape(k)}"]`).forEach(x => x.classList.toggle("open", on));
+  document.querySelectorAll(`#cards .cat[data-sec="${CSS.escape(k)}"]`).forEach(x => { x.classList.toggle("open", on); x.setAttribute("aria-expanded", on); });
   document.querySelectorAll(`#cards .row[data-sec="${CSS.escape(k)}"]`).forEach(x => x.classList.toggle("shut", !on));
+});
+document.getElementById("cards").addEventListener("keydown", e => {
+  if ((e.key === "Enter" || e.key === " ") && e.target.closest(".cat[role=button]")) { e.preventDefault(); e.target.click(); }
 });
 // one line per Pi at the top of a phone: answering or not, temperature and waiting updates; a tap goes to its card
 function compactView(C, now) {
@@ -1766,7 +1776,7 @@ function qChart() {
   const st_ = niceStep(mx / 4), hi = Math.ceil(mx / st_) * st_ || 1;
   const x = ts => L + (ts - from) / (to - from) * (W - L - R), y = v => T + (1 - v / hi) * (H - T - B);
   const bw = Math.max(1, (W - L - R) * step / (to - from) - 1);
-  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Chart over time, with its latest values in the legend">`;
   for (let v = 0; v <= hi + 1e-9; v += st_) s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${v >= 1000 ? (v / 1000) + "k" : v}</text>`;
   timeTicks(from, to).forEach(ts => { s += `<text x="${x(ts)}" y="${H - 6}" text-anchor="middle">${tickLabel(ts, to - from)}</text>`; });
   rows.forEach(([b, [n, k]]) => {
@@ -1828,7 +1838,7 @@ function lineChart(id, legendId, key, maxKey, unit, refs, from, to, only) {
   hi = Math.ceil(hi / step) * step; lo = Math.floor(lo / step) * step;
   const x = ts => L + (ts - from) / (to - from) * (W - L - R);
   const y = v => T + (1 - (v - lo) / (hi - lo)) * (H - T - B);
-  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Chart over time, with its latest values in the legend">`;
   for (let v = lo; v <= hi + 1e-9; v += step) {
     s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/>`;
     s += `<text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${+v.toFixed(1)}</text>`;
@@ -1892,7 +1902,7 @@ function strips(from, to) {
       if (b > a) s += `<rect x="${a}" y="0" width="${Math.max(b - a, 0.8)}" height="${H}" fill="${g.c}"/>`;
     });
     return s + `</svg>`;
-  }).join("") + `<svg viewBox="0 0 1000 18">${timeTicks(from, to).map(ts => `<text x="${x(ts)}" y="14" text-anchor="middle">${tickLabel(ts, to - from)}</text>`).join("")}</svg>`;
+  }).join("") + `<svg viewBox="0 0 1000 18" aria-hidden="true">${timeTicks(from, to).map(ts => `<text x="${x(ts)}" y="14" text-anchor="middle">${tickLabel(ts, to - from)}</text>`).join("")}</svg>`;
 }
 
 function events(now) {
@@ -2033,7 +2043,7 @@ function upChart(id, legendId, key, failKey, from, to) {
   const step = niceStep(hi / 5); hi = Math.ceil(hi / step) * step;
   const x = ts => L + (ts - from) / (to - from) * (W - L - R);
   const y = v => T + (1 - v / hi) * (H - T - B);
-  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none">`;
+  let s = `<svg viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Chart over time, with its latest values in the legend">`;
   for (let v = 0; v <= hi + 1e-9; v += step) {
     s += `<line x1="${L}" x2="${W - R}" y1="${y(v)}" y2="${y(v)}" stroke="var(--line)"/><text x="${L - 6}" y="${y(v) + 4}" text-anchor="end">${+v.toFixed(1)}</text>`;
   }

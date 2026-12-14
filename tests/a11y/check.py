@@ -1,0 +1,121 @@
+#!/usr/bin/env python3
+# DNS Pair Watch for Pi-hole. Copyright (c) 2026 John Zeppos. MIT licence.
+"""Checks the dashboard and every help page against WCAG 2.1 level A and AA with axe-core, in light and
+dark, with every panel opened once. Needs: pip install playwright, playwright install chromium,
+npm install axe-core (its folder given as AXE, default ./node_modules/axe-core).
+Exit code 1 when anything is found, with each finding and where it is."""
+import asyncio
+import json
+import os
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SRC = os.path.join(os.path.dirname(os.path.dirname(HERE)), "src")
+AXE = os.path.join(os.environ.get("AXE", "node_modules/axe-core"), "axe.min.js")
+TAGS = ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]
+PANELS = ["setopen", "usersopen", "alertsopen", "bkopen", "mtopen", "hiopen", "repopen", "auditopen", "intopen", "fleetopen", "pwopen"]
+
+
+def free_port():
+    s = socket.socket()
+    s.bind(("127.0.0.1", 0))
+    p = s.getsockname()[1]
+    s.close()
+    return p
+
+
+def start():
+    base = tempfile.mkdtemp()
+    for d in ("www", "conf", "auth", "spool", "audit", "tls", "backups"):
+        os.makedirs(os.path.join(base, d))
+    for f in os.listdir(os.path.join(SRC, "www")):
+        shutil.copy(os.path.join(SRC, "www", f), os.path.join(base, "www", f))
+    port = free_port()
+    json.dump({"pis": [{"name": "pi-hole", "role": "Master", "ip": "127.0.0.1"}, {"name": "pi-backup", "role": "Backup", "ip": "127.0.0.2"}],
+               "shared_ip": "", "port": port, "https": False, "hot": 70, "alert": 80}, open(os.path.join(base, "conf", "config.json"), "w"))
+    json.dump({"ip": "127.0.0.1"}, open(os.path.join(base, "www", "info.json"), "w"))
+    now = int(time.time())
+    with open(os.path.join(base, "www", "data.csv"), "w") as f:
+        for i in range(60):
+            f.write(f"{now - (60 - i) * 120},{45 + i % 5},1,{5 + i % 3},0x0,0,2,350000,3000,5.1,4.2,,1\n")
+    env = dict(os.environ, DPW_WWW=os.path.join(base, "www"), DPW_BASE=base, DPW_LIB=os.path.join(SRC, "bin"))
+    subprocess.run([sys.executable, os.path.join(SRC, "bin", "dpw_sec.py"), "set-user", "john", "admin"], env=dict(env, DPW_PASSWORD="John-Admin-2026"), check=True)
+    proc = subprocess.Popen([sys.executable, os.path.join(SRC, "bin", "server.py")], env=env, stderr=subprocess.DEVNULL)
+    time.sleep(1.5)
+    return proc, port, base
+
+
+async def audit(page, where, found):
+    await page.add_script_tag(path=AXE)
+    r = await page.evaluate("""async tags => { const r = await axe.run(document, { runOnly: { type: 'tag', values: tags } });
+        return r.violations.map(v => ({ id: v.id, impact: v.impact, help: v.help, nodes: v.nodes.slice(0, 4).map(n => n.target.join(' ') + ' | ' + (n.failureSummary || '').split('\\n')[1]) })) }""", TAGS)
+    for v in r:
+        key = (v["id"], tuple(v["nodes"]))
+        if key not in found:
+            found[key] = (where, v)
+
+
+async def main():
+    from playwright.async_api import async_playwright
+    proc, port, base = start()
+    found = {}
+    try:
+        async with async_playwright() as p:
+            br = await p.chromium.launch()
+            b = await br.new_context(bypass_csp=True)
+            for theme in ("light", "dark"):
+                for lang in sys.argv[1:] or ["en"]:
+                    ctx = await br.new_context(bypass_csp=True)
+                    pg = await ctx.new_page()
+                    await pg.set_viewport_size({"width": 1366, "height": 900})
+                    await pg.add_init_script(f"localStorage.setItem('dpw-theme','{theme}'); localStorage.setItem('dpw-lang','{lang}')")
+                    await pg.route(f"http://127.0.0.2:{port}/**", lambda r: r.abort())
+                    await pg.route("https://api.github.com/**", lambda r: r.fulfill(json={"tag_name": "v1"}))
+                    await pg.goto(f"http://127.0.0.1:{port}/index.html")
+                    await pg.wait_for_timeout(1500)
+                    await audit(pg, f"dashboard, {theme}, {lang}", found)
+                    await pg.click("#signbtn")
+                    await pg.wait_for_selector("#su", state="visible")
+                    await audit(pg, f"sign in, {theme}, {lang}", found)
+                    if not await pg.locator("#su").is_visible():
+                        await pg.click("#signbtn")
+                    await pg.fill("#su", "john")
+                    await pg.fill("#sp", "John-Admin-2026")
+                    await pg.click("#signform button[type=submit]")
+                    await pg.wait_for_timeout(1500)
+                    for pid in PANELS:
+                        if await pg.locator("#" + pid).is_visible():
+                            await pg.click("#" + pid)
+                            await pg.wait_for_timeout(500)
+                            await audit(pg, f"{pid}, {theme}, {lang}", found)
+                    await pg.set_viewport_size({"width": 390, "height": 844})
+                    await pg.click("#homebtn") if await pg.locator("#homebtn").is_visible() else None
+                    await pg.wait_for_timeout(500)
+                    await audit(pg, f"phone, {theme}, {lang}", found)
+                    await ctx.close()
+                    for h in ["help.html?stay"] + [f"help.{x}.html" for x in ("de", "fr", "it", "es", "el") if os.path.exists(os.path.join(SRC, "www", f"help.{x}.html"))]:
+                        pg = await b.new_page()
+                        await pg.add_init_script(f"localStorage.setItem('dpw-theme','{theme}')")
+                        await pg.goto(f"http://127.0.0.1:{port}/{h}")
+                        await pg.wait_for_timeout(600)
+                        await audit(pg, f"{h}, {theme}", found)
+                        await pg.close()
+            await br.close()
+    finally:
+        proc.terminate()
+        shutil.rmtree(base, ignore_errors=True)
+    for (vid, _), (where, v) in sorted(found.items(), key=lambda x: x[0][0]):
+        print(f"[{v['impact']}] {vid}: {v['help']}  ({where})")
+        for n in v["nodes"]:
+            print("    " + n)
+    print(f"{len(found)} finding(s)")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(asyncio.run(main()))

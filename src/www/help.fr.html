@@ -11,7 +11,7 @@
 <link rel="icon" type="image/svg+xml" href="favicon.svg?v=15">
 <link rel="apple-touch-icon" href="apple-touch-icon.png?v=15">
 <style>
-  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #6b7385; --line: #e3e6ec; --link: #2f6fdf; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
+  :root { --bg: #f6f7f9; --card: #ffffff; --text: #1d2330; --muted: #5f6778; --line: #e3e6ec; --link: #2259c7; --code: #eef0f4; --mark: #fff2a8; color-scheme: light; }
   :root[data-theme="dark"] { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
   @media (prefers-color-scheme: dark) {
     :root:not([data-theme="light"]) { --bg: #12151b; --card: #1b2029; --text: #e6e9ef; --muted: #98a1b3; --line: #2c3340; --link: #6d9cf2; --code: #252b36; --mark: #5a4b00; color-scheme: dark; }
@@ -104,9 +104,9 @@
 </section>
 <section class="sec" id="install"><h2><span class="n">3</span> Installer</h2>
 <p>Copiez <code>install.sh</code> sur chaque Pi et lancez-le là. Il demande les adresses des deux premiers Pi et l'adresse partagée. Donnez les mêmes réponses et le même mot de passe admin sur chaque Pi.</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; bash install.sh</pre>
 <p>Vous pouvez tout indiquer d'avance, ce qui convient à un script ou à un deuxième passage :</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-strong-password&#x27; \
      DPW_PI1_NAME=&#x27;pi-hole&#x27; DPW_PI1_ROLE=&#x27;Master&#x27; DPW_PI1_IP=&#x27;192.168.1.10&#x27; \
      DPW_PI2_NAME=&#x27;pi-backup&#x27; DPW_PI2_ROLE=&#x27;Backup&#x27; DPW_PI2_IP=&#x27;192.168.1.11&#x27; \
      DPW_SHARED_IP=&#x27;192.168.1.12&#x27; bash install.sh</pre>
@@ -162,7 +162,7 @@
 <p>La page affiche alors huit codes de récupération, une seule fois. Gardez-les en lieu sûr : chacun vous connecte une fois à la place d'un code si vous perdez votre téléphone. Un code de l'application n'est accepté qu'une fois et pendant environ une minute, les horloges des Pi doivent donc être justes. Un admin peut désactiver la connexion à deux facteurs de quelqu'un sous <b>Utilisateurs</b>.</p>
 <h3>Mot de passe oublié ou compte bloqué</h3>
 <p>Sur le Pi, définissez un nouveau mot de passe admin et levez tous les blocages, puis faites de même sur les autres Pi :</p>
-<pre>sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
+<pre tabindex="0">sudo DPW_PASSWORD=&#x27;a-new-password&#x27; python3 /usr/local/lib/dnspairwatch/dpw_sec.py set-user admin admin
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py unlock
 sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
@@ -177,7 +177,7 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 <p>Chaque Pi garde ses 14 dernières sauvegardes de configuration sur son propre disque. Cette copie disparaît avec le disque, c'est pourquoi un admin peut ajouter jusqu'à six destinations sous <b>Sauvegardes</b>. Chaque sauvegarde, celle de la nuit et <b>Sauvegarder maintenant</b>, est copiée vers chaque destination activée, et chaque copie est vérifiée à son arrivée. <b>Tester</b> envoie un petit fichier, le vérifie et le supprime. Chaque destination garde les copies les plus récentes de chaque Pi, 30 sauf autre choix, si bien que tous les Pi peuvent partager un dossier.</p>
 <table><tr><th>Destination</th><th>Comment la configurer</th></tr><tr><td>Partage NAS (SMB)</td><td><ul><li>Créez sur le NAS un dossier partagé et un utilisateur qui peut y écrire</li><li>Saisissez l'adresse du NAS, le partage, le dossier, l'utilisateur et le mot de passe</li></ul></td></tr><tr><td>Autre machine (rsync via ssh)</td><td><ul><li>Enregistrez la destination une fois, puis rouvrez Sauvegardes : la clé de chaque Pi s'affiche</li><li>Ajoutez cette ligne à <code>~/.ssh/authorized_keys</code> de l'utilisateur sur cette machine, puis appuyez sur Tester</li></ul></td></tr><tr><td>Cloud (rclone)</td><td><ul><li>Sur le Pi : <code>sudo apt install rclone</code>, puis <code>sudo rclone config</code> et créez un remote</li><li>Pour SharePoint ou OneDrive choisissez onedrive, répondez Non à la configuration automatique, lancez <code>rclone authorize "onedrive"</code> sur votre ordinateur et recollez le résultat</li><li>Google Drive, Dropbox, S3, Backblaze et bien d'autres fonctionnent de la même façon</li></ul></td></tr><tr><td>Un dossier sur ce Pi</td><td><ul><li>Une clé USB ou un second disque sous /mnt ou /media</li><li>Protège d'un fichier endommagé, pas de la perte du Pi</li></ul></td></tr></table>
 <p>Cochez <b>Chiffrer avant de quitter le Pi</b> pour toute destination que vous ne contrôlez pas entièrement. La copie est alors chiffrée en AES 256 avec votre phrase secrète, et seule cette phrase l'ouvre :</p>
-<pre>openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
+<pre tabindex="0">openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -in backup.zip.enc -out backup.zip</pre>
 <p>Gardez la phrase secrète ailleurs que sur les Pi.</p>
 </section>
 <section class="sec" id="maint"><h2><span class="n">13</span> Fenêtre de maintenance</h2>
@@ -189,11 +189,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
 <section class="sec" id="failover"><h2><span class="n">15</span> Basculement avec keepalived</h2>
 <p>Avec une adresse partagée, votre routeur distribue une seule adresse DNS, et keepalived la déplace vers un autre Pi quand celui qui la détient tombe en panne. DNS Pair Watch peut la mettre en place pour vous. Lancez l'installateur avec <code>DPW_FAILOVER=1</code> sur chaque Pi du site :</p>
-<pre>sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
+<pre tabindex="0">sudo DPW_FAILOVER=1 DPW_PASSWORD=&#x27;...&#x27; bash install.sh</pre>
 <p>Il installe keepalived et écrit <code>/etc/keepalived/keepalived.conf</code> à partir des paramètres. Le premier Pi du site dans les paramètres est le principal. Les autres sont des secours, dans l'ordre de la liste. Les Pi se parlent directement, sans multicast. Toutes les quelques secondes, keepalived lance une vérification qui ne compte un Pi comme sain que tant que <code>pihole-FTL</code> tourne et répond à une question DNS. Un Pi dont le DNS s'est arrêté cède donc l'adresse même si le Pi lui-même tourne encore. Le Pi principal reprend l'adresse 60 secondes après être redevenu sain, pour qu'elle ne fasse pas d'aller-retour.</p>
 <div class="box"><p>La sécurité passe d'abord, car une erreur coupe le DNS de toute la maison. La mise en place refuse de démarrer quand l'adresse partagée répond déjà sur le réseau et que ce n'est pas l'un de vos Pi. Elle n'écrase jamais une configuration keepalived qu'elle n'a pas écrite, sauf si vous réglez <code>DPW_FAILOVER_REPLACE=1</code>, et elle en garde alors une copie à côté. Testez-la sur vos Pi, puis faites un exercice de basculement.</p></div>
 <p>La ligne <b>keepalived</b> de chaque carte indique si le Pi détient l'adresse partagée, est en attente ou en défaut, et si keepalived a été configuré par DNS Pair Watch ou par vous. <code>install.sh --uninstall</code> retire une configuration qu'il a écrite, remet celle que vous aviez avant et laisse intacte une configuration qu'il n'a pas créée. Pour voir ce que la mise en place ferait sans rien changer :</p>
-<pre>sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
+<pre tabindex="0">sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check</pre>
 <p>Le basculement DHCP n'en fait pas partie. nebula-sync copie les paramètres de Pi-hole entre les Pi.</p>
 </section>
 <section class="sec" id="proof"><h2><span class="n">16</span> Prouver la résilience</h2>
@@ -220,7 +220,7 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
 <section class="sec" id="signed"><h2><span class="n">19</span> Versions signées</h2>
 <p>Chaque version porte une signature, <code>install.sh.sig</code>, faite avec la clé de publication de DNS Pair Watch. Chaque Pi garde la moitié publique de cette clé, et <b>Mettre à jour le tableau de bord</b> ainsi que la fenêtre de maintenance n'installent un téléchargement que si sa signature correspond. Pour vérifier à la main un installateur téléchargé :</p>
-<pre>echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
 <p>La réponse doit être Good "dpw-release" signature. L'empreinte de la clé est <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
 </section>
@@ -233,7 +233,7 @@ ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install
 </section>
 <section class="sec" id="doctor"><h2><span class="n">22</span> L'autodiagnostic</h2>
 <p>Sur n'importe quel Pi, lancez :</p>
-<pre>sudo dnspairwatch-doctor</pre>
+<pre tabindex="0">sudo dnspairwatch-doctor</pre>
 <p>Il passe en revue tout ce dont DNS Pair Watch dépend et indique pour chaque vérification ok, WARN ou FAIL, avec ce qu'il faut faire. Il vérifie les paramètres et si ce Pi y figure, Pi-hole et le DNS local, les services du tableau de bord, que le tableau de bord répond en IPv4 et en IPv6, les mesures et les détails, l'accès à la base des requêtes, l'horloge, le certificat, la clé de publication, les admins et le journal d'audit, l'espace disque, le DNS et la version de chaque autre Pi, keepalived, nebula-sync et les copies de sauvegarde. Il ne change rien. <code>--json</code> donne la même chose pour un script, et le code de sortie vaut 1 quand quelque chose est cassé. Lancez-le après l'installation, après une mise à jour et chaque fois que quelque chose semble anormal.</p>
 </section>
 <section class="sec" id="trouble"><h2><span class="n">23</span> Dépannage</h2>

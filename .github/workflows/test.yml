@@ -44,3 +44,20 @@ jobs:
         run: python -m unittest tests/test_mqtt.py -v
       - name: Suspicious traffic
         run: python -m unittest tests/test_threat.py -v
+  accessibility:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Tools
+        run: |
+          pip install playwright
+          python -m playwright install --with-deps chromium
+          npm install --no-save axe-core@4
+      - name: WCAG 2.1 and 2.2 level AA, dashboard and help, light and dark, every language
+        run: AXE=node_modules/axe-core python tests/a11y/check.py en de fr it es el
