@@ -71,6 +71,33 @@ class Sec(unittest.TestCase):
         os.remove(p)
         self.assertFalse(self.s.audit_verify()["ok"])
 
+    def test_users_copy_between_pis(self):
+        s = self.s
+        self.assertIsNone(s.set_user("john", "admin", "John-Admin-2026"))
+        self.assertIsNone(s.set_user("eva", "viewer", "Eva-Viewer-2026"))
+        d1, exported = s.users_digest(), s.export_users()
+        self.assertEqual(set(exported), {"john", "eva"})
+        self.assertIn("hash", exported["john"])
+        # the other Pi: only its own admin, with a different password
+        shutil.rmtree(os.path.join(self.dir, "auth")); os.makedirs(os.path.join(self.dir, "auth"))
+        self.assertIsNone(s.set_user("john", "admin", "Other-Pass-2026"))
+        self.assertNotEqual(s.users_digest(), d1)
+        tok = s.login("john", "Other-Pass-2026", "10.0.0.5")[0]
+        # refused: no admin, losing your own admin role, broken records
+        self.assertIn("no admin", s.import_users({"eva": exported["eva"]}, "john"))
+        self.assertIn("your own admin", s.import_users({"x1": exported["john"], "eva": exported["eva"]}, "john"))
+        bad = json.loads(json.dumps(exported)); bad["eva"]["hash"] = "zz"
+        self.assertIn("eva", s.import_users(bad, "john"))
+        bad = json.loads(json.dumps(exported)); bad["eva"]["role"] = "root"
+        self.assertIn("eva", s.import_users(bad, "john"))
+        self.assertEqual(s.users_digest(), s.users_digest())
+        # accepted: the same users, the same fingerprint, the old password stops working and its session ends
+        self.assertIsNone(s.import_users(exported, "john"))
+        self.assertEqual(s.users_digest(), d1)
+        self.assertIsNone(s.session(tok))
+        self.assertTrue(s.login("eva", "Eva-Viewer-2026", "10.0.0.5")[0])
+        self.assertFalse(s.login("john", "Other-Pass-2026", "10.0.0.6")[0])
+
     def test_last_admin_is_kept(self):
         os.environ["DPW_PASSWORD"] = "First-Admin-1"
         self.assertEqual(self.s.main(["x", "set-user", "boss", "admin"]), 0)

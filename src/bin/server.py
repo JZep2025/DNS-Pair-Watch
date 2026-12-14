@@ -859,10 +859,10 @@ class Handler(http.server.SimpleHTTPRequestHandler):
     def _json(self, code, obj):
         return self._send(json.dumps(obj), "application/json", code)
 
-    def _body(self):
+    def _body(self, limit=8000):
         try:
             n = int(self.headers.get("Content-Length", "0"))
-            b = json.loads(self.rfile.read(min(n, 8000)) or b"{}")
+            b = json.loads(self.rfile.read(min(n, limit)) or b"{}")
             return b if isinstance(b, dict) else {}
         except ValueError:
             return {}
@@ -917,7 +917,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             if u.path == "/api/users":
                 if not self._auth("admin"):
                     return
-                return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts()})
+                return self._json(200, {"users": sec.list_users(), "locked": sec.lockouts(), "digest": sec.users_digest()})
             if u.path in ("/api/report", "/api/report.pdf"):
                 s = self._auth("admin")
                 if not s:
@@ -1115,6 +1115,16 @@ class Handler(http.server.SimpleHTTPRequestHandler):
         elif op == "mfa-reset":
             err = sec.mfa_off(name)
             sec.audit("mfa.reset", "failed" if err else "ok", s["user"], self._ip(), err or "two factor sign in switched off by an admin", name)
+        elif op == "export":
+            # the full records, password hashes and two factor secrets included, for copying to another Pi
+            sec.audit("users.export", "ok", s["user"], self._ip(), f"{len(sec.load_users())} users")
+            return self._json(200, {"users": sec.export_users(), "digest": sec.users_digest()})
+        elif op == "import":
+            err = sec.import_users(body.get("users"), s["user"])
+            sec.audit("users.import", "failed" if err else "ok", s["user"], self._ip(),
+                      err or f"{len(body.get('users') or {})} users copied from {str(body.get('source', 'another Pi'))[:40]}")
+            if not err:
+                return self._json(200, {"users": sec.list_users(), "digest": sec.users_digest()})
         elif op == "delete":
             err = "you cannot remove yourself" if name == s["user"] else sec.delete_user(name)
             sec.audit("user.delete", "failed" if err else "ok", s["user"], self._ip(), err or "", name)
@@ -1208,7 +1218,7 @@ class Handler(http.server.SimpleHTTPRequestHandler):
             with open(os.path.join(SPOOLDIR, "refresh.request"), "w") as f:
                 f.write(str(int(now)))
             return self._json(202, {"queued": int(now)})
-        body = self._body()
+        body = self._body(300000 if urllib.parse.urlparse(self.path).path == "/api/users" else 8000)
         if path == "/api/login":
             with LOGIN_LOCK:
                 return self._login(body)

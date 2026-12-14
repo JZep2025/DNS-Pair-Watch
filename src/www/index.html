@@ -2181,6 +2181,28 @@ $("pwform").addEventListener("submit", async e => {
 
 // users: the same list on both Pis, every change is sent to both
 async function adminTargets() { return PIS.map((p, i) => i).filter(i => PIS[i].base && can("admin", i)); }
+let usersLists = [];
+async function copyUsers() {
+  const from = usersLists.findIndex(Boolean);
+  if (from < 0) return;
+  const to = PIS.map((p, i) => i).filter(i => i !== from && usersLists[i] && usersLists[i].digest !== usersLists[from].digest);
+  if (!to.length) return;
+  if (!confirm(`Copy every user of ${PIS[from].name}, with passwords, roles and two factor sign in, to ${to.map(i => PIS[i].name).join(", ")}?\n\nUsers that only exist there are removed, and those users are signed out.`)) return;
+  try {
+    const r = await fetch(PIS[from].base + "/api/users", { method: "POST", headers: authH(from, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "export" }) });
+    const b = await r.json();
+    if (!r.ok) throw new Error(b.error || "refused");
+    const res = await Promise.all(to.map(async i => {
+      try {
+        const q = await fetch(PIS[i].base + "/api/users", { method: "POST", headers: authH(i, { "Content-Type": "application/json" }), body: JSON.stringify({ op: "import", users: b.users, source: PIS[from].name }) });
+        const a = await q.json().catch(() => ({}));
+        return { i, ok: q.ok, text: q.ok ? "copied" : (a.error || "refused") };
+      } catch (e) { return { i, ok: false, text: "unreachable" }; }
+    }));
+    $("usermsg").innerHTML = res.map(x => `${esc(PIS[x.i].short)}: <span class="${x.ok ? "ok" : "bad"}">${esc(x.text)}</span>`).join(" · ");
+  } catch (e) { $("usermsg").innerHTML = `<span class="bad">${esc(PIS[from].name)}: ${esc(e.message || "unreachable")}</span>`; }
+  loadUsers();
+}
 async function loadUsers() {
   const lists = await Promise.all(PIS.map(async (p, i) => {
     if (!p.base || !can("admin", i)) return null;
@@ -2188,14 +2210,18 @@ async function loadUsers() {
   }));
   const main = lists.find(Boolean);
   if (!main) { $("userlist").innerHTML = `<span class="bad">Cannot read the users, sign in as admin.</span>`; return; }
-  const key = l => l && JSON.stringify(l.users.map(u => [u.name, u.role]));
-  const differ = lists.filter(Boolean).some(l => key(l) !== key(main));
+  usersLists = lists;
+  const differ = lists.filter(Boolean).some(l => l.digest !== main.digest);
+  const unread = PIS.map((p, i) => i).filter(i => PIS[i].base && !lists[i]);
   const locked = lists.filter(Boolean).flatMap(l => l.locked);
   $("userlist").innerHTML = `<table class="ulist"><tr><th>User</th><th>Role</th><th>Two factor</th><th>Last changed</th><th></th></tr>` +
     main.users.map(u => `<tr><td>${esc(u.name)}${u.from_pin ? ` <span class="warn">still the old PIN</span>` : ""}</td><td>${esc(u.role)}</td>` +
       `<td>${u.mfa ? `<span class="ok">on</span> <button type="button" class="linkbtn umfa" data-n="${esc(u.name)}">Reset</button>` : `<span class="muted">off</span>`}</td><td>${u.changed ? fmtTime(u.changed) : "–"}</td>` +
       `<td><button type="button" class="linkbtn uedit" data-n="${esc(u.name)}" data-r="${esc(u.role)}">Edit</button> <button type="button" class="linkbtn udel" data-n="${esc(u.name)}">Remove</button></td></tr>`).join("") + `</table>` +
-    (differ ? `<div class="warn">The Pis have different users. Saving a user writes it to all of them.</div>` : "") +
+    (differ ? `<div class="warn">The Pis do not hold the same users, passwords and two factor settings. ` +
+      `<button type="button" class="linkbtn" id="ucopy">Copy the users of ${esc(PIS[lists.indexOf(main)].name)} to every other Pi</button></div>` :
+      lists.filter(Boolean).length > 1 ? `<div class="ok">Every Pi holds the same users.</div>` : "") +
+    (unread.length ? `<div class="muted">Not compared: ${unread.map(i => esc(PIS[i].name)).join(", ")}. Sign in there as admin too, for example with the password given when it was installed.</div>` : "") +
     (locked.length ? `<div class="warn">Locked after wrong passwords: ${locked.map(l => esc(l.what.replace(/^(user|ip):/, "")) + " until " + fmtClock(l.until)).join(", ")} <button type="button" class="linkbtn" id="unlockall">Unlock now</button></div>` : "");
 }
 async function userChange(body, done) {
@@ -2220,6 +2246,7 @@ $("userform").addEventListener("submit", e => {
   $("upw").value = "";
 });
 $("userlist").addEventListener("click", async e => {
+  if (e.target.closest("#ucopy")) return copyUsers();
   const ed = e.target.closest(".uedit"), del = e.target.closest(".udel");
   if (ed) { $("un").value = ed.dataset.n; $("ur").value = ed.dataset.r; $("upw").focus(); }
   if (del && confirm(`Remove the user ${del.dataset.n} from every Pi?`)) userChange({ op: "delete", name: del.dataset.n }, "removed");

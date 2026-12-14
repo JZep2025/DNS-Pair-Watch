@@ -133,6 +133,51 @@ def delete_user(name):
     return None
 
 
+USER_KEYS = {"role", "algo", "iter", "salt", "hash", "created", "changed", "from_pin", "totp", "recovery"}
+
+
+def users_digest():
+    """A fingerprint of the users, roles, passwords and two factor secrets, so Pis can tell whether they hold the same list."""
+    return hashlib.sha256(_canon(load_users()).encode()).hexdigest()[:16]
+
+
+def export_users():
+    return {n: {k: v for k, v in u.items() if k in USER_KEYS} for n, u in load_users().items()}
+
+
+def import_users(users, keep):
+    """Replaces the users of this Pi with those of another Pi. Refused unless the list is well formed,
+    has an admin, and still holds `keep`, the admin doing it, as an admin."""
+    if not isinstance(users, dict) or not 1 <= len(users) <= 200:
+        return "the list of users is empty or too long"
+    clean = {}
+    for n, u in users.items():
+        if not isinstance(n, str) or not re.fullmatch(NAME_RE, n) or not isinstance(u, dict):
+            return f"the user {str(n)[:32]!r} is not valid"
+        u = {k: v for k, v in u.items() if k in USER_KEYS}
+        if u.get("role") not in ROLES or not isinstance(u.get("salt"), str) or not isinstance(u.get("hash"), str):
+            return f"the user {n} has no valid role or password"
+        if not re.fullmatch(r"[0-9a-f]{8,128}", u["salt"]) or not re.fullmatch(r"[0-9a-f]{32,256}", u["hash"]):
+            return f"the password of {n} is not stored in a known form"
+        if u.get("algo") not in ("pbkdf2", "sha256") or not isinstance(u.get("iter", ITER), int):
+            return f"the password of {n} is not stored in a known form"
+        if "totp" in u and not (isinstance(u["totp"], str) and valid_secret(u["totp"])):
+            return f"the two factor secret of {n} is not valid"
+        if not isinstance(u.get("recovery", []), list):
+            return f"the recovery codes of {n} are not valid"
+        clean[n] = u
+    if not _admins(clean):
+        return "the list has no admin"
+    if clean.get(keep, {}).get("role") != "admin":
+        return "you would lose your own admin access on this Pi"
+    old = load_users()
+    _save(USERS, clean)
+    for n in old:
+        if n not in clean or old[n].get("hash") != clean[n].get("hash") or old[n].get("role") != clean[n].get("role"):
+            drop_sessions(n)
+    return None
+
+
 def list_users():
     return [{"name": n, "role": u.get("role"), "created": u.get("created"), "changed": u.get("changed"),
              "from_pin": bool(u.get("from_pin")), "mfa": bool(u.get("totp")), "recovery_left": len(u.get("recovery", []))}
