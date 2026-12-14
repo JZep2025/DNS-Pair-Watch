@@ -292,9 +292,9 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
 <section class="sec" id="signed"><h2><span class="n">23</span> Signierte Versionen</h2>
 <p>Jede Version trägt eine Signatur, <code>install.sh.sig</code>, erstellt mit dem Versionsschlüssel von DNS Pair Watch. Jeder Pi bewahrt den öffentlichen Teil dieses Schlüssels auf, und <b>Dashboard aktualisieren</b> sowie das Wartungsfenster installieren einen Download nur, wenn seine Signatur passt. Um ein heruntergeladenes Installationsprogramm von Hand zu prüfen:</p>
-<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHd05FG0/NP9ELBqe5Dh+iasHjUNvSbMQCBj3oT2/SjN&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
-<p>Die Antwort muss Good "dpw-release" signature lauten. Der Fingerabdruck des Schlüssels ist <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
+<p>Die Antwort muss Good "dpw-release" signature lauten. Der Fingerabdruck des Schlüssels ist <code>SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI</code>.</p>
 </section>
 <section class="sec" id="remote"><h2><span class="n">24</span> Von unterwegs zugreifen</h2>
 <p>Öffnen Sie den Port des Dashboards nie auf Ihrem Router zum Internet. Nutzen Sie stattdessen eine private Netzwerkverbindung. Tailscale eignet sich gut: Installieren Sie es auf einem Pi, geben Sie Ihr Heimnetz als Subnetzroute frei, bestätigen Sie sie und installieren Sie Tailscale auf Ihrem Laptop oder Telefon. Ein WireGuard-VPN auf Ihrem Router leistet dasselbe. Pis an verschiedenen Standorten brauchen eine solche Verbindung ebenfalls untereinander, damit sie sich sehen und überwachen können.</p>

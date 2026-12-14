@@ -2,6 +2,7 @@
 
 ## Version 34, 14 December 2026
 
+* **New release signing key.** The previous private key was lost before any release was signed with it, so releases are now signed with a new key, fingerprint `SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI`. A Pi running version 33 or older still trusts the old key, so install this version once by hand with `sudo bash install.sh` on each Pi. The Update dashboard button works again from then on.
 * **Security page.** A new admin page that gathers the checks below, with a note on what DNS can and cannot see.
 * **Pi watch.** Each Pi checks itself as root every two minutes and alerts on an SSH sign in from a new address, a burst of failed SSH sign ins, a new sudo user or changed sudo rules, an SSH key added to any account, a changed Pi-hole admin or app password or two factor secret, and adlists or upstream DNS servers changed without the dashboard asking. The baseline is kept where only root can change it.
 * **Rogue DHCP and IPv6 checks.** Every 30 minutes each Pi asks the DHCP servers what they hand out, with a made up address that never takes a lease, and reads the router's IPv6 DNS advertisements (rdisc6, from ndisc6, is installed for that). Pi-hole's own special domains for Firefox, iCloud Private Relay and designated resolvers are shown and can be switched on.

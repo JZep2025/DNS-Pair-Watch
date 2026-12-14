@@ -292,9 +292,9 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
 <section class="sec" id="signed"><h2><span class="n">23</span> Signed releases</h2>
 <p>Every release carries a signature, <code>install.sh.sig</code>, made with the DNS Pair Watch release key. Each Pi keeps the public half of that key, and <b>Update dashboard</b> and the maintenance window install a download only when its signature matches. To check a downloaded installer by hand:</p>
-<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHd05FG0/NP9ELBqe5Dh+iasHjUNvSbMQCBj3oT2/SjN&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
-<p>It must answer Good "dpw-release" signature. The key fingerprint is <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
+<p>It must answer Good "dpw-release" signature. The key fingerprint is <code>SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI</code>.</p>
 </section>
 <section class="sec" id="remote"><h2><span class="n">24</span> Seeing it away from home</h2>
 <p>Never open the dashboard's port on your router to the internet. Use a private network link instead. Tailscale works well: install it on one Pi, advertise your home network as a subnet route, approve it, and install Tailscale on your laptop or phone. A WireGuard VPN on your router does the same. Pis at different sites need such a link between them too, so that they can see and watch each other.</p>

@@ -85,12 +85,12 @@ Run this on **each** Pi, with the same answers and the same admin password on bo
 ```bash
 curl -fsSL https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh -o install.sh
 curl -fsSL https://github.com/JZep2025/DNS-Pair-Watch/releases/latest/download/install.sh.sig -o install.sh.sig
-echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > allowed_signers
+echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHd05FG0/NP9ELBqe5Dh+iasHjUNvSbMQCBj3oT2/SjN' > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig < install.sh
 sudo DPW_PASSWORD='a-strong-password' bash install.sh
 ```
 
-The `ssh-keygen` line checks that the installer was signed with the DNS Pair Watch release key and must answer `Good "dpw-release" signature`. The key fingerprint is `SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s`.
+The `ssh-keygen` line checks that the installer was signed with the DNS Pair Watch release key and must answer `Good "dpw-release" signature`. The key fingerprint is `SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI`.
 
 The installer asks for the names and addresses of both Pis and for the shared failover address, if you have one. When it finishes it prints the address of the dashboard, normally `http://<address of the Pi>:8099`.
 

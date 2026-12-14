@@ -292,9 +292,9 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_sec.py mfa-off admin</pre>
 </section>
 <section class="sec" id="signed"><h2><span class="n">23</span> Υπογεγραμμένες εκδόσεις</h2>
 <p>Κάθε έκδοση φέρει μια υπογραφή, <code>install.sh.sig</code>, φτιαγμένη με το κλειδί εκδόσεων του DNS Pair Watch. Κάθε Pi κρατά το δημόσιο μισό εκείνου του κλειδιού, και το <b>Ενημέρωση του dashboard</b> και το παράθυρο συντήρησης εγκαθιστούν μια λήψη μόνο όταν ταιριάζει η υπογραφή της. Για να ελέγξετε με το χέρι έναν εγκαταστάτη που κατεβάσατε:</p>
-<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli&#x27; &gt; allowed_signers
+<pre tabindex="0">echo &#x27;dpw-release namespaces=&quot;dpw-release&quot; ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHd05FG0/NP9ELBqe5Dh+iasHjUNvSbMQCBj3oT2/SjN&#x27; &gt; allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig &lt; install.sh</pre>
-<p>Πρέπει να απαντήσει Good "dpw-release" signature. Το αποτύπωμα του κλειδιού είναι <code>SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s</code>.</p>
+<p>Πρέπει να απαντήσει Good "dpw-release" signature. Το αποτύπωμα του κλειδιού είναι <code>SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI</code>.</p>
 </section>
 <section class="sec" id="remote"><h2><span class="n">24</span> Πρόσβαση μακριά από το σπίτι</h2>
 <p>Μην ανοίγετε ποτέ τη θύρα του dashboard στον router σας προς το internet. Χρησιμοποιήστε αντί γι' αυτό μια ιδιωτική σύνδεση δικτύου. Το Tailscale λειτουργεί καλά: εγκαταστήστε το σε ένα Pi, δηλώστε το οικιακό σας δίκτυο ως subnet route, εγκρίνετέ το, και εγκαταστήστε το Tailscale στο laptop ή στο τηλέφωνό σας. Ένα VPN WireGuard στον router σας κάνει το ίδιο. Τα Pi σε διαφορετικές τοποθεσίες χρειάζονται επίσης τέτοια σύνδεση μεταξύ τους, ώστε να βλέπουν και να παρακολουθούν το ένα το άλλο.</p>

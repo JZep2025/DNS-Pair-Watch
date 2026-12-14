@@ -12,7 +12,7 @@ head -n 3 "$F" | grep -q "DNS Pair Watch for Pi-hole, installer version" || { ec
 rm -f "$F.sig"
 ssh-keygen -q -Y sign -f "$KEY" -n dpw-release "$F"
 AS=$(mktemp)
-echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > "$AS"
+echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHd05FG0/NP9ELBqe5Dh+iasHjUNvSbMQCBj3oT2/SjN' > "$AS"
 ssh-keygen -Y verify -f "$AS" -I dpw-release -n dpw-release -s "$F.sig" < "$F"
 rm -f "$AS"
 echo "Signed $(grep -m1 -oE 'installer version [0-9]+' "$F"). Attach $F and $F.sig to the release."

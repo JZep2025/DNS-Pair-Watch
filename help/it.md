@@ -491,11 +491,11 @@ Ogni Pi installa certbot se serve, dimostra il suo nome e riavvia la sua dashboa
 Ogni versione porta una firma, `install.sh.sig`, fatta con la chiave di rilascio di DNS Pair Watch. Ogni Pi conserva la metà pubblica di questa chiave, e **Aggiorna la dashboard** e la finestra di manutenzione installano un download solo se la firma corrisponde. Per verificare a mano un installer scaricato:
 
 ```
-echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > allowed_signers
+echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHd05FG0/NP9ELBqe5Dh+iasHjUNvSbMQCBj3oT2/SjN' > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig < install.sh
 ```
 
-La risposta deve essere Good "dpw-release" signature. L'impronta della chiave è `SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s`.
+La risposta deve essere Good "dpw-release" signature. L'impronta della chiave è `SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI`.
 
 ## Vederlo fuori casa {#remote}
 

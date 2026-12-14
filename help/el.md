@@ -491,11 +491,11 @@ sudo python3 /usr/local/lib/dnspairwatch/dpw_failover.py check
 Κάθε έκδοση φέρει μια υπογραφή, `install.sh.sig`, φτιαγμένη με το κλειδί εκδόσεων του DNS Pair Watch. Κάθε Pi κρατά το δημόσιο μισό εκείνου του κλειδιού, και το **Ενημέρωση του dashboard** και το παράθυρο συντήρησης εγκαθιστούν μια λήψη μόνο όταν ταιριάζει η υπογραφή της. Για να ελέγξετε με το χέρι έναν εγκαταστάτη που κατεβάσατε:
 
 ```
-echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICSRm37IbHMNzboOloPXCrnoA+6EruNUqrazcMBeDTli' > allowed_signers
+echo 'dpw-release namespaces="dpw-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHd05FG0/NP9ELBqe5Dh+iasHjUNvSbMQCBj3oT2/SjN' > allowed_signers
 ssh-keygen -Y verify -f allowed_signers -I dpw-release -n dpw-release -s install.sh.sig < install.sh
 ```
 
-Πρέπει να απαντήσει Good "dpw-release" signature. Το αποτύπωμα του κλειδιού είναι `SHA256:qLHP0tzHUo9A3j5nvlLgevMJFpdRrHdGDVdZV3z0D3s`.
+Πρέπει να απαντήσει Good "dpw-release" signature. Το αποτύπωμα του κλειδιού είναι `SHA256:43mBndPgU/3X15CVIcLjbdW6zb6eeeQwJjqHNK3bWoI`.
 
 ## Πρόσβαση μακριά από το σπίτι {#remote}
 
